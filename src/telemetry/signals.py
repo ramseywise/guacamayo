@@ -27,9 +27,10 @@ The four states
 The registry has two parts: ``_ENTRIES`` (Signal objects with REGISTERED /
 NEEDS_COLLECTION / UNOBSERVABLE states) and ``_UNOBSERVABLE`` (names that have
 no conceivable event stream). Together they cover every slug an author might
-write. Run ``python -m telemetry.signals`` for the live count; as of 2026-08-19:
-28 ``_ENTRIES`` (21 REGISTERED) + 36 ``_UNOBSERVABLE`` names = 64 declared; 21
-scorable.
+write. Run ``python -m telemetry.signals`` for the live count; as of 2026-11-20:
+31 ``_ENTRIES`` (24 REGISTERED) + 36 ``_UNOBSERVABLE`` names = 67 declared; 24
+scorable (retro R14 added file-not-found-per-100-sessions, agent-calls-model-set,
+unique-hooks-in-hook-log).
 
 Source bundle
 -------------
@@ -225,15 +226,68 @@ def _file_not_found_errors(src: SignalSources) -> float | None:
     return total if seen else None
 
 
+def _file_not_found_per_100_sessions(src: SignalSources) -> float | None:
+    """`file_not_found` tool errors per 100 scored sessions (retro R14, F3).
+
+    The absolute count (`file-not-found-errors`) cannot be compared across
+    windows of different length -- a 3-day target of "<120" scored FAILED against
+    a 50-day window of 337. Normalising by session count makes the target
+    window-independent. Baseline 2026-11-20: 63.5 (dry-run), 72.9 (factstore).
+    """
+    sessions = [r for r in src.sessions if r.get("tool_errors")]
+    if not sessions:
+        return None
+    total = _file_not_found_errors(src)
+    if total is None:
+        return None
+    return round(100.0 * total / len(sessions), 1)
+
+
+def _agent_calls_model_set_pct(src: SignalSources) -> float | None:
+    """Percent of `Agent` tool calls that set `model:` explicitly (retro R14, F1).
+
+    Reads the per-session `agent_calls` / `agent_calls_model_set` columns the
+    librarian cartographer emits (`session_parser.py`, 2026-11-20). Rows parsed
+    before that carry NULL and are skipped. Returns None until at least one
+    session with an Agent call has been re-parsed. Baseline at registration:
+    2.6% (feedback-log 2026-11-20, C2).
+    """
+    calls = 0
+    with_model = 0
+    for r in src.sessions:
+        n = r.get("agent_calls")
+        if n is None:
+            continue
+        calls += int(n or 0)
+        with_model += int(r.get("agent_calls_model_set") or 0)
+    if calls == 0:
+        return None
+    return round(100.0 * with_model / calls, 1)
+
+
 def _unique_hooks_in_pass_log(src: SignalSources) -> float | None:
     """Distinct hooks that ever call `log_pass` (measured: 2).
 
     The ledger hypothesis is that the pass-log logger exists but hooks do not
     call it. This counts the distinct callers, which is the claim's own metric.
+    DEAD LOGGER since 2026-09-01 -- no hook has written to the pass log; use
+    `_unique_hooks_in_hook_log` for breadth (retro R14, F2).
     """
     if not src.hook_pass_log:
         return None
     return float(len({d.get("hook") for d in src.hook_pass_log if d.get("hook")}))
+
+
+def _unique_hooks_in_hook_log(src: SignalSources) -> float | None:
+    """Distinct hooks writing to `.hook-log.jsonl` via `log_event` (retro R14, F2).
+
+    This is the live stream: 2,424 rows / 10 hooks between 2026-10-02 and
+    2026-11-20, while the pass log received 0. Measures hook breadth where the
+    hooks actually log.
+    """
+    if not src.hook_log:
+        return None
+    return float(len({d.get("hook") for d in src.hook_log if d.get("hook")}))
 
 
 def _co_authored_by_in_drafted_commits(src: SignalSources) -> float | None:
@@ -560,14 +614,41 @@ _ENTRIES: list[Signal] = [
         REGISTERED,
         KIND_SESSION,
         _file_not_found_errors,
-        "Total file_not_found tool errors (192 of 1356 at registration).",
+        "Total file_not_found tool errors (192 of 1356 at registration). Absolute "
+        "over the window — prefer file-not-found-per-100-sessions for targets.",
+    ),
+    Signal(
+        "file-not-found-per-100-sessions",
+        REGISTERED,
+        KIND_SESSION,
+        _file_not_found_per_100_sessions,
+        "file_not_found tool errors per 100 scored sessions (63.5 at registration, "
+        "2026-11-20). Window-independent successor to file-not-found-errors.",
+    ),
+    Signal(
+        "agent-calls-model-set",
+        REGISTERED,
+        KIND_SESSION,
+        _agent_calls_model_set_pct,
+        "Percent of Agent tool calls with model: set (2.6% at registration, "
+        "2026-11-20). Reads agent_calls / agent_calls_model_set columns; None until "
+        "librarian re-parses sessions with those columns.",
     ),
     Signal(
         "unique-hooks-in-pass-log",
         REGISTERED,
         KIND_HOOKLOG,
         _unique_hooks_in_pass_log,
-        "Distinct hooks calling log_pass (2 at registration).",
+        "Distinct hooks calling log_pass (2 at registration). DEAD LOGGER since "
+        "2026-09-01 — the pass log receives no rows; see unique-hooks-in-hook-log.",
+    ),
+    Signal(
+        "unique-hooks-in-hook-log",
+        REGISTERED,
+        KIND_HOOKLOG,
+        _unique_hooks_in_hook_log,
+        "Distinct hooks writing .hook-log.jsonl via log_event (10 at registration, "
+        "2026-11-20). The live hook-breadth signal.",
     ),
     Signal(
         "co-authored-by-in-drafted-commits",

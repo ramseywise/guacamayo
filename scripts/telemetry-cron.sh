@@ -192,6 +192,13 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
     fi
 
     if [ -n "${trigger_reason}" ]; then
+        # Reclaim a stale lock first (2026-11-20: insights-spawn.lock sat from
+        # 2026-08-21 to 2026-11-20 after a killed run, declining every spawn since).
+        # A lock older than 2h cannot belong to a live `claude -p`.
+        if [ -d "${INSIGHTS_LOCK}" ] && find "${INSIGHTS_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+            echo "$(date '+%Y-%m-%d %H:%M:%S') insights-trigger: reclaiming stale lockfile (>120 min)" >> "${INSIGHTS_LOG}"
+            rmdir "${INSIGHTS_LOCK}" 2>/dev/null || true
+        fi
         # Acquire lockfile (non-blocking mkdir) — guards both the marker write
         # and the headless spawn against a concurrent facts run.
         if ! mkdir "${INSIGHTS_LOCK}" 2>/dev/null; then
@@ -215,14 +222,16 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
                 printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_insights\",\"outcome\":\"declined\",\"reason\":\"already_ran_today\",\"evidence\":{\"growth_count\":${growth_count},\"insights_stale\":${insights_stale}}}" >> "${INSIGHTS_ACTIONS_LOG}"
             else
                 echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: spawning /meta-insights (sonnet) — ${trigger_reason}" >> "${INSIGHTS_LOG}"
-                touch "${INSIGHTS_STAMP}"
                 spawn_outcome="acted"
                 spawn_error=""
+                # Stamp only after a successful spawn (M1, 2026-11-20): a stamp written
+                # before the spawn hid every failed run as "already ran today".
                 if claude -p "/meta-insights" --model sonnet >> "${LOG_FILE}" 2>&1; then
-                    echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: claude exited 0" >> "${INSIGHTS_LOG}"
+                    touch "${INSIGHTS_STAMP}"
+                    echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: claude exited 0, stamp ${INSIGHTS_STAMP}, output ${LOG_FILE}" >> "${INSIGHTS_LOG}"
                 else
                     spawn_outcome="declined"
-                    spawn_error="claude exited non-zero"
+                    spawn_error="claude exited $? (no stamp written; see ${LOG_FILE})"
                     echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: FAILED — ${spawn_error}" >> "${INSIGHTS_LOG}"
                 fi
                 _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -266,6 +275,12 @@ if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "board" ]; then
         log "retro-spawn: retro_due=${retro_due} retro_acked=${retro_acked}"
 
         if [ "${retro_due}" -gt "${retro_acked}" ] 2>/dev/null; then
+            # Reclaim a stale lock (>120 min cannot be a live spawn) — see the
+            # insights block above for the 2026-08-21 incident this guards against.
+            if [ -d "${RETRO_LOCK}" ] && find "${RETRO_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+                log "retro-spawn: reclaiming stale lockfile (>120 min)"
+                rmdir "${RETRO_LOCK}" 2>/dev/null || true
+            fi
             # Acquire lockfile (exclusive, non-blocking)
             if ! mkdir "${RETRO_LOCK}" 2>/dev/null; then
                 log "retro-spawn: lockfile held, skipping"
@@ -281,14 +296,17 @@ if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "board" ]; then
                     printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_retro\",\"outcome\":\"declined\",\"reason\":\"already_ran_today\",\"evidence\":{\"retro_due\":${retro_due},\"retro_acked\":${retro_acked}}}" >> "${ACTIONS_LOG}"
                 else
                     log "retro-spawn: spawning /meta-retro (sonnet)"
-                    touch "${RETRO_STAMP}"
                     spawn_outcome="acted"
                     spawn_error=""
+                    # Stamp only after a successful spawn (M1, 2026-11-20): daily
+                    # retro-spawn-* stamps since 2026-09-01 with zero retro output were
+                    # failed spawns masked by a stamp written before the run.
                     if claude -p "/meta-retro" --model sonnet >> "${LOG_FILE}" 2>&1; then
-                        log "retro-spawn: claude exited 0"
+                        touch "${RETRO_STAMP}"
+                        log "retro-spawn: claude exited 0, stamp ${RETRO_STAMP}, output ${LOG_FILE}"
                     else
                         spawn_outcome="declined"
-                        spawn_error="claude exited non-zero"
+                        spawn_error="claude exited $? (no stamp written; see ${LOG_FILE})"
                         log "retro-spawn: FAILED — ${spawn_error}"
                     fi
                     rmdir "${RETRO_LOCK}"

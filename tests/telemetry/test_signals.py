@@ -119,6 +119,57 @@ def test_unique_hooks_in_pass_log_none_when_log_absent() -> None:
     assert signals.resolve("unique-hooks-in-pass-log", SignalSources()) is None
 
 
+def test_unique_hooks_in_hook_log_counts_distinct_hooks() -> None:
+    """R14 F2: breadth is read from the live log_event stream, not the dead pass log."""
+    src = SignalSources(
+        hook_log=[
+            {"hook": "risky_git_guard", "exit_code": 0},
+            {"hook": "risky_git_guard", "exit_code": 2},
+            {"hook": "bash_nudge", "exit_code": 0},
+            {"hook": "protected_path_guard", "exit_code": 0},
+        ],
+        hook_pass_log=[{"hook": "risky_git_guard"}],
+    )
+    assert signals.resolve("unique-hooks-in-hook-log", src) == 3.0
+    assert signals.resolve("unique-hooks-in-pass-log", src) == 1.0
+
+
+def test_unique_hooks_in_hook_log_none_when_log_absent() -> None:
+    assert signals.resolve("unique-hooks-in-hook-log", SignalSources()) is None
+
+
+def test_file_not_found_per_100_sessions_normalises_by_sessions_with_errors() -> None:
+    """R14 F3: 3 misses over 4 error-bearing sessions = 75 per 100."""
+    rows = [
+        _session(tool_errors=json.dumps({"file_not_found": 2})),
+        _session(tool_errors=json.dumps({"file_not_found": 1, "command_failed": 3})),
+        _session(tool_errors=json.dumps({"command_failed": 1})),
+        _session(tool_errors=json.dumps({"edit_failed": 1})),
+        _session(tool_errors=None),  # no error data: excluded from the denominator
+    ]
+    assert signals.resolve("file-not-found-per-100-sessions", SignalSources(sessions=rows)) == 75.0
+
+
+def test_file_not_found_per_100_sessions_none_without_error_data() -> None:
+    rows = [_session(tool_errors=""), _session(tool_errors=None)]
+    assert signals.resolve("file-not-found-per-100-sessions", SignalSources(sessions=rows)) is None
+
+
+def test_agent_calls_model_set_ratio() -> None:
+    """R14 F1: 1 of 4 Agent calls set model: -> 25%; NULL rows (pre-column parses) skipped."""
+    rows = [
+        _session(agent_calls=3, agent_calls_model_set=1),
+        _session(agent_calls=1, agent_calls_model_set=0),
+        _session(agent_calls=None, agent_calls_model_set=None),
+    ]
+    assert signals.resolve("agent-calls-model-set", SignalSources(sessions=rows)) == 25.0
+
+
+def test_agent_calls_model_set_none_without_agent_calls() -> None:
+    rows = [_session(agent_calls=0, agent_calls_model_set=0), _session()]
+    assert signals.resolve("agent-calls-model-set", SignalSources(sessions=rows)) is None
+
+
 def test_co_authored_by_sums_trailer_commits() -> None:
     src = SignalSources(
         git_activity=[

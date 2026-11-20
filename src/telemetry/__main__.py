@@ -1335,7 +1335,7 @@ def _run_facts() -> None:
                 "VERDICT-TRAJECTORIES": render_verdict_trajectories_region(read_verdicts(store)),
                 "MEASUREMENT-GAP": render_measurement_gap_region(read_verdicts(store)),
                 "HARNESS": render_harness_region(
-                    repo_root / "logs", Path(args.hook_pass_log).expanduser(), store
+                    repo_root / "logs", Path(args.hook_log).expanduser(), store
                 ),
                 "RUNWAY": render_runway_region(experiments or None, store),
                 "DECISION-LOG": render_decision_log_region(read_actions(actions_log_path)),
@@ -1354,7 +1354,7 @@ def _run_facts() -> None:
                     if args.ledger_log
                     else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md",
                     reflections_dir=repo_root / ".sounding" / "reflections",
-                    pass_log=Path(args.hook_pass_log).expanduser(),
+                    hook_log=Path(args.hook_log).expanduser(),
                 ),
                 "DATA-BLOCK": render_data_block_region(store),
             }

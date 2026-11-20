@@ -3131,7 +3131,7 @@ def test_plane_counts_regions_derive_every_count(tmp_path: Path) -> None:
         experiments=[Experiment("e1", "m", "hypothesis", "2026-08-01")],
         ledger_log_path=ledger_log,
         reflections_dir=reflections,
-        pass_log=pass_log,
+        hook_log=pass_log,
     )
 
     work = regions["PLANE-COUNTS-WORK"]
@@ -3146,7 +3146,7 @@ def test_plane_counts_regions_derive_every_count(tmp_path: Path) -> None:
     assert "<b>1</b> live hypotheses" in meta
 
     control = regions["PLANE-COUNTS-CONTROL"]
-    assert "<b>2</b> unique hooks" in control and "<b>3</b> pass events" in control
+    assert "<b>2</b> unique hooks" in control and "<b>3</b> hook events" in control
 
 
 def test_runway_region_positions_overdue_and_undated_rows(tmp_path: Path) -> None:

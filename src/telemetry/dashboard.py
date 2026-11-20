@@ -7566,7 +7566,7 @@ def _harness_cell(
 
 def render_harness_region(
     logs_dir: Path,
-    pass_log: Path,
+    hook_log: Path,
     store: Path,
     *,
     now: _datetime | None = None,
@@ -7575,7 +7575,11 @@ def render_harness_region(
     """HARNESS region: collection-job liveness from the logs themselves.
 
     Cells: board (10-min tick), facts (daily), verdict scoring (newest
-    `run_at` in the store), hook pass-log breadth (unique hooks vs threshold).
+    `run_at` in the store), hook-log breadth (unique hooks vs threshold).
+
+    `hook_log` is `.hook-log.jsonl` (the `log_event` stream), not the pass log:
+    no hook has written to `.hook-pass-log.jsonl` since 2026-09-01, so the
+    breadth cell measured a dead logger for 80 days (retro R14, F2).
     """
     # Naive *local* wall-clock, to match the clock the cron wrapper stamps the
     # logs with (structlog lines in the same files are UTC; those are not the
@@ -7632,10 +7636,10 @@ def render_harness_region(
         f'<div class="hz-detail">{v_detail}</div></div>'
     )
 
-    # Hook breadth: unique hooks writing the pass log vs the threshold. Full
-    # log + narrow breadth means most hooks exit 0 without calling log_pass —
-    # unobservable, not absent.
-    hook_events = parse_hook_log(pass_log)
+    # Hook breadth: unique hooks writing the event log vs the threshold. Narrow
+    # breadth means most hooks exit 0 without calling log_event — unobservable,
+    # not absent.
+    hook_events = parse_hook_log(hook_log)
     hook_counts = Counter(str(e.get("hook") or "") for e in hook_events if e.get("hook"))
     breadth = len(hook_counts)
     if breadth >= hook_threshold:
@@ -7650,13 +7654,13 @@ def render_harness_region(
         h_state, h_color, h_bg = "&#10007; empty log", "var(--bad)", "var(--bad-bg)"
     top = ", ".join(f"<code>{html.escape(k)}</code> {v}" for k, v in hook_counts.most_common(3))
     h_detail = (
-        f"<b>{breadth}</b> unique hooks across {len(hook_events)} pass events"
+        f"<b>{breadth}</b> unique hooks across {len(hook_events)} hook events"
         f"{' (' + top + ')' if top else ''}. Breadth below {hook_threshold} means "
         "hooks exit 0 without logging — unobservable, not absent."
     )
     hooks_cell = (
         f'<div class="hz-cell" style="--hc:{h_color}">'
-        '<div class="hz-name">hook pass-log</div><div class="hz-sub">per tool call</div>'
+        '<div class="hz-name">hook log</div><div class="hz-sub">per tool call</div>'
         f'<span class="hz-state" style="background:{h_bg};color:{h_color}">{h_state}</span>'
         f'<div class="hz-detail">{h_detail}</div></div>'
     )
@@ -7665,7 +7669,7 @@ def render_harness_region(
         f'<div class="hz">{board_cell}{facts_cell}{verdict_cell}{hooks_cell}</div>'
         f'<p style="font-size:11px;color:var(--text-3);margin-top:10px">Derived from '
         f"<code>logs/telemetry-*.log</code> (exit-0 completions only), "
-        f"<code>experiment_verdicts</code>, and the hook pass log at render time. "
+        f"<code>experiment_verdicts</code>, and <code>.hook-log.jsonl</code> at render time. "
         f"Cell state asserts on recency and breadth, never exit code.</p>"
     )
 
@@ -7743,7 +7747,7 @@ def render_plane_counts_regions(
     experiments: list[Experiment] | None,
     ledger_log_path: Path | None,
     reflections_dir: Path | None,
-    pass_log: Path,
+    hook_log: Path,
     hook_threshold: int = _HARNESS_HOOK_THRESHOLD,
 ) -> dict[str, str]:
     """The three PLANE-COUNTS-* regions, keyed ready for the injection dict."""
@@ -7783,11 +7787,11 @@ def render_plane_counts_regions(
         f"<b>{decisive}</b> decisive in the latest run"
     )
 
-    hook_events = parse_hook_log(pass_log)
+    hook_events = parse_hook_log(hook_log)
     breadth = len({str(e.get("hook") or "") for e in hook_events if e.get("hook")})
     control = (
-        f"<b>{breadth}</b> unique hooks in the pass log (threshold <b>{hook_threshold}</b>) "
-        f"&middot; <b>{len(hook_events)}</b> pass events recorded"
+        f"<b>{breadth}</b> unique hooks in the hook log (threshold <b>{hook_threshold}</b>) "
+        f"&middot; <b>{len(hook_events)}</b> hook events recorded"
     )
 
     return {
