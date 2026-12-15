@@ -44,6 +44,12 @@ visibility = "public"
 path = "~/workspace/listen-wiseer"
 review = true
 
+[repos.transparency-international]
+role = "product"
+visibility = "public"
+path = "~/workspace/transparency-international"
+review = true
+
 [repos.lebanese-blonde]
 role = "product"
 visibility = "private"
