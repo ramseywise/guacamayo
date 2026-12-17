@@ -235,12 +235,15 @@ def parse_session(path: Path) -> dict[str, Any] | None:
             first_prompt = txt[:200]
             break
 
-    # Tool counts from assistant messages
+    # Tool counts and ordered sequence from assistant messages
     tool_counts: dict[str, int] = defaultdict(int)
+    tool_sequence: list[str] = []
     for record in asst_msgs:
         for block in record.get("message", {}).get("content", []):
             if isinstance(block, dict) and block.get("type") == "tool_use":
-                tool_counts[block.get("name", "unknown")] += 1
+                name = block.get("name", "unknown")
+                tool_counts[name] += 1
+                tool_sequence.append(name)
 
     # Agent spawn metadata from parent sessions
     agent_spawns: list[dict[str, str | None]] = []
@@ -263,9 +266,21 @@ def parse_session(path: Path) -> dict[str, Any] | None:
     # Tool result errors from user messages.
     # Ordered most-specific-first so narrow patterns are not swallowed by broad ones.
     # Each entry is (substring_to_match, category).  First match wins.
+    # Kept identical to librarian's cartographer parser: both write the same store.
     _ERROR_PATTERNS: list[tuple[str, str]] = [
+        # --- harness / platform transients ---
+        ("auto mode classifier gave no verdict", "transient_classifier"),
+        ("concurrent subagent limit", "subagent_limit"),
+        ("could not set lock", "lock_contention"),
+        ("no such tool available", "tool_unavailable"),
+        ("is not installed", "missing_binary"),
+        ("unknown skill", "skill_not_found"),
+        ("does not match required schema", "invalid_tool_output"),
+        ("interrupted by user", "user_rejected"),
+        ("api error", "api_error"),
         # --- agent-side malformed calls (before any "failed" broad match) ---
         ("inputvalidationerror", "invalid_tool_input"),
+        ("replace_all is false", "edit_failed"),
         # --- edit-tool failures (before generic "not found") ---
         ("string to replace not found", "edit_failed"),
         # --- write-before-read / stale-read (before generic "file" patterns) ---
@@ -591,6 +606,9 @@ def parse_session(path: Path) -> dict[str, Any] | None:
         "hook_blocks": hook_blocks,
         "has_todo_write": has_todo_write,
         "agent_spawns": agent_spawns,
+        "agent_calls": len(agent_spawns),
+        "agent_calls_model_set": sum(1 for a in agent_spawns if a.get("model")),
+        "tool_sequence": tool_sequence,
         "friction_labels": friction_labels,
         "friction_label_count": len(friction_labels),
         "entrypoint": entrypoint,

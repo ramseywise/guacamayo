@@ -121,6 +121,11 @@ NULLABLE_COLUMNS: dict[str, type] = {
     "errors_tool": int,
     "errors_unknown": int,
     "bash_antipatterns": int,
+    # Agent fan-out and tool order. librarian writes the same three columns to the same
+    # store with INSERT OR REPLACE, so a copy that lacked them would blank them.
+    "agent_calls": int,
+    "agent_calls_model_set": int,  # of those, calls passing an explicit `model`
+    "tool_sequence": str,  # JSON list of tool names in call order
 }
 
 # `attributionAgent` (the subagent-type name) is emitted only by CLI 2.1.201+.
@@ -210,7 +215,16 @@ _ERROR_KIND_CATEGORY: dict[str, str] = {
     "blocked_by_hook": ERROR_CATEGORY_TOOL,
     "cancelled": ERROR_CATEGORY_TOOL,
     "skill_not_invocable": ERROR_CATEGORY_TOOL,
-    "is_a_directory": ERROR_CATEGORY_ENV,
+    # A directory passed where a file was expected is the caller's mistake.
+    "is_a_directory": ERROR_CATEGORY_CODE,
+    "transient_classifier": ERROR_CATEGORY_ENV,
+    "subagent_limit": ERROR_CATEGORY_ENV,
+    "lock_contention": ERROR_CATEGORY_ENV,
+    "tool_unavailable": ERROR_CATEGORY_ENV,
+    "missing_binary": ERROR_CATEGORY_ENV,
+    "skill_not_found": ERROR_CATEGORY_CODE,
+    "invalid_tool_output": ERROR_CATEGORY_CODE,
+    "api_error": ERROR_CATEGORY_ENV,
 }
 
 
@@ -597,13 +611,21 @@ def upsert_findings(rows: list[dict[str, Any]], store: Path) -> int:
 
 
 def read_findings(store: Path) -> list[dict[str, Any]]:
-    """Read every findings row back as a list of dicts, ordered by date and id."""
+    """Read every findings row back as a list of dicts, ordered by date and id.
+
+    Rows without a finding_uid are skipped. SQLite allows NULL in a text primary key, so
+    a writer that does not know the column (librarian's copy, until 2026-12-17) adds a
+    new copy of every finding on each run. On 2026-12-17 the live store held 196 findings
+    and 3,287 such copies, every one of them also present under its uid.
+    """
     if not store.exists():
         return []
     conn = _connect_findings(store)
     try:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute("SELECT * FROM findings ORDER BY date, id").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM findings WHERE finding_uid IS NOT NULL ORDER BY date, id"
+        ).fetchall()
     finally:
         conn.close()
     return [dict(row) for row in rows]
@@ -831,6 +853,13 @@ def _to_fact_from_jsonl(session: dict[str, Any], source_path: str) -> dict[str, 
         "errors_tool": attributed[ERROR_CATEGORY_TOOL],
         "errors_unknown": attributed[ERROR_CATEGORY_UNKNOWN],
         "bash_antipatterns": session.get("bash_antipatterns", 0),
+        "agent_calls": session.get("agent_calls"),
+        "agent_calls_model_set": session.get("agent_calls_model_set"),
+        "tool_sequence": (
+            json.dumps(session["tool_sequence"])
+            if session.get("tool_sequence") is not None
+            else None
+        ),
     }
     row["is_meta"] = _classify_meta({**row, "edited_paths": session.get("edited_paths", [])})
     return row

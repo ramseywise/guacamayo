@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # dream-ledger-gate.sh — PostToolUse hook for Edit/Write on .sounding/growth/growth.md
-# Blocks if growth.md entries were cleared without corresponding growth-log.md rows.
+# Tells Claude when growth.md entries were cleared without growth-log.md rows. The edit
+# has already happened by then, so this asks for the missing rows; it cannot stop the clear.
 #
 # Logic: after an edit to growth.md, count remaining dated entries (YYYY-MM-DD lines).
 # If count dropped to 0 (a clear), verify growth-log.md gained rows today.
-# Exit 2 = block (missing ledger rows). Exit 0 = pass.
+# Exit 2 = Claude is shown the message (missing ledger rows). Exit 0 = pass.
 #
 # Bypass: GUACAMAYO_SKIP_LEDGER_GATE=1
 
@@ -14,7 +15,8 @@ set -euo pipefail
 [ "${GUACAMAYO_SKIP_LEDGER_GATE:-0}" = "1" ] && exit 0
 
 # Only fire on .sounding/growth/growth.md edits
-file_path=$(echo "$CLAUDE_TOOL_INPUT" | jq -r '.file_path // empty')
+# The hook input arrives as JSON on stdin.
+file_path=$(jq -r '.tool_input.file_path // empty')
 [ -z "$file_path" ] && exit 0
 case "$file_path" in
   */.sounding/growth/growth.md|*.sounding/growth/growth.md) ;;
@@ -36,8 +38,8 @@ remaining=$((remaining + 0))
 
 # growth.md was cleared (0 dated entries). Check ledger exists and has today's rows.
 if [ ! -f "$ledger" ]; then
-  echo "Blocked: growth.md cleared but growth-log.md does not exist." >&2
-  echo "Write growth-log.md rows first (dream Phase 7c-bis)." >&2
+  echo "growth.md was cleared but growth-log.md does not exist." >&2
+  echo "Write the growth-log.md rows for the cleared entries now (dream Phase 7c-bis)." >&2
   exit 2
 fi
 
@@ -47,8 +49,8 @@ today_rows=${today_rows:-0}
 today_rows=$((today_rows + 0))
 
 if [ "$today_rows" -lt 1 ]; then
-  echo "Blocked: growth.md cleared but growth-log.md has 0 rows dated $today." >&2
-  echo "Write growth-log.md rows first (dream Phase 7c-bis)." >&2
+  echo "growth.md was cleared but growth-log.md has 0 rows dated $today." >&2
+  echo "Write the growth-log.md rows for the cleared entries now (dream Phase 7c-bis)." >&2
   exit 2
 fi
 

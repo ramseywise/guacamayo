@@ -12,8 +12,7 @@ Two metric classes render differently, and the distinction is load-bearing (Q0):
   * **Population rates** (compaction %, sessions/week) are NOT comparable. In the
     Apr-Jun regime a session produced a note *only because it compacted*, so a
     rate line crossing that boundary plots the note-writing hook's behaviour, not
-    Ramsey's. These render as separate per-regime panels, each labelled with its
-    sampling frame.
+    Ramsey's. They must never be drawn as one continuous line across it.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ import json
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, timedelta
 from datetime import date as _date
@@ -34,13 +33,13 @@ from typing import Any
 
 import structlog
 
+from telemetry.atomic import write_text_atomic
 from telemetry.factstore import (
     ERROR_CATEGORY_CODE,
     ERROR_CATEGORY_ENV,
     ERROR_CATEGORY_TOOL,
     ERROR_CATEGORY_UNKNOWN,
     SUBAGENT_ATTRIBUTION_CLI,
-    SUBAGENT_ATTRIBUTION_SINCE,
     UNATTRIBUTED_AGENT,
     classify_error_kind,
     read_all,
@@ -54,7 +53,7 @@ from telemetry.loop import (
     non_conforming,
     status_counts,
 )
-from telemetry.periods import DEFAULT_PERIOD, PERIODS, iso_week, period_key
+from telemetry.periods import iso_week, period_key
 from telemetry.recurrence import (
     DIRECTION_FALLING,
     DIRECTION_FLAT,
@@ -69,10 +68,6 @@ log = structlog.get_logger(__name__)
 # derived from it must not render a single point before this date.
 JULY_BOUNDARY = "2026-07-15"
 
-# Date the friction columns entered the factstore. Data before this is backfilled
-# from retained transcripts, not collected prospectively -- stated on the panel so
-# the distinction stays visible.
-FRICTION_STORED = "2026-07-20"
 
 # Population-rate metrics: the sampling frame differs per regime, so these are
 # faceted and never drawn as a continuous series.
@@ -125,16 +120,6 @@ COMPACT_METRICS = {"compaction_yield"}
 _MUTATION_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
 _READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 
-# What the rendered n counts, per metric. The default ("sessions") is right for
-# every metric whose bucket is the whole fenced population; a metric with a
-# narrower frame must name it here, so the number on the tile cannot be read as
-# a corpus-wide count.
-_POPULATION_FRAME = {
-    "compaction_yield": "July+ compacted sessions",
-    "cost_per_tool": "sessions with ≥1 tool call",
-    "mutation_ratio": "sessions with tool counts",
-    "context_pressure_ratio": "sessions with max_context recorded",
-}
 
 # Top N tools to trend individually; everything else is aggregated as "other".
 # Determined empirically from the tool_counts column; extend as usage evolves.
@@ -165,7 +150,7 @@ class Point:
     """One plotted observation. `n` carries the sample size behind it.
 
     `date` is always a real ISO date — the first observation in the bucket — so
-    `_span_days` can parse it at every period. `bucket` carries the display key
+    `date.fromisoformat` can parse it at every period. `bucket` carries the display key
     (`2026-08-13`, `2026-W33`, `2026-08`), which is not a parseable date above
     daily resolution. Empty `bucket` means the point predates period bucketing.
     """
@@ -220,7 +205,6 @@ def _work_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # call site here unchanged.
 _iso_week = iso_week
 _period_key = period_key
-_DEFAULT_PERIOD = DEFAULT_PERIOD
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -246,31 +230,12 @@ def _group(
     return out
 
 
-def _cache_hit_rate(bucket: list[dict[str, Any]]) -> float:
-    read = sum(r.get("cache_read_tokens") or 0 for r in bucket)
-    written = sum(r.get("cache_write_tokens") or 0 for r in bucket)
-    fresh = sum(r.get("input_tokens") or 0 for r in bucket)
-    denominator = read + written + fresh
-    return round(100 * read / denominator, 2) if denominator else 0.0
-
-
 def _metric_value(metric: str, bucket: list[dict[str, Any]]) -> float | None:
     """Compute `metric` over one date-bucket, or None when it does not apply."""
     if metric == "compaction_pct":
         return round(100 * sum(1 for r in bucket if r.get("compacted")) / len(bucket), 2)
     if metric == "cost_units_p50":
         return _percentile([float(r.get("cost_units") or 0) for r in bucket], 50)
-    if metric == "cost_units_p90":
-        return _percentile([float(r.get("cost_units") or 0) for r in bucket], 90)
-    if metric == "cache_hit_rate":
-        return _cache_hit_rate(bucket)
-    if metric == "output_tokens_p50":
-        return _percentile([float(r.get("output_tokens") or 0) for r in bucket], 50)
-    if metric == "total_tokens_p50":
-        return _percentile(
-            [float((r.get("input_tokens") or 0) + (r.get("output_tokens") or 0)) for r in bucket],
-            50,
-        )
     if metric in {"max_context_p50", "max_context_p90"}:
         values = [float(r["max_context"]) for r in bucket if r.get("max_context")]
         if not values:
@@ -580,7 +545,7 @@ def _frame(regime: str) -> str:
 # trend_7d — the reusable sparkline component (GUA-137)
 # ---------------------------------------------------------------------------
 
-# Distinct from the _SPARK_* constants at :1835 — those size the friction bar
+# Distinct from the _SPARK_* constants below — those size the friction bar
 # sparkline, which is a different component with a different geometry.
 _TREND_W = 100
 _TREND_H = 20
@@ -652,18 +617,6 @@ def trend_7d(metric: str, store: Path, *, days: int = 7, unit: str = "") -> str:
     return _sparkline_svg(points[-days:], unit=unit)
 
 
-def _distinct_surfaces(store: Path) -> list[str]:
-    """Sorted list of distinct surface values in the fact table (work sessions only).
-
-    "unknown" is included only if any row has a null/missing surface -- it is never
-    fabricated when all rows carry a real surface value.
-    """
-    surfaces: set[str] = set()
-    for row in _work_sessions(read_all(store)):
-        surfaces.add(str(row.get("surface") or "unknown"))
-    return sorted(surfaces)
-
-
 def build_tool_trends(store: Path) -> tuple[list[str], dict[str, list[Point]]]:
     """Daily call-count trend for the top N tools plus an 'other' bucket.
 
@@ -712,62 +665,9 @@ def build_tool_trends(store: Path) -> tuple[list[str], dict[str, list[Point]]]:
     return ordered, series
 
 
-def _render_tool_trends(store: Path) -> str:
-    """Daily tool-call trends for the top N tools plus 'other'.
-
-    Step 6(b): shows which tools dominate invocation volume, how that shifts over
-    time, and whether the Bash-over-dedicated-tool antipattern is structural.
-    """
-    ordered, series = build_tool_trends(store)
-    if not series:
-        return (
-            '<section class="chart"><h3>Tool call trends (daily)</h3>'
-            '<p class="note">No tool-count data yet. July-forward only.</p></section>'
-        )
-    colors = [
-        "var(--chart-1)",
-        "var(--chart-2)",
-        "var(--chart-3)",
-        "var(--chart-4)",
-        "var(--muted)",
-    ]
-    charts = "".join(
-        (
-            f'<div style="margin-bottom:8px"><strong style="font-size:12px">'
-            f"{html.escape(tool)}</strong>"
-            f"{_svg_line(series[tool], colors[min(i, len(colors) - 1)], unit='count')}</div>"
-        )
-        for i, tool in enumerate(ordered)
-        if tool in series
-    )
-    return (
-        '<section class="chart"><h3>Tool call trends (daily)</h3>'
-        '<p class="note">Daily call count for the top 5 tools by volume, '
-        "plus an 'other' bucket. July-forward only. Bash volume is structural "
-        "(28.7/session median from insights-log) — track for antipattern changes, "
-        "not for absolute reduction.</p>"
-        f"{charts}</section>"
-    )
-
-
 # ---------------------------------------------------------------------------
-# Guacamayo promotion funnel (research F5)
+# Tooling-ledger experiments
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Funnel:
-    """Promotion-funnel counts from the last logged synthesis event.
-
-    `entries_in is None` means no synthesis has been logged - which is NOT zero.
-    """
-
-    last_synthesis: str | None = None
-    entries_in: int | None = None
-    to_sounding: int | None = None
-    to_portfolio: int | None = None
-    flagged_retro: int | None = None
-    entries_since: int = 0
 
 
 @dataclass(frozen=True)
@@ -779,225 +679,6 @@ class Experiment:
     status: str
     date: str
 
-
-_SYNTHESIS = re.compile(r"\*\*Last Synthesis\*\*:\s*(\d{4}-\d{2}-\d{2})(.*)", re.IGNORECASE)
-_SINCE = re.compile(r"\*\*Entries Since\*\*:\s*(\d+)", re.IGNORECASE)
-_ENTRIES_IN = re.compile(r"(\d+)\s+entries", re.IGNORECASE)
-_TO_SOUNDING = re.compile(r"(\d+)\s+woven into\s+sounding", re.IGNORECASE)
-_TO_PORTFOLIO = re.compile(r"(\d+)\s+into\s+portfolio", re.IGNORECASE)
-_FLAGGED = re.compile(r"(\d+)\s+process learnings flagged", re.IGNORECASE)
-
-
-def funnel_counts(growth_md: Path) -> Funnel:
-    """Read promotion-funnel counts from growth.md's logged synthesis header.
-
-    Research F5: growth.md is a *draining* buffer - `/dream` clears it and resets
-    "Entries Since" to 0. Polling the accumulator body therefore measures the
-    drain, not the learning, and would render the funnel as flat zero. The counts
-    that survive the clear live in the `**Last Synthesis**` header line, which
-    records what the last `/dream` actually promoted.
-
-    This is a read of an already-logged event, not a poll - the durable fix is
-    for `/dream` to emit these counts at synthesis time (plan Step 10 note:
-    out of scope here, needs its own plan).
-    """
-    if not growth_md.exists():
-        log.warning("dashboard.funnel_missing", path=str(growth_md))
-        return Funnel()
-
-    text = growth_md.read_text(encoding="utf-8", errors="replace")
-    since_match = _SINCE.search(text)
-    entries_since = int(since_match.group(1)) if since_match else 0
-
-    header = _SYNTHESIS.search(text)
-    if not header:
-        # No logged synthesis: unknown, never a fabricated zero.
-        return Funnel(entries_since=entries_since)
-
-    detail = header.group(2)
-
-    def _first(pattern: re.Pattern[str]) -> int | None:
-        match = pattern.search(detail)
-        return int(match.group(1)) if match else None
-
-    return Funnel(
-        last_synthesis=header.group(1),
-        entries_in=_first(_ENTRIES_IN),
-        to_sounding=_first(_TO_SOUNDING),
-        to_portfolio=_first(_TO_PORTFOLIO),
-        flagged_retro=_first(_FLAGGED),
-        entries_since=entries_since,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Rendering
-# ---------------------------------------------------------------------------
-
-_TIER1 = [
-    (
-        "cost_units_p50",
-        "Cost per session (p50)",
-        "Lower is better. Each unit ≈ the cost of reading 1M input tokens.",
-        "Work sessions only; meta-sessions excluded",
-        "cost",
-    ),
-    (
-        "cost_units_p90",
-        "Cost per session (p90)",
-        "Tail cost — the expensive sessions. Spikes = runaway context or long opus runs.",
-        "",
-        "cost",
-    ),
-    # Step 4: input-token series. Validates the 'context health is about input' intuition —
-    # cache hit rate is a reuse proxy, not direct input-volume visibility.
-    (
-        "input_tokens_p50",
-        "Input tokens per session (p50)",
-        "Median input-token volume. High = large context carried in; rising = context growth.",
-        "July-forward only; no pre-telemetry data",
-        "tokens",
-    ),
-    (
-        "input_tokens_sum",
-        "Input tokens total (daily)",
-        "Total input-token volume per day. Use alongside cache hit rate to read context cost.",
-        "July-forward only",
-        "tokens",
-    ),
-    (
-        "cache_hit_rate",
-        "Cache hit rate",
-        "Higher is better. Below 90% means context churn is breaking prompt cache.",
-        "",
-        "pct",
-    ),
-    (
-        "output_tokens_p50",
-        "Output tokens per session (p50)",
-        "Output volume per session. Output is 5× the cost of input.",
-        "",
-        "tokens",
-    ),
-]
-
-_TIER2 = [
-    (
-        "max_context_p50",
-        "Max context (p50)",
-        "Median peak context. Staying below 150k avoids the 5× cost cliff.",
-        "",
-        "tokens",
-    ),
-    (
-        "max_context_p90",
-        "Max context (p90)",
-        "The worst 10% of sessions. Shows how bad the outliers get.",
-        "",
-        "tokens",
-    ),
-    (
-        "pct_over_150k",
-        "% sessions over 150k context",
-        "Share of sessions hitting the cost cliff. Was 66% in early July, target <30%.",
-        "",
-        "pct",
-    ),
-    # Step 6: cost-concentration in the >150k bucket — validates the '52% of spend' claim.
-    (
-        "cost_bucket_pct_over150k",
-        "Cost share in >150k context sessions (%)",
-        (
-            "Share of daily session cost in sessions that hit the 150k cliff. "
-            "Validates or falsifies the '52% of spend' claim from insights-log."
-        ),
-        "July-forward only; sessions without max_context excluded",
-        "pct",
-    ),
-    # GUA-120 Step 1: approach to the cliff, not arrival at it.
-    (
-        "context_pressure_ratio",
-        "Context pressure ratio (% over 100k)",
-        (
-            "Share of sessions reaching the 100k compact-now threshold. Leads "
-            "% over 150k — pressure here becomes cost there."
-        ),
-        "July-forward only. Denominator: sessions with max_context recorded, not all sessions",
-        "pct",
-    ),
-]
-
-# GUA-120: work economics — what a unit of work costs, and what kind of work it
-# was. Separate from Tier 1 (cost per *session*) because a session is a
-# container, not a unit of work: two sessions of equal cost can do very
-# different amounts of it.
-_TIER_WORK = [
-    (
-        "cost_per_tool",
-        "Cost per tool call",
-        (
-            "Cost units per tool invocation. Falling = the same work for less; "
-            "rising = more reasoning per action, which is not automatically worse."
-        ),
-        (
-            "July-forward only. Sessions with zero tool calls are excluded from both "
-            "the numerator and the denominator, not counted as zero-cost"
-        ),
-        "cost",
-    ),
-    (
-        "mutation_ratio",
-        "Mutation vs read ratio (%)",
-        (
-            "Share of file-touching tool calls that write rather than read. Low = "
-            "heavy exploration; high = editing with little context gathering."
-        ),
-        (
-            "July-forward only. Denominator is mutation + read calls only. Bash is "
-            "excluded from both sides — tool_counts does not retain the command, so "
-            "classifying it either way would be a guess"
-        ),
-        "pct",
-    ),
-    (
-        "compaction_yield",
-        "Compaction yield (turns after compact, p50)",
-        (
-            "Median human turns a session runs after compacting. Higher = compaction "
-            "bought more work; near-zero = the session ended anyway and the compact was wasted."
-        ),
-        (
-            "July+ compacted work sessions only — the tile renders its own n; this "
-            "note does not restate it, because a hardcoded count goes stale against a "
-            "live store. The column is null on every pre-July compacted session "
-            "(not backfillable, so they are excluded rather than imputed), and "
-            "meta-sessions are excluded here as everywhere. Median, not mean: the "
-            "distribution is right-skewed"
-        ),
-        "count",
-    ),
-]
-
-# Session shape: how work is divided into sessions. Read alongside "Sessions per
-# week" -- volume alone cannot distinguish more work from the same work split
-# across more cold starts, and those have opposite cost implications (each new
-# session re-derives context that a continued one already holds).
-_TIER_SHAPE = [
-    (
-        "turns_per_session_p50",
-        "Human turns per session (p50)",
-        "Turns before a session ends. Low = many cold starts paying context startup.",
-        "",
-        "count",
-    ),
-    (
-        "single_turn_pct",
-        "% single-turn sessions",
-        "One-and-done sessions. Each pays full context load for one answer.",
-        "",
-        "pct",
-    ),
-]
 
 # ---------------------------------------------------------------------------
 # Friction tab — Step 9: prompt-eng / loop-eng / harness-eng regroup (F7)
@@ -1096,33 +777,6 @@ _FRICTION_HARNESS_ENG = [
             "context, slower than the native tool."
         ),
         "",
-        "count",
-    ),
-]
-
-# Rework-cycle placeholder — loop-eng signal not yet captured (F5, Tier 3 deferred)
-_REWORK_PLACEHOLDER = (
-    '<section class="chart"><h3>Rework cycles</h3>'
-    '<p class="note">Not yet captured. Detecting rework requires message-pair '
-    "similarity analysis on session JSONL — deferred to Tier 3 (F5, LIB #65). "
-    "Current proxy: user interruptions (see above).</p></section>"
-)
-
-# Population rates: within-regime diagnostics only. Rendered faceted, never as a
-# cross-regime trend - the Apr-Jun corpus samples only compacted sessions.
-_RATES = [
-    (
-        "compaction_pct",
-        "Compaction rate",
-        "How often sessions compact. Per-regime only — the pre-July logger makes these incomparable across regimes.",
-        "Survivorship: see panel frames",
-        "pct",
-    ),
-    (
-        "sessions_per_week",
-        "Sessions per week",
-        "Session volume. More sessions could mean more work or the same work restarted.",
-        "Sampling frame differs per regime",
         "count",
     ),
 ]
@@ -1233,7 +887,7 @@ def _svg_line(
     )
 
 
-# Neutral annotation colour, distinct from every _CSS --chart-N line colour in
+# Neutral annotation colour, distinct from every --chart-N line colour in
 # both themes -- see LIB-59 issue comment (2026-08-01): the ledger's Status
 # column no longer leads with a stable `hypothesis`/`FRICTION` vocabulary (all
 # 32 rows now lead with `hypothesis`), so colour-by-status would render every
@@ -1291,166 +945,6 @@ def _annotation_x(
         if points[i].date < target_date < points[i + 1].date:
             return (x_of(i) + x_of(i + 1)) / 2
     return None
-
-
-def _table_view(points: list[Point]) -> str:
-    """The relief rule: three light-mode slots sit below 3:1 on the light surface,
-    and the dark palette's worst adjacent CVD pair lands in the 6-8 floor band.
-    Both are legal only with secondary encoding, so every chart ships a readable
-    table alongside it - identity and value are never carried by hue alone.
-    """
-    rows = "".join(
-        f"<tr><td>{html.escape(p.date)}</td><td>{p.value:g}</td>"
-        f"<td>{html.escape(p.regime)}</td><td>{p.n}</td></tr>"
-        for p in points
-    )
-    return (
-        '<details class="table-view"><summary>Table view</summary>'
-        "<table><thead><tr><th>date</th><th>value</th><th>regime</th><th>n</th></tr></thead>"
-        f"<tbody>{rows}</tbody></table></details>"
-    )
-
-
-def _span_days(points: list[Point]) -> int:
-    """Calendar days covered by a panel's points."""
-    first = _date.fromisoformat(points[0].date)
-    last = _date.fromisoformat(points[-1].date)
-    return (last - first).days
-
-
-# Below this many points a line is unreadable — one or two points drew a ~2px
-# sliver that looked like a rendering bug rather than a sparse regime.
-_MIN_LINE_POINTS = 3
-
-
-def _saturation_warning(panel: Panel) -> str:
-    """Flag a rate panel pinned at either rail — that is the logger, not the workflow.
-
-    Both rails are artifacts here, and both are structural (verified 2026-07-19):
-    every `note-hook` day is exactly 100% because the hook only fired on
-    compaction, and every `migrated-jsonl` day is exactly 0% because migrated
-    notes never recorded compaction at all. Unflagged, the pair reads as a 0->100%
-    improvement across the boundary when nothing about the work changed.
-    """
-    for rail, label in ((100.0, "100%"), (0.0, "0%")):
-        pinned = [p for p in panel.points if p.value == rail]
-        if len(pinned) >= _MIN_LINE_POINTS and len(pinned) >= len(panel.points) / 2:
-            return (
-                f'<p class="saturated">⚠ {len(pinned)} of {len(panel.points)} points sit at '
-                f"{label} — at this rail the metric measures the logging trigger, "
-                f"not behaviour.</p>"
-            )
-    return ""
-
-
-def _panel_body(panel: Panel, color: str, span: int, widest: int, unit: str = "count") -> str:
-    """A line when there is enough to plot, otherwise the values as text."""
-    if len(panel.points) < _MIN_LINE_POINTS:
-        values = ", ".join(f"{p.value:.0f}" for p in panel.points)
-        label = "value" if len(panel.points) == 1 else "values"
-        return (
-            f'<p class="sparse"><strong>{html.escape(values)}</strong>'
-            f'<span class="sparse-label"> ({len(panel.points)} {label} — '
-            f"too few points to plot)</span></p>"
-        )
-    width = max(140, round(300 * span / widest))
-    return _svg_line(panel.points, color, width=width, unit=unit)
-
-
-def _population_line(series: Series) -> str:
-    """The rendered n: how many rows the plotted values were computed from.
-
-    GUA-120's DoD requirement, and the fix for the defect that issue names --
-    a tile computed over the rows that happen to carry a sparse column renders
-    identically to one computed over the whole corpus. Summing Point.n is
-    correct because buckets partition the fenced rows: each row lands in exactly
-    one (period, regime) bucket, and a bucket whose value is None is dropped
-    from `points`, so the total counts contributing rows only.
-    """
-    total = sum(p.n for p in series.points)
-    frame = _POPULATION_FRAME.get(series.metric, "sessions")
-    return f'<p class="population">n = {total:,} {html.escape(frame)}</p>'
-
-
-def _render_series(
-    series: Series,
-    color: str,
-    title: str,
-    note: str,
-    provenance: str = "",
-    unit: str = "count",
-    experiments: list[Experiment] | None = None,
-) -> str:
-    """Faceted panels for rate metrics; one banded line for properties.
-
-    `experiments` (LIB-59) is the full parsed ledger list; only rows whose
-    ledger signal maps to `series.metric` (see `LEDGER_METRIC_MAPPING`) draw an
-    annotation, and only on the continuous-line branch -- faceted rate metrics
-    have no single x-scale to annotate against.
-    """
-    prov = ""
-    if provenance:
-        prov = (
-            f'<details class="provenance"><summary>Technical note</summary>'
-            f"<p>{html.escape(provenance)}</p></details>"
-        )
-    header = f"<h3>{html.escape(title)}</h3><p class='note'>{html.escape(note)}</p>{prov}"
-
-    if series.faceted:
-        drawn = [p for p in series.panels if p.points]
-        spans = {p.regime: max(_span_days(p.points), 1) for p in drawn}
-        widest = max(spans.values(), default=1)
-        panels = "".join(
-            f'<div class="panel" style="flex:{spans[panel.regime]} 1 0">'
-            f"<h4>{html.escape(panel.regime)}</h4>"
-            f'<p class="frame">{html.escape(panel.sampling_frame)}</p>'
-            f"{_saturation_warning(panel)}"
-            f"{_panel_body(panel, color, spans[panel.regime], widest, unit)}"
-            f'<p class="range">{html.escape(panel.points[0].date)} - '
-            f"{html.escape(panel.points[-1].date)}</p></div>"
-            for panel in drawn
-        )
-        return (
-            f'<section class="chart faceted">{header}'
-            f'<p class="rule">Population rate - separate panels per regime; '
-            f"no line crosses a regime boundary.</p>"
-            f'<div class="panels">{panels}</div>'
-            f"{_table_view([p for panel in series.panels for p in panel.points])}</section>"
-        )
-
-    if not series.points:
-        return f'<section class="chart">{header}<p class="empty">no data</p></section>'
-
-    bands = "".join(
-        f'<li><span class="swatch"></span>{html.escape(regime)}: '
-        f"{html.escape(start)} - {html.escape(end)}</li>"
-        for regime, start, end in series.regime_bands
-    )
-
-    mapped_experiments = _annotations_for_metric(series.metric, experiments or [])
-
-    # Pre-render one SVG per surface (including "all") as hidden divs.
-    # The JS surface selector simply shows/hides these divs -- no SVG re-draw
-    # in the browser, no framework, no build step. The "all" div is visible by
-    # default; selecting a specific surface shows only its div.
-    svg_all = _svg_line(series.points, color, unit=unit, experiments=mapped_experiments)
-    surface_svgs = f'<div class="surf-view" data-surface="all">{svg_all}</div>'
-    for surf, pts in series.surface_points.items():
-        surf_svg = _svg_line(pts, color, unit=unit)
-        surface_svgs += (
-            f'<div class="surf-view" data-surface="{html.escape(surf)}" '
-            f'style="display:none">{surf_svg}</div>'
-        )
-
-    return (
-        f'<section class="chart" data-metric="{html.escape(series.metric)}">{header}'
-        f"{surface_svgs}"
-        f'<p class="range">{html.escape(series.points[0].date)} - '
-        f"{html.escape(series.points[-1].date)}</p>"
-        f"{_population_line(series)}"
-        f'<ul class="bands">{bands}</ul>'
-        f"{_table_view(series.points)}</section>"
-    )
 
 
 def _subagent_totals(
@@ -1512,23 +1006,6 @@ def _share_rows(totals: dict[str, dict[str, float]], label: str) -> str:
         f"<table><thead><tr><th>{html.escape(label)}</th><th>cost units</th>"
         f"<th>share</th><th>output tokens</th><th>transcripts</th></tr></thead>"
         f"<tbody>{rows}</tbody></table>"
-    )
-
-
-def _spawn_table(spawn_counts: dict[str, int]) -> str:
-    """Spawned agents by type — from parent Agent tool calls."""
-    if not spawn_counts:
-        return ""
-    total = sum(spawn_counts.values()) or 1
-    rows = "".join(
-        f"<tr><td>{html.escape(name)}</td><td>{count}</td><td>{count / total * 100:.0f}%</td></tr>"
-        for name, count in sorted(spawn_counts.items(), key=lambda kv: -kv[1])
-    )
-    return (
-        f"<h4>Spawned agents by type</h4>"
-        f'<p class="note">From parent sessions\' Agent tool calls.</p>'
-        f"<table><thead><tr><th>agent type</th><th>spawns</th>"
-        f"<th>share</th></tr></thead><tbody>{rows}</tbody></table>"
     )
 
 
@@ -1617,55 +1094,6 @@ def render_subagent_windows_card(store: Path) -> str:
     )
 
 
-def _render_subagents(store: Path) -> str:
-    """Subagent spend split by agent type and by model.
-
-    Rendered as tables rather than a trend line: this is a categorical breakdown
-    of a single window, and only 2.1.201+ transcripts carry an agent name, so a
-    time series would show attribution coverage arriving rather than any change
-    in how subagents are used.
-    """
-    by_agent, by_model, spawn_counts = _subagent_totals(store)
-    unattributed = by_agent.get(UNATTRIBUTED_AGENT, {}).get("cost", 0.0)
-    grand = sum(s["cost"] for s in by_agent.values())
-    # Recent-window figure: CLI 2.1.201 rollout date is the natural cut -- anything
-    # before it structurally cannot carry attribution.
-    recent_by_agent, _, _ = _subagent_totals(store, since=SUBAGENT_ATTRIBUTION_SINCE)
-    recent_unattributed = recent_by_agent.get(UNATTRIBUTED_AGENT, {}).get("cost", 0.0)
-    recent_grand = sum(s["cost"] for s in recent_by_agent.values())
-    caveat = ""
-    if unattributed and grand:
-        caveat = (
-            f'<p class="saturated">&#9888; {unattributed / grand * 100:.0f}% of subagent cost '
-            f"predates CLI {SUBAGENT_ATTRIBUTION_CLI} and carries no agent name. "
-            f"Per-agent shares below are shares of all subagent spend, so the named "
-            f"rows understate each agent's true share of attributable work.</p>"
-        )
-        if recent_grand:
-            caveat += (
-                f'<p class="note">Since {SUBAGENT_ATTRIBUTION_SINCE}: '
-                f"{recent_unattributed / recent_grand * 100:.0f}% unattributed "
-                f"(recent-window figure -- the acceptance metric for GUA-45).</p>"
-            )
-    total_spawns = sum(spawn_counts.values())
-    attributed_n = sum(s["n"] for s in by_agent.values())
-    coverage_caveat = ""
-    if total_spawns and attributed_n and total_spawns > attributed_n * 1.5:
-        coverage_caveat = (
-            f'<p class="saturated">⚠ {total_spawns} agents spawned but only '
-            f"{attributed_n:.0f} cost-attributed — coverage gap.</p>"
-        )
-    return (
-        f'<section class="chart"><h3>Subagent attribution</h3>'
-        f'<p class="note">Cost and tokens of subagent transcripts, charged to the '
-        f"parent session that spawned them. Work sessions only.</p>"
-        f"{caveat}{coverage_caveat}"
-        f'<div class="table-view">{_spawn_table(spawn_counts)}</div>'
-        f'<div class="table-view">{_share_rows(by_agent, "agent")}</div>'
-        f'<div class="table-view">{_share_rows(by_model, "model")}</div></section>'
-    )
-
-
 def build_skill_economics(store: Path, since: str | None = None) -> dict[str, dict[str, float]]:
     """Aggregate per-skill invocation count and cost from stored skill_costs JSON.
 
@@ -1726,82 +1154,6 @@ def build_skill_daily(store: Path) -> dict[str, list[Point]]:
     return series
 
 
-def _render_skill_economics(store: Path) -> str:
-    """Per-skill invocation count and cost table.
-
-    Parallel to the existing model/agent-type breakdown tables. Marker-owned
-    region in the aggregate dashboard; not patched into dashboard.html
-    (that is the review-card pattern, not needed here).
-    """
-    totals = build_skill_economics(store)
-    daily = build_skill_daily(store)
-    if not totals:
-        return (
-            '<section class="chart"><h3>Skill economics</h3>'
-            '<p class="note">No skill cost data yet. Skill invocations are attributed '
-            "from JSONL era sessions (July+).</p></section>"
-        )
-    grand = sum(e["cost"] for e in totals.values()) or 1.0
-    sessions = sum(int(e["n"]) for e in totals.values())
-    rows = "".join(
-        f"<tr><td>{html.escape(skill)}</td>"
-        f"<td>{stats['cost']:,.0f}</td>"
-        f"<td>{stats['cost'] / grand * 100:.0f}%</td>"
-        f"<td>{int(stats['n'])}</td>"
-        f"<td>{stats['cost'] / stats['n']:,.0f}</td>"
-        f'<td class="trend-cell">{_sparkline_svg(daily.get(skill, [])[-7:], unit="cost")}</td>'
-        "</tr>"
-        for skill, stats in totals.items()
-        if stats["n"]
-    )
-    return (
-        '<section class="chart"><h3>Skill economics</h3>'
-        '<p class="note">Per-skill cost and session count. Cost attributed from JSONL '
-        "assistant output between a slash invocation and the next human turn. "
-        "Work sessions only; July-forward.</p>"
-        # GUA-120: cost/session is the only yield proxy the stored data supports.
-        # skill_costs carries cost and invocation count, not an outcome, so a
-        # cheap skill and an effective one are indistinguishable here -- said
-        # plainly rather than letting the column imply a value judgement.
-        '<p class="note">Cost/session ranks spend per invocation, not value returned: '
-        "the store carries no outcome per skill, so a high number means expensive, "
-        "not wasteful.</p>"
-        f'<p class="population">n = {sessions:,} skill invocations</p>'
-        '<div class="table-view"><table>'
-        "<thead><tr><th>Skill</th><th>cost units</th><th>share</th><th>sessions</th>"
-        "<th>cost/session</th><th>7-day trend</th></tr></thead>"
-        f"<tbody>{rows}</tbody></table></div></section>"
-    )
-
-
-def _render_funnel(funnel: Funnel | None) -> str:
-    if funnel is None or funnel.entries_in is None:
-        return (
-            '<section class="chart"><h3>Promotion funnel</h3>'
-            '<p class="note">No logged synthesis event. growth.md drains on /dream, so an '
-            "empty buffer is not evidence of zero promotions - the counts must be emitted "
-            "at synthesis time.</p></section>"
-        )
-    stages = [
-        ("entries in", funnel.entries_in),
-        ("to sounding", funnel.to_sounding),
-        ("to portfolio", funnel.to_portfolio),
-        ("flagged for retro", funnel.flagged_retro),
-    ]
-    tiles = "".join(
-        f'<div class="tile"><span class="value">{v if v is not None else "-"}</span>'
-        f'<span class="label">{html.escape(label)}</span></div>'
-        for label, v in stages
-    )
-    return (
-        f'<section class="chart"><h3>Promotion funnel</h3>'
-        f'<p class="note">Last synthesis {html.escape(funnel.last_synthesis or "unknown")} - '
-        f"counts read from the logged event, not the drained buffer "
-        f"(buffer now holds {funnel.entries_since}).</p>"
-        f'<div class="tiles">{tiles}</div></section>'
-    )
-
-
 _STATUS_ORDER = {
     "confirmed": 0,
     "verified": 0,
@@ -1817,22 +1169,12 @@ _STATUS_ORDER = {
     "dropped": 5,
     "duplicate": 5,
 }
-_STATUS_CLASS = {
-    "confirmed": "exp-confirmed",
-    "verified": "exp-confirmed",
-    "partial-verified": "exp-confirmed",
-    "fixed-pending-commit": "exp-confirmed",
-    "failed": "exp-failed",
-}
 
 # ---------------------------------------------------------------------------
 # Ledger parsing (Step 7)
 # ---------------------------------------------------------------------------
 
 _LEDGER_ROW = re.compile(
-    r"^\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|"
-)
-_LEDGER_LOG_ROW = re.compile(
     r"^\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|"
 )
 _HEADER_CELL = re.compile(r"^-+$")
@@ -1936,7 +1278,7 @@ def _status_key(status: str) -> str:
     Lowercased and stripped of markdown emphasis and trailing punctuation, so
     `**VERIFIED**`, `Confirmed present at ...` and `verified` all collapse to
     `verified`/`confirmed`. Every downstream lookup (_STATUS_ORDER, _BADGE,
-    _STATUS_CLASS, _verdict_of) is keyed lowercase; before GUA-137 this returned
+    _verdict_of) is keyed lowercase; before GUA-137 this returned
     the raw first token, so capitalised cells silently missed every one of them.
     """
     parts = status.split()
@@ -1959,7 +1301,6 @@ FAILED_STATUSES = frozenset({"failed"})
 INCONCLUSIVE_STATUSES = frozenset({"inconclusive"})
 OPEN_STATUSES = frozenset({"hypothesis", "trending", "applied", "fixed"})
 EXCLUDED_STATUSES = frozenset({"superseded", "dropped", "duplicate"})
-RESOLVED_STATUSES = CONFIRMED_STATUSES | FAILED_STATUSES | INCONCLUSIVE_STATUSES
 
 
 @dataclass(frozen=True)
@@ -2087,15 +1428,6 @@ def warn_unmapped_experiments(experiments: list[Experiment]) -> list[str]:
     for signal in seen:
         log.warning("dashboard.ledger_signal_unmapped", signal=signal)
     return list(seen)
-
-
-def _annotations_for_metric(metric: str, experiments: list[Experiment]) -> list[Experiment]:
-    """Experiments whose ledger signal maps to `metric`, for annotation rendering."""
-    return [
-        exp
-        for exp in experiments
-        if any(LEDGER_METRIC_MAPPING.get(signal) == metric for signal in _experiment_signals(exp))
-    ]
 
 
 def parse_findings(path: Path) -> list[dict]:
@@ -2354,7 +1686,7 @@ def _patch_marker_region(dashboard: Path, start_marker: str, end_marker: str, co
         )
         return False
     patched = text[: open_end + 3] + "\n    " + content + "\n    " + text[end:]
-    dashboard.write_text(patched, encoding="utf-8")
+    write_text_atomic(dashboard, patched)
     return True
 
 
@@ -2571,7 +1903,7 @@ def patch_review_findings(dashboard: Path, findings: list[dict]) -> bool:
         log.warning("dashboard.review_patch_missing_markers", path=str(dashboard))
         return False
     patched = text[: open_end + 3] + "\n    " + render_review_card(findings) + "\n    " + text[end:]
-    dashboard.write_text(patched, encoding="utf-8")
+    write_text_atomic(dashboard, patched)
     return True
 
 
@@ -3824,160 +3156,6 @@ def _render_verdict_trajectories(verdict_rows: list[dict[str, Any]] | None) -> s
     )
 
 
-_CSS = """
-.viz-root{color-scheme:light;--surface-1:#fcfcfb;--page:#f9f9f7;--text-primary:#0b0b0b;
---text-secondary:#52514e;--muted:#898781;--baseline:#c3c2b7;--border:rgba(11,11,11,.10);
---warn:#9a5b00;
---chart-1:#2a78d6;--chart-2:#008300;--chart-3:#e87ba4;--chart-4:#eda100;
-font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--page);
-color:var(--text-primary);padding:24px;}
-@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])) .viz-root{
-color-scheme:dark;--surface-1:#1a1a19;--page:#0d0d0d;--text-primary:#fff;
---text-secondary:#c3c2b7;--muted:#898781;--baseline:#383835;--border:rgba(255,255,255,.10);
---warn:#f0a94c;
---chart-1:#3987e5;--chart-2:#008300;--chart-3:#d55181;--chart-4:#c98500;}}
-:root[data-theme="dark"] .viz-root{color-scheme:dark;--surface-1:#1a1a19;--page:#0d0d0d;
---text-primary:#fff;--text-secondary:#c3c2b7;--baseline:#383835;--border:rgba(255,255,255,.10);
---warn:#f0a94c;
---chart-1:#3987e5;--chart-2:#008300;--chart-3:#d55181;--chart-4:#c98500;}
-.dash-nav{position:sticky;top:0;z-index:10;background:var(--page);display:flex;gap:8px;
-padding:8px 0 12px;border-bottom:1px solid var(--border);margin-bottom:16px;flex-wrap:wrap;}
-.dash-nav a{font-size:13px;padding:4px 12px;border-radius:16px;text-decoration:none;
-color:var(--text-secondary);background:var(--surface-1);border:1px solid var(--border);
-transition:background .15s,color .15s;}
-.dash-nav a:hover{color:var(--text-primary);background:var(--baseline);}
-.viz-root section{scroll-margin-top:48px;}
-.viz-root section>h2{font-size:17px;margin:24px 0 4px;border-left:3px solid var(--baseline);padding-left:12px;}
-.viz-root h1{font-size:20px;margin:0 0 4px;}
-.viz-root .sub{color:var(--text-secondary);margin:0 0 24px;font-size:13px;}
-.chart{background:var(--surface-1);border:1px solid var(--border);border-radius:8px;
-padding:16px;margin-bottom:16px;overflow-x:auto;}
-.chart h3{font-size:15px;margin:0 0 2px;}
-.chart h4{font-size:13px;margin:0 0 2px;}
-.note,.frame,.range,.rule{color:var(--text-secondary);font-size:12px;margin:0 0 8px;}
-.frame{color:var(--muted);font-style:italic;}
-/* GUA-120: the population a tile was computed from. Deliberately not .note --
-   a muted footnote is how a sparse-column metric passes for a corpus-wide one. */
-.population{color:var(--text-primary);font-size:12px;font-weight:600;margin:0 0 8px;
-font-variant-numeric:tabular-nums;}
-.rule{border-left:2px solid var(--baseline);padding-left:8px;}
-.panels{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;}
-/* flex-grow is set inline, proportional to each regime's span in days, so panel
-   width reflects duration. min-width keeps a short regime legible. */
-.panel{min-width:140px;}
-.saturated{color:var(--warn);font-size:12px;margin:0 0 6px;font-weight:600;}
-.sparse{margin:12px 0;font-size:20px;}
-.sparse-label{font-size:12px;color:var(--text-secondary);font-weight:400;}
-svg{width:100%;height:160px;display:block;}
-.axis-label{font-size:10px;fill:var(--text-secondary);font-family:system-ui,sans-serif;}
-.bands{list-style:none;padding:0;margin:8px 0 0;font-size:12px;color:var(--text-secondary);
-display:flex;gap:16px;flex-wrap:wrap;}
-.tiles{display:flex;gap:24px;flex-wrap:wrap;}
-.tile{display:flex;flex-direction:column;}
-.tile .value{font-size:32px;font-weight:600;}
-.tile .label{font-size:12px;color:var(--text-secondary);}
-.boundary{border-left:3px solid var(--baseline);padding-left:12px;margin:24px 0 12px;}
-.empty{color:var(--muted);font-size:12px;}
-.exp-badge{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:600;}
-.exp-confirmed{background:rgba(0,131,0,.15);color:#008300;}
-.exp-failed{background:rgba(220,50,50,.12);color:#c03030;}
-.exp-trending{background:rgba(237,161,0,.15);color:#9a6a00;}
-.exp-pending{background:var(--border);color:var(--text-secondary);}
-.exp-other{background:var(--border);color:var(--text-secondary);}
-.verdict-trajectory{white-space:nowrap;}
-.verdict-step{font-size:11px;padding:2px 8px;border-radius:10px;font-weight:600;}
-.verdict-arrow{color:var(--muted);margin:0 4px;}
-.provenance{font-size:11px;color:var(--muted);margin:0 0 6px;}
-.provenance summary{cursor:pointer;}
-.provenance p{margin:4px 0 0;}
-.table-view{margin-top:12px;font-size:12px;color:var(--text-secondary);}
-.table-view summary{cursor:pointer;color:var(--text-secondary);}
-.table-view table{border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums;}
-.table-view th,.table-view td{text-align:left;padding:2px 12px 2px 0;
-border-bottom:1px solid var(--border);}
-.surf-filter{display:flex;align-items:center;gap:8px;}
-.surf-filter label{font-size:12px;color:var(--text-secondary);}
-.surf-filter select{font-size:12px;padding:3px 8px;border-radius:12px;
-border:1px solid var(--border);background:var(--surface-1);color:var(--text-primary);
-cursor:pointer;}
-.period-filter{display:flex;align-items:center;gap:4px;margin-left:auto;}
-.period-filter label{font-size:12px;color:var(--text-secondary);margin-right:4px;}
-.period-btn{font-size:12px;padding:3px 10px;border-radius:12px;
-border:1px solid var(--border);background:var(--surface-1);color:var(--text-secondary);
-cursor:pointer;}
-.period-btn.active{background:var(--text-primary);color:var(--surface-1);
-border-color:var(--text-primary);}
-"""
-
-
-# Provenance ledger: signal -> (source, earliest honest date, status). Rendered so
-# a reader can tell "flat line" from "never recorded", and so the next person to
-# add a metric knows what is already collected before instrumenting again.
-_COVERAGE = [
-    ("Cost, tokens, cache", "JSONL usage + migrated notes", "2026-04-10", "complete"),
-    ("Compaction flag", "note hook, then JSONL", "2026-04-10", "regime-bound - see rates"),
-    ("Max context", "JSONL per-request", JULY_BOUNDARY, "no pre-July data, not imputed"),
-    ("Skill + model attribution", "JSONL tool_use blocks", JULY_BOUNDARY, "no pre-July data"),
-    ("Tool errors, interruptions", "JSONL tool_result is_error", JULY_BOUNDARY, "backfilled"),
-    (
-        "Human turns per session",
-        "JSONL user records, tool_results excluded",
-        JULY_BOUNDARY,
-        "backfilled",
-    ),
-    ("Plan-doc outcome", "not collected", "-", "blocked - no ABANDONED label exists; see note"),
-    (
-        "Commits + churn",
-        "git log across ~/workspace",
-        "2026-04-03",
-        "repo activity, not per-session",
-    ),
-    ("PRs opened/merged", "gh pr list", "2026-04-03", "repo activity; 94% dependabot"),
-    ("Issues resolved", "not collected", "-", "no data - 0 GitHub issues, 0 LIN- refs in commits"),
-    (
-        "Subagent attribution",
-        "JSONL subagent transcripts",
-        JULY_BOUNDARY,
-        f"per-model complete; agent names only from CLI {SUBAGENT_ATTRIBUTION_CLI}",
-    ),
-    (
-        "Context fixed overhead",
-        "manual JSONL sample, first-turn cache write",
-        "2026-07-28",
-        "one-time - GUA-44, see research doc; ~15-23k tokens/session, not tracked live",
-    ),
-    (
-        "Failure attribution (code/env/tool/unknown)",
-        "JSONL tool_errors, classified at parse time (LIB-57)",
-        JULY_BOUNDARY,
-        "backfill requires re-parse - raw error text discarded after error_kind reduction",
-    ),
-    (
-        "Bash antipatterns",
-        "JSONL Bash tool_use commands",
-        JULY_BOUNDARY,
-        "backfilled",
-    ),
-]
-
-# Signals deliberately not collected, with the reason. Kept visible so the same
-# proposal is not re-litigated from scratch each time.
-_NOT_COLLECTED = (
-    "Plan-doc Status transitions (EXECUTED vs ABANDONED) would be the natural "
-    "outcome metric, and it is not built for two reasons measured 2026-07-20. "
-    "First, .claude/docs/ is git-ignored by policy, so a doc has current state but "
-    "no history - nothing recovers the past, only forward snapshots would work. "
-    "Second, and decisive: across 61 plan docs, 37 carry a Status line and ZERO "
-    "say ABANDONED (EXECUTED 26, COMPLETE 5, SUPERSEDED 2, IN PROGRESS 1). An "
-    "abandoned plan is silently dropped, never marked - so the ratio would read "
-    "~100% success by construction and measure labelling discipline, not outcomes. "
-    "The vocabulary is also unnormalised (EXECUTED vs COMPLETE vs RESEARCH "
-    "COMPLETE) and only 29 of 61 filenames are date-prefixed, so a time series "
-    "would cover under half the corpus. Fixing the metric means fixing the "
-    "convention first, not adding a panel."
-)
-
-
 def weekly_cost_by_repo(store: Path) -> tuple[dict[str, dict[str, float]], float, float]:
     """Weekly cost_units per repo, July-forward only.
 
@@ -4038,381 +3216,37 @@ def weekly_commits_by_repo(store: Path) -> dict[str, dict[str, float]]:
     return weekly
 
 
-def _render_repo_economics(store: Path) -> str:
-    """Cost and commits per repo, side by side -- deliberately NOT divided.
-
-    The ratio these two panels invite is exactly the number this dashboard must
-    not print. Ramsey commits, always (gitstore.ATTRIBUTION): there is no
-    commit -> session join, so cost-per-commit would read as "Claude cost X per
-    commit" when the commits are Ramsey's and the trailer is absent from 400 of
-    406 of them. Rendering both series unjoined lets a reader see effort next to
-    outcome without the panel asserting a causal link the data cannot support.
-    """
-    cost_weekly, attributed, total = weekly_cost_by_repo(store)
-    commit_weekly = weekly_commits_by_repo(store)
-    if not cost_weekly and not commit_weekly:
-        return ""
-
-    repos = sorted(
-        set(cost_weekly) | set(commit_weekly),
-        key=lambda r: -sum(cost_weekly.get(r, {}).values()),
-    )
-    unattributed = total - attributed
-    share = (unattributed / total * 100) if total else 0.0
-
-    rows = []
-    for repo in repos:
-        cost = sum(cost_weekly.get(repo, {}).values())
-        commits = int(sum(commit_weekly.get(repo, {}).values()))
-        rows.append(
-            f"<tr><td>{html.escape(repo)}</td>"
-            f"<td>{cost / 1_000_000:,.1f}M</td><td>{commits}</td></tr>"
-        )
-    table = (
-        f'<div class="table-view"><table>'
-        f"<tr><th>Repo</th><th>Session cost (July+)</th><th>Human commits</th></tr>"
-        f"{''.join(rows)}</table></div>"
-    )
-    return (
-        f'<div class="boundary"><h2>Repo effort and outcome</h2>'
-        f'<p class="sub">Session cost and landed commits per repo, side by side and '
-        f"<strong>deliberately not divided</strong>. There is no commit -&gt; session "
-        f"join: Ramsey commits, always, so a cost-per-commit ratio would read as "
-        f"Claude-authored output when the commits are his. Read these as two "
-        f"independent series over the same weeks.</p></div>"
-        f'<div class="chart"><h3>Since {html.escape(JULY_BOUNDARY)}</h3>{table}'
-        f'<p class="frame">Cost is split across the repos a session worked in, '
-        f"weighted by records under each cwd; 22% of sessions touch more than one. "
-        f"{unattributed / 1_000_000:,.1f}M cost units ({share:.0f}%) ran entirely at "
-        f"the workspace root and name no repo - excluded here rather than assigned to "
-        f"one. A repo with cost and zero commits means spend without landed work, not "
-        f"a missing join.</p></div>"
-    )
-
-
-def _render_repo_activity(store: Path) -> str:
-    """Repo-activity tiles: commits, churn, PR flow.
-
-    Deliberately tiles and not a trend line. These are NOT per-session metrics and
-    do not join to a session, so plotting them beside cost/context would invite the
-    inference the caveat exists to block (see gitstore.ATTRIBUTION).
-    """
-    activity = read_git_activity(store)
-    prs = read_prs(store)
-    if not activity and not prs:
-        return ""
-
-    commits = sum(r["commits"] for r in activity)
-    bot = sum(r["commits_bot"] for r in activity)
-    trailer = sum(r["commits_claude_trailer"] for r in activity)
-    human = commits - bot
-    insertions = sum(r["insertions"] for r in activity)
-    deletions = sum(r["deletions"] for r in activity)
-    repos = len({r["repo"] for r in activity})
-    human_prs = [p for p in prs if not p["is_bot"]]
-    merged = sum(p["merged"] for p in human_prs)
-
-    tiles = [
-        (f"{human:,}", "human commits"),
-        (f"{bot:,}", "bot commits"),
-        (f"+{insertions:,}", "lines added (source only)"),
-        (f"-{deletions:,}", "lines removed"),
-        (f"{len(human_prs)}", "human PRs"),
-        (f"{merged}", "PRs merged"),
-        (f"{repos}", "active repos"),
-    ]
-    tile_html = "".join(
-        f'<div class="tile"><span class="value">{html.escape(v)}</span>'
-        f'<span class="label">{html.escape(label)}</span></div>'
-        for v, label in tiles
-    )
-    return (
-        f'<div class="boundary"><h2>Repo activity</h2>'
-        f'<p class="sub">What landed in the repos. NOT a Claude-productivity metric '
-        f"and not joinable to a session - Ramsey commits, always, so only "
-        f"{trailer} of {commits:,} commits carry a Co-Authored-By trailer and its "
-        f"absence means nothing. Read these as workspace throughput.</p></div>"
-        f'<div class="chart"><h3>Totals since 2026-04-01</h3>'
-        f'<div class="tiles">{tile_html}</div>'
-        f'<p class="frame">Churn counts source files only - PDFs, notebooks, '
-        f"lockfiles, vendored course material and bundled plugin JS are excluded. "
-        f"Unfiltered, those were 50% of all insertions and one 70k-line PDF was the "
-        f"single largest contributor.</p></div>"
-    )
-
-
-def _render_coverage() -> str:
-    """The provenance ledger -- what is measured, since when, and what never was."""
-    rows = "".join(
-        f"<tr><td>{html.escape(signal)}</td><td>{html.escape(source)}</td>"
-        f"<td>{html.escape(since)}</td><td>{html.escape(status)}</td></tr>"
-        for signal, source, since, status in _COVERAGE
-    )
-    return (
-        f'<div class="boundary"><h2>Signal coverage</h2>'
-        f'<p class="sub">Where each number comes from and the earliest date it is '
-        f"honest. A metric absent here is not being measured.</p></div>"
-        f'<div class="chart"><div class="table-view"><table>'
-        f"<tr><th>Signal</th><th>Source</th><th>Since</th><th>Status</th></tr>"
-        f"{rows}</table></div>"
-        f'<p class="frame">{html.escape(_NOT_COLLECTED)}</p></div>'
-    )
-
-
-def render_dashboard(
-    store: Path,
-    funnel: Funnel | None = None,
-    experiments: list[Experiment] | None = None,
-    review_findings: list[dict] | None = None,
-    ledger_path: Path | None = None,
-    ledger_log_path: Path | None = None,
-    verdict_store: Path | None = None,
-) -> str:
-    """Render the full dashboard to a self-contained HTML string.
-
-    `ledger_path` and `ledger_log_path` are optional; when provided, the
-    experiments section reads live from the tooling ledger (Step 7). When not
-    provided, `experiments` is used directly (backward-compatible).
-
-    `verdict_store` is optional (LIB-58); when provided, the progress section
-    also renders per-experiment verdict trajectories read from the
-    `experiment_verdicts` table. Omitted entirely when not given, so callers
-    that never scored verdicts see no change to the rendered page.
-    """
-    if ledger_path is not None and experiments is None:
-        experiments = parse_ledger(ledger_path, ledger_log_path)
-    if experiments:
-        warn_unmapped_experiments(experiments)
-    verdict_rows = read_verdicts(verdict_store) if verdict_store is not None else None
-
-    def _chart_var(i: int) -> str:
-        return f"var(--chart-{(i % 4) + 1})"
-
-    def _tier(
-        specs: Sequence[tuple[str, str, str, str, str]],
-        exps: list[Experiment] | None = None,
-    ) -> str:
-        """Render a tier at all three periods into period-tagged wrappers.
-
-        Aggregation stays in Python — the browser only shows and hides. The
-        alternative (ship rows, bucket in JS) is a second implementation of
-        `_period_key` that would drift from this one.
-        """
-
-        def _view(i: int, spec: tuple[str, str, str, str, str], period: str) -> str:
-            metric, title, note, prov, unit = spec
-            hidden = "" if period == _DEFAULT_PERIOD else ' style="display:none"'
-            body = _render_series(
-                build_series(metric, store, period),
-                _chart_var(i),
-                title,
-                note,
-                prov,
-                unit,
-                exps,
-            )
-            return f'<div class="period-view" data-period="{period}"{hidden}>{body}</div>'
-
-        return "".join(_view(i, spec, period) for i, spec in enumerate(specs) for period in PERIODS)
-
-    tier1 = _tier(_TIER1)
-    tier2 = _tier(_TIER2)
-    work = _tier(_TIER_WORK)
-    shape = _tier(_TIER_SHAPE)
-    # Step 9: friction tab regroup — three groups instead of flat _TIER3 list.
-    # LIB-59: this is the one tier with a mapped ledger experiment
-    # (execution_skill_compliance_pct), so it is the only call site that passes
-    # `experiments` through for annotation rendering.
-    friction_prompt = _tier(_FRICTION_PROMPT_ENG, experiments)
-    friction_loop = _tier(_FRICTION_LOOP_ENG)
-    friction_harness = _tier(_FRICTION_HARNESS_ENG)
-    tier3 = (
-        f'<div class="boundary"><h2 style="font-size:14px;margin:0 0 4px">Prompt-eng</h2>'
-        f'<p class="sub" style="margin:0 0 12px">Does reasoning work? '
-        f"Capability signals — higher is better.</p></div>"
-        f"{friction_prompt}"
-        f'<div class="boundary"><h2 style="font-size:14px;margin:0 0 4px">Loop-eng</h2>'
-        f'<p class="sub" style="margin:0 0 12px">Does workflow repeat? '
-        f"True friction signals — lower is better.</p></div>"
-        f"{friction_loop}{_REWORK_PLACEHOLDER}"
-        f'<div class="boundary"><h2 style="font-size:14px;margin:0 0 4px">Harness-eng</h2>'
-        f'<p class="sub" style="margin:0 0 12px">Does infrastructure hold? '
-        f"Error and context signals.</p></div>"
-        f"{friction_harness}"
-    )
-    rates = _tier(_RATES)
-    # Build surface selector: "All" + one option per distinct observed surface.
-    surfaces = _distinct_surfaces(store)
-    surf_options = '<option value="all">All surfaces</option>' + "".join(
-        f'<option value="{html.escape(s)}">{html.escape(s)}</option>' for s in surfaces
-    )
-    surf_selector = (
-        f'<div class="surf-filter">'
-        f'<label for="surf-sel">Surface:</label>'
-        f'<select id="surf-sel">{surf_options}</select>'
-        f"</div>"
-    )
-
-    period_buttons = "".join(
-        f'<button type="button" class="period-btn'
-        f'{" active" if period == _DEFAULT_PERIOD else ""}" '
-        f'data-period="{period}">{period.capitalize()}</button>'
-        for period in PERIODS
-    )
-    period_selector = f'<div class="period-filter"><label>Period:</label>{period_buttons}</div>'
-
-    nav = (
-        '<nav class="dash-nav">'
-        '<a href="#cost">Cost &amp; Efficiency</a>'
-        '<a href="#context">Context Health</a>'
-        '<a href="#friction">Friction &amp; Quality</a>'
-        '<a href="#review">Code Review</a>'
-        '<a href="#progress">Experiments &amp; Progress</a>'
-        f"{period_selector}"
-        f"{surf_selector}"
-        "</nav>"
-    )
-
-    surf_js = (
-        "<script>(function(){"
-        'var sel=document.getElementById("surf-sel");'
-        "if(!sel)return;"
-        "function apply(v){"
-        'document.querySelectorAll(".chart[data-metric]").forEach(function(chart){'
-        'var views=chart.querySelectorAll(".surf-view");'
-        "var found=false;"
-        "views.forEach(function(d){"
-        'var match=(d.dataset.surface===v)||(v==="all"&&d.dataset.surface==="all");'
-        'd.style.display=match?"":"none";'
-        "if(match)found=true;"
-        "});"
-        "if(!found){var a=chart.querySelector('.surf-view[data-surface=\"all\"]');"
-        'if(a)a.style.display="";}'
-        "});"
-        "}"
-        'sel.addEventListener("change",function(){apply(sel.value);});'
-        'apply("all");'
-        "})();</script>"
-    )
-
-    # Period toggle. Every panel is already rendered at all three periods as
-    # sibling .period-view wrappers; this only flips display. Vanilla JS with no
-    # CDN — a remote <script> is a blank panel on a file:// open.
-    period_js = (
-        "<script>(function(){"
-        'var btns=document.querySelectorAll(".period-btn");'
-        "if(!btns.length)return;"
-        "function apply(p){"
-        'document.querySelectorAll(".period-view").forEach(function(d){'
-        'd.style.display=(d.dataset.period===p)?"":"none";'
-        "});"
-        "btns.forEach(function(b){"
-        'b.classList.toggle("active",b.dataset.period===p);'
-        "});"
-        "}"
-        "btns.forEach(function(b){"
-        'b.addEventListener("click",function(){apply(b.dataset.period);});'
-        "});"
-        f'apply("{_DEFAULT_PERIOD}");'
-        "})();</script>"
-    )
-
-    sec_cost = (
-        f'<section id="cost"><h2>Cost &amp; Efficiency</h2>'
-        f'<p class="sub">Am I spending well?</p>'
-        f"{tier1}{_render_tool_trends(store)}"
-        f'<div class="boundary"><h2 style="font-size:14px;margin:0 0 4px">Work economics</h2>'
-        f'<p class="sub" style="margin:0 0 12px">What does a unit of work cost, and what '
-        f"kind of work was it? Each tile states the population it was computed from.</p></div>"
-        f"{work}</section>"
-    )
-
-    sec_context = (
-        f'<section id="context"><h2>Context Health</h2>'
-        f'<p class="sub">Is context under control? Telemetry begins {JULY_BOUNDARY} '
-        f"— these metrics have no pre-boundary data.</p>"
-        f"{tier2}{rates}{shape}</section>"
-    )
-
-    sec_friction = (
-        f'<section id="friction"><h2>Friction &amp; Quality</h2>'
-        f'<p class="sub">Where does work break? Stored from {FRICTION_STORED}, '
-        f"backfilled to {JULY_BOUNDARY}.</p>"
-        f"{tier3}{_render_subagents(store)}{_render_skill_economics(store)}</section>"
-    )
-
-    sec_review = (
-        f'<section id="review"><h2>Code Review Findings</h2>'
-        f'<p class="sub">Structured findings from akira-scan and SANYI, '
-        f"persisted per review run.</p>"
-        f"{_render_review_findings(review_findings)}</section>"
-    )
-
-    sec_progress = (
-        f'<section id="progress"><h2>Experiments &amp; Progress</h2>'
-        f'<p class="sub">Are my changes working?</p>'
-        f"{_render_experiments(experiments, store)}"
-        f"{_render_verdict_trajectories(verdict_rows)}"
-        f"{_render_funnel(funnel)}"
-        f"{_render_repo_activity(store)}"
-        f"{_render_repo_economics(store)}"
-        f"{_render_coverage()}</section>"
-    )
-
-    return (
-        # Without this, a file:// open leaves the browser guessing the encoding
-        # and every em-dash, arrow and ellipsis in the page renders as mojibake.
-        # The rendered fragment carries no <head>, so the declaration has to
-        # lead the output to fall inside the first 1024 bytes the parser scans.
-        f'<meta charset="utf-8">'
-        f"<style>{_CSS}</style>"
-        f'<div class="viz-root"><h1>Context engineering dashboard</h1>'
-        f'<p class="sub">Work sessions only, faceted by instrumentation regime. '
-        f"Rates are never pooled across regimes.</p>"
-        f'<p class="sub">Vertical markers on a chart pin a dated tooling-ledger '
-        f"experiment to that metric (hover for name, metric, and status); "
-        f"<code>absence:</code>-type experiments are meta-signals with no "
-        f"timeseries to land on and are deliberately not rendered.</p>"
-        f"{nav}{sec_cost}{sec_context}{sec_friction}{sec_review}{sec_progress}"
-        f"{surf_js}{period_js}</div>"
-    )
-
-
-def write_dashboard(
-    store: Path,
-    out: Path,
-    growth_md: Path | None = None,
-    experiments: list[Experiment] | None = None,
-    review_findings: list[dict] | None = None,
-    ledger_path: Path | None = None,
-    ledger_log_path: Path | None = None,
-    verdict_store: Path | None = None,
-) -> Path:
-    """Render and write the dashboard, returning the output path."""
-    funnel = funnel_counts(growth_md) if growth_md else None
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(
-        render_dashboard(
-            store,
-            funnel,
-            experiments,
-            review_findings,
-            ledger_path,
-            ledger_log_path,
-            verdict_store,
-        ),
-        encoding="utf-8",
-    )
-    log.info("dashboard.written", out=str(out), store=str(store))
-    return out
-
-
 # ---------------------------------------------------------------------------
 # Region injection — dashboard.html marker pairs
 # ---------------------------------------------------------------------------
 
 # Marker pattern: <!-- NAME:START ... --> ... <!-- NAME:END -->
 _MARKER_END_TMPL = "<!-- {name}:END -->"
+
+
+def render_regions(
+    renderers: dict[str, Callable[[], str]],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Render each region on its own, so one broken tile cannot stop the others.
+
+    Returns (region -> HTML, region -> error). A region that failed shows its error in
+    red on the page, except DATA-BLOCK: that one sits inside a <script>, where HTML would
+    break every chart, so it keeps its previous content and only the error is returned.
+    """
+    regions: dict[str, str] = {}
+    errors: dict[str, str] = {}
+    for name, render in renderers.items():
+        try:
+            regions[name] = render()
+        except Exception as exc:
+            log.exception("render_regions.failed", region=name)
+            errors[name] = f"{type(exc).__name__}: {exc}"
+            if name != "DATA-BLOCK":
+                regions[name] = (
+                    '<span style="color:var(--bad);font-weight:600">'
+                    f"{html.escape(name)} could not be computed: {html.escape(errors[name])}</span>"
+                )
+    return regions, errors
 
 
 def inject_regions(html_path: Path, regions: dict[str, str]) -> Path:
@@ -4472,7 +3306,7 @@ def inject_regions(html_path: Path, regions: dict[str, str]) -> Path:
         after = result[end_idx:]
         result = before + "\n" + replacement + "\n" + after
 
-    html_path.write_text(result, encoding="utf-8")
+    write_text_atomic(html_path, result)
     log.info("inject_regions.written", path=str(html_path), regions=list(regions))
     return html_path
 
@@ -4768,7 +3602,7 @@ def parse_actions_log(path: Path) -> list[dict[str, Any]]:
     """Read actions.jsonl, parse each line, return list of record dicts.
 
     Schema per record: {ts, action, outcome, reason, evidence, ...}.
-    Outcomes emitted by actions.py: "acted" | "declined".
+    Outcomes: "acted" | "declined" from actions.py, plus "failed" from telemetry-cron.sh.
     Outcomes emitted by meta-wake (human decisions): "accepted" | "rejected" | "deferred".
     Malformed lines are skipped with a warning — a single bad write must not
     break the dashboard render.
@@ -4818,9 +3652,9 @@ def _render_automated_actions(records: list[dict[str, Any]] | None) -> str:
 
     # Outcome vocabulary — map to display buckets
     # "acted" = auto-mutation ran; "accepted"/"rejected"/"deferred" = human decision;
-    # "declined" = guard refused to act.
+    # "declined" = guard refused to act; "failed" = tried to act and could not.
     _POSITIVE = frozenset({"acted", "accepted"})
-    _NEGATIVE = frozenset({"declined", "rejected"})
+    _NEGATIVE = frozenset({"declined", "rejected", "failed"})
     _NEUTRAL = frozenset({"deferred"})
 
     rows_html = ""
@@ -4847,10 +3681,10 @@ def _render_automated_actions(records: list[dict[str, Any]] | None) -> str:
         '<section class="chart"><h3>Automated actions</h3>'
         f'<p class="note">Computed from {total} total records '
         f"in <code>.sounding/telemetry/actions.jsonl</code>. "
-        f"Acceptance rate = acted+accepted / (acted+accepted+declined+rejected); "
+        f"Acceptance rate = acted+accepted / (acted+accepted+declined+rejected+failed); "
         f"deferred records excluded from rate denominator.</p>"
         f'<div class="table-view"><table>'
-        f"<tr><th>Action type</th><th>Acted / Accepted</th><th>Declined / Rejected</th>"
+        f"<tr><th>Action type</th><th>Acted / Accepted</th><th>Declined / Rejected / Failed</th>"
         f"<th>Deferred</th><th>Acceptance rate</th><th>Total (n)</th></tr>"
         f"{rows_html}"
         f"</table></div>"
@@ -5114,8 +3948,6 @@ def render_insights_tab_region(
 # hypotheses, get scored, and a few graduate. Rendered as tables that chain is
 # invisible — 59 experiments with 44 still open reads the same as 59 shipped.
 # The funnel makes the drop-off the headline and keeps the tables as detail.
-
-_FUNNEL_STAGES = ("findings", "hypotheses", "scored", "resolved")
 
 
 def _retro_funnel(
@@ -6925,7 +5757,6 @@ def render_token_grid_region(store: Path) -> str:
 _RETRO_HEADER = re.compile(r"^## R\d+", re.MULTILINE)
 _INSIGHTS_DATE = re.compile(r"^## \d{4}-\d{2}-\d{2}", re.MULTILINE)
 _FEEDBACK_RUN_HEADER = re.compile(r"^# Feedback Run\s*[—-]\s*(\d{4}-\d{2}-\d{2})", re.MULTILINE)
-_GROWTH_ENTRY = re.compile(r"^\[(?:discovered|confirmed|corrected)\]", re.MULTILINE)
 
 
 def _age_label(dt: _datetime | None, *, now: _datetime) -> tuple[str, str]:
@@ -6961,6 +5792,29 @@ def _cell_style(glyph: str) -> str:
     return "color:var(--bad)"
 
 
+def _last_spawn_failure(actions_log: Path, action: str) -> str | None:
+    """Reason the newest *action* spawn failed, or None if it did not fail.
+
+    Declines are skipped: "already ran today" says nothing about whether the last real
+    attempt worked.
+    """
+    if not actions_log.exists():
+        return None
+    for line in reversed(actions_log.read_text(encoding="utf-8", errors="replace").splitlines()):
+        if action not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("action") != action or rec.get("outcome") == "declined":
+            continue
+        if rec.get("outcome") == "failed":
+            return str(rec.get("reason") or "no reason recorded")
+        return None
+    return None
+
+
 def render_pipeline_health_region(store: Path, sounding_root: Path | None = None) -> str:
     """Compact pipeline-health card for the Loop Health tab.
 
@@ -6973,7 +5827,9 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
     * Retro    — ``tooling-ledger-log.md`` last ``## R<N>`` header
     * Config   — ``tooling-ledger.md`` open hypothesis count
 
-    Color coding: green (<24 h), yellow (1–7 d), red (>7 d or absent).
+    Color coding: green (<24 h), yellow (1–7 d), red (>7 d or absent). Insights and Retro
+    are also red when their last unattended run failed, whatever the age of their output:
+    a fresh file written by hand must not hide a dead scheduler.
     Each cell also renders the row count used so the frame is always visible.
 
     Only Capture comes from *store*; the other four live under guacamayo's
@@ -7107,6 +5963,13 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
             f"</div>"
         )
 
+    ins_detail = ins_path.name if ins_path.exists() else "not found"
+    actions_log = sounding_root / "telemetry" / "actions.jsonl"
+    if reason := _last_spawn_failure(actions_log, "spawn_insights"):
+        ins_glyph, ins_detail = "✗", f"last auto-run failed: {reason}"
+    if reason := _last_spawn_failure(actions_log, "spawn_retro"):
+        retro_glyph, retro_label_text = "✗", f"last auto-run failed: {reason}"
+
     config_label = f"{hyp_count} pending" if hyp_count else "0 pending"
     config_style = "color:var(--warn)" if hyp_count > 5 else "color:var(--text-2)"
 
@@ -7117,7 +5980,7 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
                 "Insights",
                 ins_glyph,
                 ins_label,
-                ins_path.name if ins_path.exists() else "not found",
+                ins_detail,
                 _cell_style(ins_glyph),
             ),
             _stage("Feedback", fb_glyph, fb_label, fb_detail, fb_style),
@@ -7130,7 +5993,7 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
         '<div class="card">'
         '<div class="card-title">Pipeline health</div>'
         '<p class="card-note">Each stage of the metacognition pipeline — last run time '
-        "and freshness. Green &lt;24 h, yellow 1–7 d, red &gt;7 d or never. "
+        "and freshness. Green &lt;24 h, yellow 1–7 d, red &gt;7 d, never, or last automatic run failed. "
         "Feedback is a permanent human gate — manual, but still aged, so a gate "
         "that never fires cannot hide behind a healthy loop.</p>"
         f'<div class="ph-grid" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">'
@@ -7691,9 +6554,13 @@ def _findings_totals(store: Path) -> tuple[int, int]:
         return 0, 0
     conn = sqlite3.connect(store)
     try:
-        total = conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0]
+        # Rows without a finding_uid are copies: see factstore.read_findings.
+        total = conn.execute(
+            "SELECT COUNT(*) FROM findings WHERE finding_uid IS NOT NULL"
+        ).fetchone()[0]
         blockers = conn.execute(
-            "SELECT COUNT(*) FROM findings WHERE merge_impact = 'blocker'"
+            "SELECT COUNT(*) FROM findings"
+            " WHERE finding_uid IS NOT NULL AND merge_impact = 'blocker'"
         ).fetchone()[0]
     except sqlite3.OperationalError:
         return 0, 0
@@ -7948,6 +6815,7 @@ _OUTCOME_PILL = {
     "deferred": "pend",
     "reverted": "rev",
     "declined": "dec",
+    "failed": "rev",
     "rejected": "dec",
 }
 
@@ -7958,10 +6826,10 @@ def _decision_target(rec: dict[str, Any]) -> str:
     if isinstance(target, dict):
         repo = str(target.get("repo") or "")
         if target.get("issue_num") is not None:
-            return f"{repo}#{target.get('issue_num')}"
+            return html.escape(f"{repo}#{target.get('issue_num')}")
         if target.get("branch"):
-            return f"{repo}:{target.get('branch')}"
-        return repo or "&mdash;"
+            return html.escape(f"{repo}:{target.get('branch')}")
+        return html.escape(repo) or "&mdash;"
     return html.escape(str(target)) if target else "&mdash;"
 
 

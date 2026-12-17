@@ -1,11 +1,11 @@
 """Deterministic N-gram pattern detection for skill-candidate identification.
 
-Reads ``tool_sequence`` rows from ``sessions.db`` (written by the librarian
-cartographer after Step 1 / LIB-125) and counts how often each ordered sub-
+Reads ``tool_sequence`` rows from ``sessions.db`` (written by ``--facts`` here and
+by librarian's cartographer) and counts how often each ordered sub-
 sequence of tool names appears across execution-intent sessions with no skill
 invocation.
 
-The column is NULL for sessions parsed before the LIB-125 migration.  All such
+The column is NULL for sessions parsed before it existed.  All such
 rows are silently excluded — a resolver that returns ``None`` when the entire
 population is NULL is unambiguous: it means "no data yet", not "no candidates".
 

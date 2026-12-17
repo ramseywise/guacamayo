@@ -311,12 +311,36 @@ def _direction(period_counts: dict[str, int], period: str, today: str) -> str:
     return DIRECTION_FLAT
 
 
+def _first_reports(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per problem: the earliest report of each (repo, file, title).
+
+    Every review of unfixed code reports the same problem again. Counting each report
+    would make a pattern look like it recurs because it was reviewed often. Rows with no
+    file or title cannot be matched, so all of them are kept.
+    """
+    first: dict[tuple[str, str, str], dict[str, Any]] = {}
+    unmatched: list[dict[str, Any]] = []
+    for finding in findings:
+        file, title = str(finding.get("file") or ""), str(finding.get("title") or "")
+        if not (file and title):
+            unmatched.append(finding)
+            continue
+        key = (str(finding.get("repo") or ""), file, title)
+        held = first.get(key)
+        # An undated row never displaces a dated one.
+        if held is None or (_occurred_date(finding) or "9999") < (_occurred_date(held) or "9999"):
+            first[key] = finding
+    return [*first.values(), *unmatched]
+
+
 def compute_recurrence(
     findings: list[dict[str, Any]],
     period: str = RISING_PERIOD,
     today: str | None = None,
 ) -> list[RecurrenceGroup]:
     """Group findings by friction signature and return them most-frequent first.
+
+    A problem reported by several reviews counts once, at its first report.
 
     Every finding whose `title` matches one or more `PATTERNS` regexes is
     counted in each matching group (see module docstring for the multi-match
@@ -339,6 +363,7 @@ def compute_recurrence(
     one that has been bad for a long time.
     """
     today = today or datetime.now(UTC).date().isoformat()
+    findings = _first_reports(findings)
     period_counts = compute_period_counts(findings, period)
     buckets: dict[str, dict[str, Any]] = {}
 

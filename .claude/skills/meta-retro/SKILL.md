@@ -143,8 +143,10 @@ Read what exists; skip gracefully what doesn't. Note which sources you actually 
    ```bash
    cd ~/workspace/guacamayo && uv run python -c "
    import json
+   from pathlib import Path
    from telemetry.recurrence import compute_recurrence
-   f = [json.loads(l) for l in open('.claude/docs/review-findings.jsonl') if l.strip()]
+   paths = [Path('.claude/docs/review-findings.jsonl'), Path('.sounding/sweeps/review-findings.jsonl')]
+   f = [json.loads(l) for p in paths if p.exists() for l in p.read_text().splitlines() if l.strip()]
    for g in compute_recurrence(f):
        if g.promotable or g.direction != 'flat':
            signal = '+'.join(filter(None, [
@@ -253,7 +255,13 @@ first. End with:
 
    a. **Gate 1 — Falsifiability**: name the value that means the change failed. If you
       can't, rewrite the metric. `absence:` claims require a `registered` signal with a
-      real-zero resolver.
+      real-zero resolver. Then check direction: `count-drop:X above N` is confirmed by
+      the problem persisting, so refuse it. Any output from this is a refusal:
+      ```bash
+      uv run python -c "
+      from telemetry.verdicts import direction_errors
+      print('\\n'.join(direction_errors('<metric>')))"
+      ```
 
    b. **Gate 2 — Signal resolution**: resolve the metric's signal against the registry:
       ```bash
@@ -284,7 +292,10 @@ first. End with:
    written. A blocked row is a finding about the measurement layer, not a failed retro.
 
    Rows that pass all gates are written in ledger format with status `hypothesis`.
-2. **Ledger graduation**: move verified/failed rows to `tooling-ledger-log.md` (append).
+2. **Ledger graduation**: every applied retro first appends a `## R<N> — YYYY-MM-DD`
+   header to `tooling-ledger-log.md`, even when no row graduates: the next round number and
+   the "retro overdue" check both read it. (Unattended runs are propose-only and write no
+   header.) Then move verified/failed rows there (append).
    Active ledger stays lean (hypotheses only). Archive is the audit trail.
 3. **Feedback loop (GUA-119)**: read the acceptance rates from the AUTOMATED-ACTIONS tile in `docs/dashboard.html` (or parse `.sounding/telemetry/actions.jsonl` directly) and, for any proposal type with sustained high acceptance (>= 80% over >= 5 decidable records), PROPOSE promoting it to auto-mutation as a tooling-ledger hypothesis row (status `PROPOSED`, never applied — Ramsey decides).
 

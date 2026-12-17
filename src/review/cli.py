@@ -276,18 +276,47 @@ def trends_cmd(repo, reviews_dir, output_format, previous_path, current_path):
     type=click.Path(),
     help="Write the validated ReviewReport (findings + merge_decision) as JSON.",
 )
-def run_cmd(repo, files, reviews_dir, no_save, out_file, model, max_turns, session_id, report_json):
+@click.option(
+    "--max-budget-usd",
+    default=2.0,
+    show_default=True,
+    help="Spending limit for each dimension's query.",
+)
+@click.option(
+    "--timeout",
+    "timeout_s",
+    default=900.0,
+    show_default=True,
+    help="Seconds before a dimension's query is given up on.",
+)
+def run_cmd(
+    repo,
+    files,
+    reviews_dir,
+    no_save,
+    out_file,
+    model,
+    max_turns,
+    session_id,
+    report_json,
+    max_budget_usd,
+    timeout_s,
+):
     """Run the deterministic review pipeline end-to-end.
 
     Detects active dimensions, spawns dimension agents via the Claude Agent SDK,
     validates findings, deduplicates, persists a sweep record, and renders a
     Markdown report.
 
+    Exit codes: 0 = reviewed, nothing blocking; 1 = the review did not complete (see
+    Errors); 2 = bad command line; 3 = reviewed, and the verdict is request_changes.
+
     Example:
         uv run review-cli run --repo ~/workspace/guacamayo
         uv run review-cli run --repo . --files review/driver.py --no-save
     """
     from review.driver import DriverConfig, run_review
+    from review.schemas.models import MergeDecision
 
     config = DriverConfig(
         repo=Path(repo).resolve(),
@@ -297,6 +326,8 @@ def run_cmd(repo, files, reviews_dir, no_save, out_file, model, max_turns, sessi
         model=model,
         max_turns=max_turns,
         session_id=session_id,
+        max_budget_usd=max_budget_usd,
+        timeout_s=timeout_s,
     )
     result = run_review(config)
 
@@ -319,6 +350,8 @@ def run_cmd(repo, files, reviews_dir, no_save, out_file, model, max_turns, sessi
         for err in result.errors:
             click.echo(f"  [{err.dimension}] {err.subtype}: {err.detail[:120]}", err=True)
 
+    if result.exit_code == 0 and result.merge_decision == MergeDecision.REQUEST_CHANGES:
+        sys.exit(3)
     sys.exit(result.exit_code)
 
 

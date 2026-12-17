@@ -19,6 +19,7 @@ See ramseywise/librarian#60, ramseywise/librarian#94.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -96,6 +97,8 @@ class FactsRun:
                 str(self.root / "raw_sessions"),
                 "--findings",
                 str(self.root / "findings.jsonl"),
+                "--sweep-findings",
+                str(self.root / "sweep.jsonl"),
                 "--no-inject",
                 *git_args,
                 "--no-verdicts",
@@ -152,6 +155,16 @@ def test_facts_succeeds_when_input_exists(facts_run: FactsRun) -> None:
     finally:
         con.close()
     assert count == 1, "a session was available but no fact row was written"
+
+
+def test_facts_stores_findings_from_both_files(facts_run: FactsRun) -> None:
+    """The sweep writes its own findings file, which nothing ingested before 2026-12-17."""
+    finding = {"id": "CR-001", "date": "2026-07-30", "repo": "r", "file": "a.py"}
+    for name in ("findings", "sweep"):
+        (facts_run.root / f"{name}.jsonl").write_text(json.dumps({**finding, "title": name}) + "\n")
+    facts_run([_fake_session("cccc3333", "2026-07-30T09:00:00+00:00")])
+    stored = factstore.read_findings(facts_run.store)
+    assert {row["title"] for row in stored} == {"findings", "sweep"}
 
 
 def test_facts_git_step_matches_refresh_shape(facts_run: FactsRun) -> None:

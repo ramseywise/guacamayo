@@ -1,0 +1,8 @@
+kind = "defect"
+origin = "seeded"
+summary = "The string prefix check passes for a sibling directory such as /srv/exports-private."
+[[labels]]
+file = "src/files/download.py"
+anchor = "if not str(target).startswith(str(EXPORT_ROOT)):"
+dimensions = ["safety"]
+keywords = ['travers|startswith|is_relative_to|sibling|prefix']

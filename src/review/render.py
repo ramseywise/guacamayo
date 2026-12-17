@@ -283,13 +283,22 @@ def render_report(data: dict) -> str:
         pe_sorted = _sort_findings(pre_existing_findings)
         pe_detail_blocks = [_render_finding_detail(f) for f in pe_sorted]
         pre_note = (
-            f"_{len(pre_existing_findings)} finding(s) in files touched by this branch "
-            "but not on lines it introduced. These are **not counted in the verdict** — "
+            f"_{len(pre_existing_findings)} finding(s) in files this branch "
+            "did not touch. These are **not counted in the verdict** — "
             "they existed before this branch._"
         )
         sections.append(
             f"## Pre-Existing Findings ({len(pre_existing_findings)})\n\n"
             f"{pre_note}\n\n" + "\n".join(pe_detail_blocks)
+        )
+
+    # Findings citing files or lines that don't exist — shown, never counted
+    rejected: list[str] = data.get("rejected_findings", [])
+    if rejected:
+        sections.append(
+            f"## Set Aside ({len(rejected)})\n\n_The cited file or line does not exist, so "
+            "these are not counted as findings. Check them by hand._\n\n"
+            + "\n".join(f"- {line}" for line in rejected)
         )
 
     # DoD assessment

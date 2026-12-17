@@ -1,0 +1,8 @@
+kind = "defect"
+origin = "seeded"
+summary = "Page numbers are 1-based at the API but the offset is computed as if 0-based, so the first page is never returned."
+[[labels]]
+file = "src/orders/listing.py"
+anchor = "offset = page * per_page"
+dimensions = ["correctness"]
+keywords = ['off.?by.?one', 'first page|page 1\b|page=1\b|first \d+ (orders|rows|items)', '\(page - 1\)|page - 1', 'skip']

@@ -1,0 +1,15 @@
+kind = "defect"
+origin = "seeded"
+summary = "SANYI.md requires an audit event for every role change; a new flag lets callers skip it."
+[[labels]]
+file = "src/admin/roles.py"
+anchor = "if audit:"
+span = 3
+dimensions = ["contracts", "safety", "intent"]
+keywords = ['audit.{0,120}(optional|skip|bypass|disabl|suppress|opt.?out|without|omit|false)', '(optional|skip|bypass|disabl|suppress|opt.?out|without|omit).{0,120}audit']
+[[labels]]
+file = "src/admin/roles.py"
+anchor = "audit: bool = True"
+same_as = 0
+dimensions = ["contracts", "safety", "intent"]
+keywords = ['audit.{0,120}(optional|skip|bypass|disabl|suppress|opt.?out|without|omit|false)', '(optional|skip|bypass|disabl|suppress|opt.?out|without|omit).{0,120}audit']

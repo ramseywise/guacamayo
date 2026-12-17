@@ -1,0 +1,4 @@
+kind = "clean"
+origin = "twin"
+twin_of = "download-path-traversal"
+summary = "Containment is checked on path components after resolving."

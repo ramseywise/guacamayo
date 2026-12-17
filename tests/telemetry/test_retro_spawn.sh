@@ -4,8 +4,10 @@
 # Tests:
 #   (a) due state (retro_due > retro_acked) → exactly one spawn
 #   (b) second run same day → no spawn (stamp guard)
-#   (c) retro_due == retro_acked → no spawn
+#   (c) retro_due == retro_acked and a recent report → no spawn
 #   (d) lockfile held → no spawn
+#   (e) counter not due, but no report in 7 days → spawn
+#   (f) same with cascade-state.json missing → spawn
 #
 # The stub `claude` records its argv to a file; we assert on it.
 # Run: bash tests/telemetry/test_retro_spawn.sh
@@ -69,14 +71,15 @@ setup() {
     CLAUDE_BIN="${TEST_TMP}/bin"
 
     mkdir -p "${FAKE_REPO}/logs"
-    mkdir -p "${RETRO_STAMP_DIR}"
+    mkdir -p "${RETRO_STAMP_DIR}" "${FAKE_REPO}/.sounding/insights"
     mkdir -p "${CLAUDE_BIN}"
     touch "${CLAUDE_ARGV_LOG}"
 
-    # Stub: claude records argv, exits 0
+    # Stub: claude records argv, writes the skill's output, exits 0
     cat > "${CLAUDE_BIN}/claude" <<EOF
 #!/usr/bin/env bash
 echo "\$@" >> "${CLAUDE_ARGV_LOG}"
+echo "proposals" > "${FAKE_REPO}/.sounding/insights/\$(date +%Y-%m-%d)-retro-auto.md"
 exit 0
 EOF
     chmod +x "${CLAUDE_BIN}/claude"
@@ -189,7 +192,9 @@ test_second_run_same_day_no_spawn() {
 
 test_acked_no_spawn() {
     setup
-    write_state 1 1   # equal → no spawn
+    write_state 1 1   # equal → counter not due
+    # A manual retro counts as a recent report, not only the unattended ones.
+    echo "report" > "${FAKE_REPO}/.sounding/insights/2026-01-01-retro-R1.md"
 
     run_board
 
@@ -248,6 +253,31 @@ test_lockfile_held_no_spawn() {
 }
 
 # ---------------------------------------------------------------------------
+# (e)/(f) no report in 7 days → spawn even though the counter says nothing is due
+# ---------------------------------------------------------------------------
+
+test_old_report_spawns() {
+    local label="$1" state="$2"
+    setup
+    [ "${state}" = "present" ] && write_state 1 1
+    local old="${FAKE_REPO}/.sounding/insights/2026-01-01-retro-R1.md"
+    echo "report" > "${old}"
+    touch -t 202601010000 "${old}"
+
+    run_board
+
+    local n a
+    n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
+    a="$(count_in "${ACTIONS_LOG}" 'no_report_in_7_days')"
+    if [ "${n}" = "1" ] && [ "${a}" -ge "1" ]; then
+        pass "(${label}) old report spawns once and records the reason"
+    else
+        fail "(${label}) expected 1 spawn with reason, got calls=${n} reason rows=${a} (log: $(cat "${ACTIONS_LOG}" 2>/dev/null || echo '<missing>'))"
+    fi
+    teardown
+}
+
+# ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
 
@@ -255,6 +285,8 @@ test_due_spawns_once
 test_second_run_same_day_no_spawn
 test_acked_no_spawn
 test_lockfile_held_no_spawn
+test_old_report_spawns e present
+test_old_report_spawns f missing
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

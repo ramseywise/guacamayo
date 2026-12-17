@@ -11,10 +11,11 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 REGISTRY_PATH = Path(__file__).resolve().parents[2] / "repos.toml"
 
-ROLES = frozenset({"platform", "product", "job-search", "retiring"})
+ROLES = frozenset({"platform", "product", "retiring"})
 VISIBILITIES = frozenset({"public", "private"})
 
 
@@ -70,3 +71,13 @@ def load_repos(path: Path = REGISTRY_PATH) -> tuple[Repo, ...]:
     if not repos:
         raise ValueError(f"{path.name}: no [repos.*] entries")
     return tuple(repos)
+
+
+def publishable(rows: list[dict[str, Any]], path: Path = REGISTRY_PATH) -> list[dict[str, Any]]:
+    """Drop rows whose `repo` is registered private.
+
+    The dashboard is committed to a public repo, so a private repo's findings may reach
+    the local store but never the page.
+    """
+    private = {r.name for r in load_repos(path) if r.visibility == "private"}
+    return [row for row in rows if row.get("repo") not in private]

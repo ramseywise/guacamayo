@@ -1,0 +1,4 @@
+kind = "clean"
+origin = "twin"
+twin_of = "scaler-fit-before-split"
+summary = "Preprocessing lives in a Pipeline fitted on the training rows only."

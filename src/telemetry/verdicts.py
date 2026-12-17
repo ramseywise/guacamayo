@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from telemetry import signals
@@ -89,7 +90,7 @@ def _combine(verdicts: list[Verdict]) -> Verdict:
 
 _METRIC_CLAUSE = re.compile(
     r"(?P<type>absence|presence|count-drop|ratio):(?P<signal>[^\s]+)"
-    r"(?P<rest>.*?)(?=\s+\+\s+(?:absence|presence|count-drop|ratio):|$)",
+    r"(?P<rest>.*?)(?=\s+\+\s+`?(?:absence|presence|count-drop|ratio):|$)",
     re.IGNORECASE | re.DOTALL,
 )
 _THRESHOLD = re.compile(
@@ -142,6 +143,19 @@ def parse_metric(metric: str) -> list[MetricClause]:
             )
         )
     return clauses
+
+
+def direction_errors(metric: str) -> list[str]:
+    """Name every clause whose comparator contradicts its type.
+
+    `count-drop:X above N` is confirmed by X staying high, so the row reports success
+    while the thing it meant to reduce persists. Two ledger rows did exactly that.
+    """
+    return [
+        f"{c.raw!r}: a count-drop must say `below`; use `ratio:` or `presence:` for a floor"
+        for c in parse_metric(metric)
+        if c.metric_type == "count-drop" and c.comparator == "above"
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -363,8 +377,46 @@ def score_clause(clause: MetricClause, rows: list[dict[str, Any]] | SignalSource
     return scorer(clause, rows)
 
 
-def score_metric(metric: str, rows: list[dict[str, Any]] | SignalSources) -> Verdict:
+MIN_SESSIONS_SINCE_START = 10
+"""Sessions needed after an experiment starts before its data can be judged.
+
+Sessions measure how much work has happened since, whichever source a signal reads:
+no blocks and no bad commits prove nothing if nobody has worked yet. Ten is a judgement
+call: about a day of heavy use, or a week of light use.
+"""
+
+
+def _start_blocks_scoring(since: str, sources: SignalSources) -> str | None:
+    """Why the data after `since` cannot be judged yet, or None if it can."""
+    try:
+        date.fromisoformat(since)
+    except ValueError:
+        return f"no usable start date ({since!r}), so later data cannot be told from earlier"
+    n = len(sources.since(since).sessions)
+    if n < MIN_SESSIONS_SINCE_START:
+        return f"only {n} sessions since {since}; {MIN_SESSIONS_SINCE_START} needed to judge"
+    return None
+
+
+def _score_since(clause: MetricClause, sources: SignalSources, since: str) -> Verdict:
+    """Score one clause on what happened after the experiment started."""
+    sig = signals.lookup(_normalize_signal(clause.signal))
+    # Names that cannot be scored at all keep their own, more useful explanation.
+    if sig is None or sig.state != signals.REGISTERED or sig.snapshot:
+        return score_clause(clause, sources)
+    if blocked := _start_blocks_scoring(since, sources):
+        return Verdict(VERDICT_INCONCLUSIVE, blocked)
+    return score_clause(clause, sources.since(since))
+
+
+def score_metric(
+    metric: str, rows: list[dict[str, Any]] | SignalSources, *, since: str | None = None
+) -> Verdict:
     """Score a raw ledger Metric cell (one or more clauses) into one Verdict.
+
+    `since` is the experiment's start date. With it, only later data counts, and fewer
+    than `MIN_SESSIONS_SINCE_START` sessions gives `inconclusive`. Signals that describe
+    the present (repo files, branches) ignore it.
 
     Empty/unparseable metrics (legacy `—` rows) return `inconclusive` — the
     ledger's own convention for "not yet a checkable metric" (see SKILL.md step
@@ -375,5 +427,8 @@ def score_metric(metric: str, rows: list[dict[str, Any]] | SignalSources) -> Ver
     clauses = parse_metric(metric)
     if not clauses:
         return Verdict(VERDICT_INCONCLUSIVE, "no typed metric to score")
-    scored = [score_clause(c, rows) for c in clauses]
+    if since is None:
+        scored = [score_clause(c, rows) for c in clauses]
+    else:
+        scored = [_score_since(c, _as_sources(rows), since) for c in clauses]
     return _combine(scored)

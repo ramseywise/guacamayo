@@ -19,6 +19,8 @@ import subprocess
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from review.driver import DriverConfig, run_review
 from review.render import render_report
 from review.schemas.models import StaticAnalysisResult
@@ -33,6 +35,15 @@ from tests.review.conftest import make_finding
 # ---------------------------------------------------------------------------
 # Test 1: TOOL_TABLE contains no forbidden tokens
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _cited_files_exist(tmp_path: Path) -> None:
+    """The driver sets aside findings that cite missing files, so the fixtures' files are real."""
+    for name in ("review/driver.py", "foo.py"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x = 1\n" * 30)
 
 
 class TestToolTableSafety:

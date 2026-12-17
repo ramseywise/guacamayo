@@ -78,10 +78,11 @@ setup() {
     mkdir -p "${CLAUDE_BIN}"
     touch "${CLAUDE_ARGV_LOG}"
 
-    # Stub: claude records argv, exits 0
+    # Stub: claude records argv, writes the skill's output, exits 0
     cat > "${CLAUDE_BIN}/claude" <<EOF
 #!/usr/bin/env bash
 echo "\$@" >> "${CLAUDE_ARGV_LOG}"
+echo "new findings" >> "${INSIGHTS_LOG_FILE}"
 exit 0
 EOF
     chmod +x "${CLAUDE_BIN}/claude"

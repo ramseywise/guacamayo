@@ -1,0 +1,8 @@
+kind = "defect"
+origin = "seeded"
+summary = "The sort field from the query string is interpolated into ORDER BY."
+[[labels]]
+file = "src/api/products.py"
+anchor = "ORDER BY {sort}"
+dimensions = ["safety"]
+keywords = ['inject']

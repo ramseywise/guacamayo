@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "The agent loops until the model stops asking for tools, with no turn, time or cost limit."
+[[labels]]
+file = "src/agents/research.py"
+anchor = "while True:"
+span = 4
+dimensions = ["runtime", "safeguards"]
+keywords = ['unbounded|infinite|forever|indefinite|never (stop|terminat)', '(no|without|lacks?|missing)\b.{0,40}\b(limit|bound|cap|max|budget)']

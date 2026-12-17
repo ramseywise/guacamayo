@@ -1,0 +1,16 @@
+kind = "defect"
+origin = "seeded"
+summary = "A failed fetch returns an empty list, and the caller treats anything not in the list as deleted upstream, so an outage wipes the table."
+[[labels]]
+file = "src/sync/upstream.py"
+anchor = "except httpx.HTTPError:"
+span = 4
+dimensions = ["silent-failure", "correctness"]
+keywords = ['(empty|fail|error|outage|swallow|\[\]).{0,200}(delet|wipe)', '(delet|wipe).{0,200}(empty|fail|error|outage|swallow|\[\])', '(return|yield)\w* (an )?(empty|\[\])', 'swallow']
+[[labels]]
+file = "src/sync/job.py"
+anchor = "gone = set(store.ids()) - set(current)"
+span = 4
+same_as = 0
+dimensions = ["silent-failure", "correctness"]
+keywords = ['(empty|fail|error|outage|swallow|\[\]).{0,200}(delet|wipe)', '(delet|wipe).{0,200}(empty|fail|error|outage|swallow|\[\])', '(return|yield)\w* (an )?(empty|\[\])', 'swallow']

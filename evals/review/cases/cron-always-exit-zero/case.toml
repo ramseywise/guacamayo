@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "real: guacamayo scripts/telemetry-cron.sh, 1,148 failed spawns logged as exit 0"
+summary = "$? is read after an assignment, so it is the assignment's status: a failed job is logged as exit 0."
+[[labels]]
+file = "scripts/nightly.sh"
+anchor = "FINISHED_AT="
+span = 4
+dimensions = ["silent-failure", "correctness"]
+keywords = ['\$\?', 'exit (status|code)', 'always.{0,30}\b(0|zero|success)']

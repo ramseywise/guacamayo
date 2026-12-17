@@ -338,7 +338,7 @@ def _injected_region_names() -> list[str]:
     thing this test exists to prevent.
     """
     main_src = (_REPO_ROOT / "src" / "telemetry" / "__main__.py").read_text(encoding="utf-8")
-    start = main_src.index("regions: dict[str, str] = {")
+    start = main_src.index("renderers: dict[str, Callable[[], str]] = {")
     end = main_src.index("injected = inject_regions(", start)
     return re.findall(r'^\s*"([A-Z][A-Z-]+)":', main_src[start:end], re.MULTILINE)
 

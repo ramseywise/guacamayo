@@ -424,6 +424,23 @@ def test_merged_prs_without_closing_links() -> None:
     assert signals.resolve("merged-prs-without-closing-links", src) == 2.0
 
 
+def test_human_merged_prs_without_closing_links_ignores_bots() -> None:
+    src = SignalSources(
+        prs=[
+            _pr(number=1, state="MERGED", merged=1, body=""),  # human, no link: counted
+            _pr(number=2, state="MERGED", merged=1, body="Closes #1"),
+            _pr(number=3, state="MERGED", merged=1, body="", is_bot=1),
+            _pr(number=4, state="OPEN", merged=0, body=""),
+        ]
+    )
+    assert signals.resolve("human-merged-prs-without-closing-links", src) == 1.0
+
+
+def test_human_merged_prs_without_closing_links_is_none_when_only_bots_merged() -> None:
+    src = SignalSources(prs=[_pr(number=1, state="MERGED", merged=1, is_bot=1)])
+    assert signals.resolve("human-merged-prs-without-closing-links", src) is None
+
+
 def test_cross_repo_prefix_mismatch_branches() -> None:
     """A branch using a foreign prefix in the wrong repo is counted as a mismatch."""
     src = SignalSources(

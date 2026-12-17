@@ -126,7 +126,7 @@ until #118 installs a scheduled cadence.
 **Always render `skipped_repos` before the board tables** — a truncated board must be visible before
 the content that is missing:
 
-> Skipped: none  *(or)*  Skipped: galactus (gh fetch failed), sisyphus (gh fetch failed)
+> Skipped: none  *(or)*  Skipped: galactus (gh fetch failed), kiez (gh fetch failed)
 
 #### Render the board from `board.json`
 

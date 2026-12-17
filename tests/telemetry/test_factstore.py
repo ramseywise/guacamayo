@@ -534,6 +534,54 @@ def test_agent_spawns_stored_as_json(tmp_path: Path) -> None:
     assert spawns[0]["type"] == "Explore"
 
 
+def test_agent_counts_and_tool_order_reach_the_store(tmp_path: Path) -> None:
+    from tests.telemetry.jsonl_helpers import _assistant_with_tools, _user, _write_jsonl
+
+    tools = [
+        {"type": "tool_use", "name": "Read", "input": {}},
+        {"type": "tool_use", "name": "Agent", "input": {"model": "haiku"}},
+        {"type": "tool_use", "name": "Agent", "input": {}},
+    ]
+    _write_jsonl(
+        tmp_path / "proj" / "sess-1.jsonl",
+        [_user("2026-07-20T10:00:00Z"), _assistant_with_tools("2026-07-20T10:00:05Z", tools)],
+    )
+    store = tmp_path / "facts.db"
+    upsert(from_jsonl(tmp_path), store)
+    row = read_all(store)[0]
+    assert (row["agent_calls"], row["agent_calls_model_set"]) == (2, 1)
+    assert json.loads(row["tool_sequence"]) == ["Read", "Agent", "Agent"]
+
+
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        ("Auto mode classifier gave no verdict", "transient_classifier"),
+        ("error: could not set lock on config", "lock_contention"),
+        ("Found 2 matches but replace_all is false", "edit_failed"),
+        ("API Error: 529", "api_error"),
+    ],
+)
+def test_harness_errors_get_a_known_kind(tmp_path: Path, text: str, kind: str) -> None:
+    from telemetry.sessions import parse_session
+    from tests.telemetry.jsonl_helpers import _assistant, _user, _write_jsonl
+
+    result = {"type": "tool_result", "tool_use_id": "1", "is_error": True, "content": text}
+    path = tmp_path / "s.jsonl"
+    _write_jsonl(
+        path,
+        [
+            _user("2026-07-20T10:00:00Z"),
+            _assistant("2026-07-20T10:00:05Z"),
+            _user("2026-07-20T10:01:00Z", text=[result]),
+        ],
+    )
+    session = parse_session(path)
+    assert session is not None
+    assert session["tool_errors"] == {kind: 1}
+    assert classify_error_kind(kind) != ERROR_CATEGORY_UNKNOWN
+
+
 # --- GUA-43: surface column --------------------------------------------------
 
 

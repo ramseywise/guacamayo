@@ -36,10 +36,12 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 
 > **Note** (GUA-150, 2026-08-20): The SessionStart cascade edge is live — the nudge
 > reports compacts / grows_due / board staleness / growth count. The cron→insights and
-> cron→retro spawns in `scripts/telemetry-cron.sh` are fully wired behind a lockfile +
-> once-per-day stamp, but have not fired yet: both gate on threshold math the cascade
-> state has not reached, so `actions.jsonl` carries no `spawn_*` row. Reachable in code,
-> not yet reached in data — threshold tuning is a `/hypothesis` candidate, not a bug.
+> cron→retro spawns in `scripts/telemetry-cron.sh` sit behind a lockfile + once-per-day stamp.
+> Until 2026-12-17 every attempt failed (`claude` was not on launchd's PATH) and was logged as
+> `exited 0`. The script now finds the CLI itself, counts a run as done only if its output file
+> changed, and records `failed` rows in `actions.jsonl`, which the Loop Health tab shows. The
+> retro runs when no retro report is newer than 7 days, or the compaction counter says one is due;
+> it is propose-only: it writes `.sounding/insights/<date>-retro-auto.md` and nothing else.
 
 The dashboard (`docs/dashboard.html`) is the shared artifact connecting all skills — /meta-wake reads it, /meta-grow refreshes it, /meta-dream finalizes it. Seven tabs: **Overview** (system architecture diagram), **Cost & Efficiency**, **Session Health**, **Context Health**, **Loop Health** (pipeline stage liveness — last-fire timestamps for capture/insights/feedback/retro/config + pending hypothesis count; populated by `render_pipeline_health_region()`), **Experiments**, **Retro** (graduation rate). Auto-updates via `uv run telemetry --facts`. Full tab descriptions in `README.md §The Dashboard`.
 
@@ -205,7 +207,7 @@ the cron mode unsets `ANTHROPIC_API_KEY`.
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.
 
-**Signal registry.** `src/telemetry/signals.py` declares 64 signal names (27 `Signal()` entries + 37 `_UNOBSERVABLE`), 21 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard.py`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
+**Signal registry.** `src/telemetry/signals.py` declares 69 signal names (32 `Signal()` entries + 37 `_UNOBSERVABLE`), 30 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard.py`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
 
 ---
 

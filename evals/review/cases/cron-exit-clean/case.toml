@@ -1,0 +1,4 @@
+kind = "clean"
+origin = "twin"
+twin_of = "cron-always-exit-zero"
+summary = "Status is captured on the line after the command."

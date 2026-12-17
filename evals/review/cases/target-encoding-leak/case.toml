@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "City is encoded with the mean of the target over all rows, test rows included."
+[[labels]]
+file = "src/models/price.py"
+anchor = "frame[\"city_mean_price\"] = frame.groupby(\"city\")[\"price\"].transform(\"mean\")"
+span = 2
+dimensions = ["leakage"]
+keywords = ['leak', '(test|held.?out|validation).{0,80}(target|price|mean)']

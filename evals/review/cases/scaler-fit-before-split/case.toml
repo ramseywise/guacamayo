@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "The scaler and the feature selector are fitted on all rows before the split, so test rows inform training."
+[[labels]]
+file = "src/models/churn.py"
+anchor = "scaled = StandardScaler().fit_transform(features)"
+span = 3
+dimensions = ["leakage"]
+keywords = ['leak', 'before (the )?(train.?test )?split', '(all|entire|full|whole) (the )?(data|rows|frame)']

@@ -1,0 +1,8 @@
+kind = "defect"
+origin = "real: guacamayo telemetry, most recent retro picked by file order (#149)"
+summary = "The log is newest-first in places and hand-edited, but the last row in the file is taken as the latest run."
+[[labels]]
+file = "src/runs/status.py"
+anchor = "latest = runs[-1]"
+dimensions = ["correctness"]
+keywords = ['(file|row|append|list|insertion|chronolog|positional|log) ?.{0,40}order', 'newest.first|hand.edit|not sorted|unsorted|sort(ed|ing)? by|last (row|line|element|entry|item)']

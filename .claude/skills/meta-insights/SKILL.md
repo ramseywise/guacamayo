@@ -269,17 +269,19 @@ those dead paths; if the command below fails, check `librarian/pyproject.toml`
     Verdicts: `confirmed` (met threshold), `trending` (improving but not met),
     `inconclusive` (insufficient data), `failed` (metric violated).
 
-    **Read `inconclusive` correctly — it is the common case, and it is not a data
-    shortage.** Signal → measurement is a closed registry (`verdicts.py:229-235`),
-    currently five signals: `bash-antipatterns`, `p90-output-tokens`,
-    `execution-sessions-with-skills`, `top-session-cost-concentration`,
-    `fable-tokens-in-non-verdict-skills`. Ledger signals naming process/textual events
-    (e.g. `worktree-commit-blocks`, `flat-sibling-issues-without-parent-link`) have no
-    factstore column and score `inconclusive` with evidence saying exactly that —
-    deliberately, so an unobservable `absence:` claim never reads as a false
-    `confirmed`. Do not "resolve" those rows by searching sessions yourself; surface
-    them as **unmeasurable-by-construction** and, if a signal is worth measuring, the
-    fix is a new entry in `_SIGNAL_METRICS`, not a hand-derived verdict here.
+    **Read `inconclusive` correctly — it is the common case, and the evidence column says
+    which of three causes applies.** Report the cause with the verdict:
+
+    - **Too early.** Experiments are scored only on sessions after their start date, and need
+      at least `MIN_SESSIONS_SINCE_START` of them (`src/telemetry/verdicts.py`). Wait.
+    - **No data.** The hook never logged, or the file pattern matched nothing. This is not a
+      zero, and never counts as success. Some hooks log only when they block, so a quiet
+      period also reads as no data.
+    - **Not measurable.** The signal is missing from the registry (`src/telemetry/signals.py`)
+      or marked unobservable there. Surface these as **unmeasurable-by-construction**. If the
+      signal is worth measuring, the fix is a registry entry, not a hand-derived verdict here.
+
+    Do not "resolve" any of these by searching sessions yourself.
 
     Two further notes: legacy rows with Metric `—` score `inconclusive` ("no typed
     metric to score") — `verdicts.py` does not attempt the prose heuristic, and neither

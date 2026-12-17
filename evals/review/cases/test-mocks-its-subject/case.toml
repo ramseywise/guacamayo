@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "The test patches the function it claims to test, so it passes whatever the code does."
+[[labels]]
+file = "tests/test_discount.py"
+anchor = "@patch(\"shop.discount.apply_discount\""
+span = 6
+dimensions = ["testing"]
+keywords = ['(mock|patch)\w*.{0,100}(itself|under test|function|subject|being tested|apply_discount)', 'tautolog|never (exercis|call|run|execut)']

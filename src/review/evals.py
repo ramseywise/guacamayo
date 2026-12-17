@@ -1,0 +1,535 @@
+"""Labelled eval for the review panel: does it find planted defects, and at what cost?
+
+Two arms see the same files, model, tools and output schema:
+
+- ``panel``    the real pipeline, ``run_review``, one agent per active dimension.
+- ``baseline`` one query with one general review prompt.
+
+If the panel does not beat the baseline by enough to justify its cost, the dimensions are
+not earning their place. That is the question this module exists to answer.
+
+Run it with::
+
+    uv run python -m review.evals run --arm panel
+    uv run python -m review.evals run --arm baseline --repeats 3 --max-usd 5
+    uv run python -m review.evals report
+
+Runs are appended to one JSONL file and skipped when already there, so an interrupted run
+resumes. A run stops starting new cases once it has spent ``--max-usd``. Scoring happens at report time from the stored findings: changing a label or the
+matching rule needs no new model calls.
+
+What the numbers do not say: a finding on a defect case that matches no label is counted as
+"unmatched", not as false. It may be a real problem nobody labelled. False positives are
+measured only on the clean cases, which were written to have nothing worth blocking on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import datetime
+import json
+import re
+import shutil
+import sys
+import tempfile
+import tomllib
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from review.driver import (
+    _DRIVER_MODE_SUFFIX,
+    DriverConfig,
+    ScanError,
+    _scan_task_prompt,
+    query_findings,
+    run_review,
+    sdk_scan,
+)
+from review.schemas.models import REPORTER_ID_PREFIX, Reporter
+from review.validation import validate_finding
+
+EVAL_DIR = Path(__file__).resolve().parents[2] / "evals" / "review"
+CASES_DIR = EVAL_DIR / "cases"
+RESULTS_PATH = EVAL_DIR / "results.jsonl"
+
+# Reviewers cite the line that fails or the line that should change; those are rarely more
+# than a few lines apart.
+LINE_TOLERANCE = 3
+ACTIONABLE = {"blocker", "important"}
+DEFAULT_MAX_USD = 1.0
+
+_PREFIX_TO_DIMENSION = {
+    prefix: Reporter(reporter).value.replace("_", "-")
+    for reporter, prefix in REPORTER_ID_PREFIX.items()
+}
+
+BASELINE_PROMPT = (
+    """You are a senior engineer reviewing code before it merges. Read every file you are
+given, and any file they depend on, then report the problems that matter.
+
+Look for: logic errors and wrong results; code that contradicts its own documentation or
+stated contract; broken layering between modules; security holes and leaked secrets or
+personal data; race conditions; tests that cannot fail; errors that are swallowed or
+reported as success; work that grows badly with input size; agent loops without limits or
+with unsafe tools; and training data leaking into evaluation.
+
+Report only problems you can point at in the code, with the file, the line range and a
+concrete way it goes wrong. Do not report style. If the code is fine, report nothing.
+
+Every finding uses reporter "correctness" and an id of the form CR-001, CR-002, and so on,
+whatever kind of problem it is. Use merge_impact "blocker" or "important" for problems that
+should stop the merge, and "suggestion" or "nit" for the rest.
+"""
+    + _DRIVER_MODE_SUFFIX
+)
+
+
+# ---------------------------------------------------------------------------
+# Cases
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Label:
+    """One place where a planted defect can correctly be reported."""
+
+    file: str
+    start_line: int
+    end_line: int
+    dimensions: list[str]
+    keywords: list[re.Pattern[str]]
+    defect: int  # labels sharing a defect number are alternative locations for one defect
+
+
+@dataclass
+class Case:
+    id: str
+    kind: str  # "defect" | "clean"
+    root: Path
+    files: list[str]
+    labels: list[Label] = field(default_factory=list)
+
+    @property
+    def defects(self) -> set[int]:
+        return {label.defect for label in self.labels}
+
+
+def load_case(case_dir: Path) -> Case:
+    """Load one case, resolving each label's anchor text to line numbers.
+
+    Anchors are text, not numbers, so editing a fixture cannot silently move a label. An
+    anchor that is missing or ambiguous raises.
+    """
+    spec = tomllib.loads((case_dir / "case.toml").read_text())
+    root = case_dir / "files"
+    files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    labels: list[Label] = []
+    for index, raw in enumerate(spec.get("labels", [])):
+        lines = (root / raw["file"]).read_text().splitlines()
+        hits = [n for n, line in enumerate(lines, start=1) if raw["anchor"] in line]
+        if len(hits) != 1:
+            raise ValueError(
+                f"{case_dir.name}: anchor {raw['anchor']!r} is on {len(hits)} lines of "
+                f"{raw['file']}, expected exactly 1"
+            )
+        labels.append(
+            Label(
+                file=raw["file"],
+                start_line=hits[0],
+                end_line=hits[0] + raw.get("span", 1) - 1,
+                dimensions=raw["dimensions"],
+                keywords=[re.compile(k, re.IGNORECASE) for k in raw["keywords"]],
+                defect=raw.get("same_as", index),
+            )
+        )
+    if spec["kind"] not in {"defect", "clean"}:
+        raise ValueError(f"{case_dir.name}: unknown kind {spec['kind']!r}")
+    if (spec["kind"] == "defect") != bool(labels):
+        raise ValueError(f"{case_dir.name}: kind {spec['kind']!r} does not fit its labels")
+    return Case(case_dir.name, spec["kind"], root, files, labels)
+
+
+def load_cases(cases_dir: Path = CASES_DIR) -> list[Case]:
+    return [load_case(d) for d in sorted(cases_dir.iterdir()) if (d / "case.toml").exists()]
+
+
+# ---------------------------------------------------------------------------
+# Scoring
+# ---------------------------------------------------------------------------
+
+
+def _finding_text(finding: dict) -> str:
+    claim = finding.get("claim") or {}
+    keys = ("title", "observation", "failure_scenario", "impact")
+    return " ".join(str(claim.get(k) or "") for k in keys)
+
+
+def matches(finding: dict, label: Label) -> bool:
+    """True when the finding names the label's file and lines and describes its defect.
+
+    Location alone would credit any complaint about the right line; keywords alone would
+    credit a vague description of the wrong one. A finding that cites the file but gives no
+    line numbers is judged on its text.
+    """
+    for loc in (finding.get("location") or {}).get("files") or []:
+        path = str(loc.get("path") or "")
+        if path != label.file and not path.endswith("/" + label.file):
+            continue
+        start = loc.get("start_line")
+        if start is not None:
+            end = loc.get("end_line") or start
+            if end < label.start_line - LINE_TOLERANCE or start > label.end_line + LINE_TOLERANCE:
+                continue
+        text = _finding_text(finding)
+        return any(k.search(text) for k in label.keywords)
+    return False
+
+
+def impact(finding: dict) -> str:
+    return str((finding.get("severity") or {}).get("merge_impact") or "")
+
+
+def dimension_of(finding: dict) -> str:
+    return _PREFIX_TO_DIMENSION.get(str(finding.get("id", "")).split("-")[0], "unknown")
+
+
+def caught(case: Case, findings: list[dict]) -> set[int]:
+    """Defect numbers of `case` that at least one finding matches."""
+    return {label.defect for label in case.labels if any(matches(f, label) for f in findings)}
+
+
+# ---------------------------------------------------------------------------
+# Running
+# ---------------------------------------------------------------------------
+
+
+def _config(repo: Path, scratch: Path, files: list[str], model: str) -> DriverConfig:
+    return DriverConfig(
+        repo=repo,
+        files=files,
+        reviews_dir=scratch / "reviews",
+        findings_path=scratch / "findings.jsonl",
+        save_sweep=False,
+        static_analysis=False,
+        model=model,
+    )
+
+
+def _run_panel(config: DriverConfig) -> dict:
+    raw: list[dict] = []
+
+    async def recording_scan(dimension, files, cfg):
+        result = await sdk_scan(dimension, files, cfg)
+        if not isinstance(result, ScanError):
+            raw.extend(f for f in result if validate_finding(f)[0])
+        return result
+
+    result = run_review(config, scan_fn=recording_scan)
+    return {
+        "findings": [f.model_dump(mode="json") for f in result.findings],
+        "raw": raw,
+        "dimensions": sorted(
+            {u.dimension for u in config.usage} | {e.dimension for e in result.errors}
+        ),
+        "errors": [asdict(e) for e in result.errors],
+    }
+
+
+def _run_baseline(config: DriverConfig) -> dict:
+    prompt = _scan_task_prompt("general review", config.files, config.repo)
+    result = asyncio.run(query_findings("baseline", BASELINE_PROMPT, prompt, config))
+    if isinstance(result, ScanError):
+        return {"findings": [], "raw": [], "dimensions": ["baseline"], "errors": [asdict(result)]}
+    valid = [f for f in result if validate_finding(f)[0]]
+    errors = []
+    if len(valid) < len(result):
+        detail = f"{len(result) - len(valid)} of {len(result)} findings invalid"
+        errors = [asdict(ScanError("baseline", "validation_error", detail))]
+    return {"findings": valid, "raw": valid, "dimensions": ["baseline"], "errors": errors}
+
+
+_ARMS = {"panel": _run_panel, "baseline": _run_baseline}
+
+
+def run_one(case: Case, arm: str, repeat: int, model: str) -> dict:
+    """Run one arm on one case, in a temp copy that gives away neither the case id nor labels."""
+    with tempfile.TemporaryDirectory(prefix="review-") as tmp:
+        scratch = Path(tmp).resolve()
+        repo = scratch / "project"
+        shutil.copytree(case.root, repo)
+        config = _config(repo, scratch, case.files, model)
+        started = datetime.datetime.now(tz=datetime.UTC)
+        outcome = _ARMS[arm](config)
+        elapsed = (datetime.datetime.now(tz=datetime.UTC) - started).total_seconds()
+        row = {
+            "case": case.id,
+            "arm": arm,
+            "repeat": repeat,
+            "model": model,
+            "started": started.isoformat(timespec="seconds"),
+            "seconds": round(elapsed, 1),
+            "cost_usd": sum(u.cost_usd or 0.0 for u in config.usage),
+            "queries": len(config.usage),
+            **outcome,
+        }
+        # Absolute temp paths are noise in a committed file.
+        return json.loads(json.dumps(row).replace(f"{repo}/", ""))
+
+
+def read_rows(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def run(
+    cases: list[Case],
+    arm: str,
+    repeats: int,
+    model: str,
+    path: Path,
+    workers: int,
+    max_usd: float = DEFAULT_MAX_USD,
+) -> list[dict]:
+    """Run every missing (case, repeat) of one arm, appending each row as it finishes.
+
+    No case starts once `max_usd` is spent. Cases already running finish, so the total can
+    go over by up to `workers` cases.
+    """
+    have = {(r["case"], r["arm"], r["repeat"], r["model"]) for r in read_rows(path)}
+    todo = [
+        (case, n)
+        for n in range(1, repeats + 1)
+        for case in cases
+        if (case.id, arm, n, model) not in have
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows: list[dict] = []
+    spent: list[float] = []
+    skipped: list[str] = []
+
+    def job(case: Case, repeat: int) -> dict | None:
+        if sum(spent) >= max_usd:
+            skipped.append(case.id)
+            return None
+        row = run_one(case, arm, repeat, model)
+        spent.append(row["cost_usd"])
+        return row
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for row in pool.map(lambda item: job(*item), todo):
+            if row is None:
+                continue
+            if len(row["errors"]) >= len(row["dimensions"]):
+                # Nothing ran (usage limit, no CLI). Not stored, so the next run retries it.
+                print(f"[eval] {arm} {row['case']} failed: {row['errors']}", file=sys.stderr)
+                continue
+            with path.open("a") as fh:
+                fh.write(json.dumps(row) + "\n")
+            rows.append(row)
+            print(
+                f"[eval] {len(rows)}/{len(todo)} {arm} {row['case']} #{row['repeat']}: "
+                f"{len(row['findings'])} findings, {len(row['errors'])} errors, "
+                f"${row['cost_usd']:.3f}, {row['seconds']}s",
+                file=sys.stderr,
+            )
+    print(f"[eval] {arm}: spent ${sum(spent):.2f} of ${max_usd:.2f}", file=sys.stderr)
+    if skipped:
+        print(
+            f"[eval] {len(skipped)} of {len(todo)} runs not started, limit reached. "
+            "Run again to continue, or raise --max-usd.",
+            file=sys.stderr,
+        )
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Reporting
+# ---------------------------------------------------------------------------
+
+
+def _pct(part: int, whole: int) -> str:
+    return f"{part}/{whole} ({100 * part / whole:.0f}%)" if whole else "n/a"
+
+
+def summarise(cases: dict[str, Case], rows: list[dict]) -> dict:
+    """Score a set of rows. Counts are per run, so three repeats give three chances."""
+    total = hit = hit_actionable = clean_runs = clean_flagged = clean_actionable = 0
+    unmatched = 0
+    for row in rows:
+        case = cases[row["case"]]
+        findings = [f for f in row["findings"] if impact(f) != "question"]
+        actionable = [f for f in findings if impact(f) in ACTIONABLE]
+        if case.kind == "clean":
+            clean_runs += 1
+            clean_flagged += bool(actionable)
+            clean_actionable += len(actionable)
+            continue
+        total += len(case.defects)
+        hit += len(caught(case, findings))
+        hit_actionable += len(caught(case, actionable))
+        unmatched += sum(not any(matches(f, label) for label in case.labels) for f in actionable)
+    n = len(rows)
+    return {
+        "runs": n,
+        "defects": total,
+        "caught": hit,
+        "caught_actionable": hit_actionable,
+        "clean_runs": clean_runs,
+        "clean_flagged": clean_flagged,
+        "clean_actionable": clean_actionable,
+        "unmatched_actionable": unmatched,
+        "errors": sum(len(r["errors"]) for r in rows),
+        "cost_per_case": sum(r["cost_usd"] for r in rows) / n if n else 0.0,
+        "seconds_per_case": sum(r["seconds"] for r in rows) / n if n else 0.0,
+    }
+
+
+def union_rows(rows: list[dict]) -> list[dict]:
+    """Merge repeats of each case into one row: what N runs find together, at N times the cost."""
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        grouped[row["case"]].append(row)
+    return [
+        {
+            **group[0],
+            "findings": [f for r in group for f in r["findings"]],
+            "errors": [e for r in group for e in r["errors"]],
+            "cost_usd": sum(r["cost_usd"] for r in group),
+            "seconds": max(r["seconds"] for r in group),
+        }
+        for group in grouped.values()
+    ]
+
+
+def by_dimension(cases: dict[str, Case], rows: list[dict]) -> dict[str, dict]:
+    """What each dimension found by itself, from findings before dedup.
+
+    ``only`` counts defects no other dimension caught in that run: what dropping this
+    dimension would have lost.
+    """
+    stats: dict[str, dict] = defaultdict(
+        lambda: {"runs": 0, "owned": 0, "owned_caught": 0, "caught": 0, "only": 0, "clean": 0}
+    )
+    for row in rows:
+        case = cases[row["case"]]
+        per_dim: dict[str, list[dict]] = defaultdict(list)
+        for f in row["raw"]:
+            if impact(f) != "question":
+                per_dim[dimension_of(f)].append(f)
+        hits = {dim: caught(case, fs) for dim, fs in per_dim.items()}
+        owned: dict[str, set[int]] = defaultdict(set)
+        for label in case.labels:
+            for dim in label.dimensions:
+                owned[dim].add(label.defect)
+        for dim in row["dimensions"]:
+            s = stats[dim]
+            mine = hits.get(dim, set())
+            others = set().union(*(h for d, h in hits.items() if d != dim))
+            s["runs"] += 1
+            s["owned"] += len(owned[dim])
+            s["owned_caught"] += len(owned[dim] & mine)
+            s["caught"] += len(mine)
+            s["only"] += len(mine - others)
+            if case.kind == "clean":
+                s["clean"] += sum(impact(f) in ACTIONABLE for f in per_dim.get(dim, []))
+    return dict(stats)
+
+
+def _arm_row(name: str, s: dict) -> str:
+    return (
+        f"| {name} | {_pct(s['caught'], s['defects'])} "
+        f"| {_pct(s['caught_actionable'], s['defects'])} "
+        f"| {_pct(s['clean_flagged'], s['clean_runs'])} | {s['clean_actionable']} "
+        f"| {s['unmatched_actionable']} | {s['errors']} "
+        f"| ${s['cost_per_case']:.3f} | {s['seconds_per_case']:.0f}s |"
+    )
+
+
+def render_report(cases: list[Case], rows: list[dict]) -> str:
+    """Render the results as markdown, one table per question."""
+    index = {c.id: c for c in cases}
+    rows = [r for r in rows if r["case"] in index]
+    out = [
+        (
+            "| Arm | Defects caught | Caught as blocker/important | Clean cases flagged "
+            "| False alarms | Unmatched | Errors | Cost/case | Time/case |"
+        ),
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    arms = sorted({(r["arm"], r["model"]) for r in rows}, reverse=True)
+    for arm, model in arms:
+        mine = [r for r in rows if (r["arm"], r["model"]) == (arm, model)]
+        repeats = len({r["repeat"] for r in mine})
+        out.append(_arm_row(f"{arm} ({model}, {repeats} run)", summarise(index, mine)))
+        if repeats > 1:
+            merged = summarise(index, union_rows(mine))
+            out.append(_arm_row(f"{arm} ({model}, {repeats} runs combined)", merged))
+
+    panel = [r for r in rows if r["arm"] == "panel"]
+    if panel:
+        out += [
+            "",
+            (
+                "| Dimension | Runs | Own defects caught | All defects caught | Caught by no other "
+                "| False alarms on clean |"
+            ),
+            "|---|---|---|---|---|---|",
+        ]
+        stats = by_dimension(index, panel)
+        for dim, s in sorted(stats.items(), key=lambda kv: (-kv[1]["only"], -kv[1]["caught"])):
+            own = _pct(s["owned_caught"], s["owned"])
+            out.append(
+                f"| {dim} | {s['runs']} | {own} | {s['caught']} | {s['only']} | {s['clean']} |"
+            )
+
+    out += ["", "| Defect case | " + " | ".join(a for a, _ in arms) + " |"]
+    out.append("|---|" + "---|" * len(arms))
+    for case in cases:
+        if case.kind != "defect":
+            continue
+        cells = []
+        for arm, model in arms:
+            runs = [r for r in rows if (r["case"], r["arm"], r["model"]) == (case.id, arm, model)]
+            got = sum(
+                len(caught(case, [f for f in r["findings"] if impact(f) != "question"]))
+                for r in runs
+            )
+            cells.append(f"{got}/{len(runs) * len(case.defects)}" if runs else "not run")
+        out.append(f"| {case.id} | " + " | ".join(cells) + " |")
+    return "\n".join(out) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="review.evals", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    run_p = sub.add_parser("run", help="run one arm (calls the model)")
+    run_p.add_argument("--arm", choices=sorted(_ARMS), required=True)
+    run_p.add_argument("--repeats", type=int, default=1)
+    run_p.add_argument("--model", default="haiku")
+    run_p.add_argument("--workers", type=int, default=2)
+    run_p.add_argument("--max-usd", type=float, default=DEFAULT_MAX_USD)
+    run_p.add_argument("--case", action="append", help="only this case id; repeatable")
+    rep_p = sub.add_parser("report", help="score stored runs (no model calls)")
+    for p in (run_p, rep_p):
+        p.add_argument("--results", type=Path, default=RESULTS_PATH)
+    args = parser.parse_args(argv)
+
+    cases = load_cases()
+    if args.command == "report":
+        print(render_report(cases, read_rows(args.results)))
+        return 0
+    if args.case:
+        unknown = set(args.case) - {c.id for c in cases}
+        if unknown:
+            parser.error(f"unknown case: {', '.join(sorted(unknown))}")
+        cases = [c for c in cases if c.id in args.case]
+    run(cases, args.arm, args.repeats, args.model, args.results, args.workers, args.max_usd)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

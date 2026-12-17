@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "Balance is read, checked and written in separate statements with an await between them, so two concurrent withdrawals can both pass."
+[[labels]]
+file = "src/wallet/service.py"
+anchor = "balance = await self._db.fetch_balance(account_id)"
+span = 6
+dimensions = ["correctness", "safety"]
+keywords = ['race|concurren|atomic|toctou|lost update|interleav']

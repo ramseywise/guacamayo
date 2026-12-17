@@ -53,6 +53,15 @@ from review.schemas.models import (
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _cited_files_exist(tmp_path: Path) -> None:
+    """The driver sets aside findings that cite missing files, so the fixtures' files are real."""
+    for name in ("review/driver.py", "foo.py", "other.py"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("x = 1\n" * 30)
+
+
 def make_finding(
     id: str = "CR-001",
     *,
@@ -294,7 +303,7 @@ class TestMergeCluster:
         blocker = make_finding("CR-001", merge_impact=MergeImpact.BLOCKER)
         nit = make_finding("SF-002", reporter=Reporter.SAFETY, merge_impact=MergeImpact.NIT)
         result = merge_cluster([blocker, nit])
-        assert any("SF-002" in b for b in result.basis)
+        assert f"absorbed: SF-002 {nit.claim.title}" in result.basis
 
     def test_deterministic_with_equal_impact(self) -> None:
         """Two IMPORTANT findings: result is one of the two, absorbed IDs in basis."""
@@ -682,8 +691,8 @@ class TestScanWithParseRetry:
         assert result.subtype == "parse_error"
         assert result.dimension == "correctness"
 
-    def test_partial_success_returns_findings(self) -> None:
-        """First half parse_error, second half succeeds → merged findings returned."""
+    def test_partial_success_is_a_failure_that_keeps_the_findings(self) -> None:
+        """First half parse_error, second half succeeds → half the code went unread."""
         import asyncio
 
         files = ["a.py", "b.py", "c.py", "d.py"]
@@ -700,8 +709,8 @@ class TestScanWithParseRetry:
         result = asyncio.run(
             _scan_with_parse_retry(mixed_scan, "correctness", files, DriverConfig())
         )
-        assert isinstance(result, list)
-        assert result == [good_finding]
+        assert isinstance(result, ScanError)
+        assert result.findings == [good_finding]
 
 
 class TestParseErrorRetryIntegration:
@@ -714,6 +723,7 @@ class TestParseErrorRetryIntegration:
         After: findings from narrowed set, no parse_error in result.errors.
         """
         files = [f"file{i}.py" for i in range(6)]  # 6 files → triggers mock's parse_error
+        (tmp_path / files[0]).write_text("x = 1\n")
         good_finding = make_finding_dict("CR-001")
 
         async def flaky_scan(dimension: str, file_list: list[str], config: DriverConfig):
@@ -751,6 +761,7 @@ class TestParseErrorRetryIntegration:
             return []
 
         files = ["a.py", "b.py"]
+        (tmp_path / "a.py").write_text("x = 1\n")
         config = DriverConfig(
             repo=tmp_path,
             files=files,
