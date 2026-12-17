@@ -107,7 +107,9 @@ architecture, safety, testing, silent-failure, wander; conditional: runtime and
 safeguards if agent code, leakage if ML code, contracts if SANYI.md exists — validates every
 finding through the Pydantic gate (one repair round-trip then hard fail), deduplicates
 via union-find, fingerprints, and persists a sweep record. Capture stdout as the
-dimension report for Stage 7. The driver's exit code surfaces any validation failure.
+dimension report for Stage 7. Exit codes: 0 = reviewed, nothing blocking;
+1 = the review did not complete (read the Errors section, don't treat it as a pass);
+3 = reviewed, and the verdict is `request_changes`.
 
 Plan-fidelity findings (Stage 2) are NOT passed to the driver — they remain in-session.
 In Stage 4, merge them into the report by hand.

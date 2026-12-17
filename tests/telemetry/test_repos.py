@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from telemetry.repos import load_repos
+from telemetry.repos import load_repos, publishable
 
 _ENTRY = 'role = "product"\nvisibility = "public"\npath = "~/x"\nreview = true\n'
 
@@ -40,3 +40,12 @@ def test_malformed_registry_raises(tmp_path: Path, body: str) -> None:
     reg.write_text(f"[repos.x]\n{body}" if body else "")
     with pytest.raises(ValueError, match=r"repos\.toml"):
         load_repos(reg)
+
+
+def test_publishable_drops_private_repos_only(tmp_path: Path) -> None:
+    registry = tmp_path / "repos.toml"
+    registry.write_text(
+        f"[repos.open]\n{_ENTRY}\n[repos.closed]\n{_ENTRY.replace('public', 'private')}"
+    )
+    rows = [{"repo": "open"}, {"repo": "closed"}, {"repo": "unregistered"}]
+    assert publishable(rows, registry) == [{"repo": "open"}, {"repo": "unregistered"}]

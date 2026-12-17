@@ -1,0 +1,223 @@
+"""The eval's scoring and bookkeeping. No model calls."""
+
+import asyncio
+import json
+import re
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from review import driver, evals
+from review.driver import DriverConfig, ScanError, query_findings
+from review.evals import Case, Label
+
+
+def finding(
+    prefix="CR", file="src/a.py", start=10, text="off-by-one in the offset", impact="blocker"
+):
+    return {
+        "id": f"{prefix}-001",
+        "claim": {"title": text},
+        "location": {"files": [{"path": file, "start_line": start, "end_line": start}]},
+        "severity": {"merge_impact": impact},
+    }
+
+
+@pytest.fixture
+def case(tmp_path):
+    label = Label("src/a.py", 10, 11, ["correctness"], [re.compile("off-by-one")], 0)
+    return Case("bug", "defect", tmp_path, ["src/a.py"], [label])
+
+
+@pytest.fixture
+def clean(tmp_path):
+    return Case("fine", "clean", tmp_path, ["src/a.py"])
+
+
+def row(case, raw, dims=("correctness", "safety"), repeat=1, arm="panel"):
+    return {
+        "case": case.id, "arm": arm, "repeat": repeat, "model": "haiku", "seconds": 2.0,
+        "cost_usd": 0.5, "findings": raw, "raw": raw, "dimensions": list(dims), "errors": [],
+    }  # fmt: skip
+
+
+def test_every_committed_case_loads():
+    cases = evals.load_cases()
+    assert {c.kind for c in cases} == {"defect", "clean"}
+    known = set(evals._PREFIX_TO_DIMENSION.values())
+    assert all(set(label.dimensions) <= known for c in cases for label in c.labels)
+
+
+def test_ambiguous_anchor_is_rejected(tmp_path):
+    (tmp_path / "files").mkdir()
+    (tmp_path / "files" / "a.py").write_text("x = 1\nx = 1\n")
+    (tmp_path / "case.toml").write_text(
+        'kind = "defect"\n[[labels]]\nfile = "a.py"\nanchor = "x = 1"\n'
+        'dimensions = ["correctness"]\nkeywords = ["x"]\n'
+    )
+    with pytest.raises(ValueError, match="2 lines"):
+        evals.load_case(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({}, True),
+        ({"file": "project/src/a.py"}, True),
+        ({"start": 14}, True),
+        ({"start": 15}, False),
+        ({"start": None}, True),
+        ({"file": "src/b.py"}, False),
+        ({"file": "other_src/a.py"}, False),
+        ({"text": "the offset is recomputed on every call"}, False),
+    ],
+)
+def test_match_needs_file_lines_and_description(case, change, expected):
+    assert evals.matches(finding(**change), case.labels[0]) is expected
+
+
+def test_summary_separates_caught_unmatched_and_false_alarms(case, clean):
+    rows = [
+        row(case, [finding(), finding(text="something else"), finding(impact="question")]),
+        row(clean, [finding(), finding(impact="nit")]),
+    ]
+    got = evals.summarise({c.id: c for c in (case, clean)}, rows)
+    assert (got["defects"], got["caught"], got["unmatched_actionable"]) == (1, 1, 1)
+    assert (got["clean_runs"], got["clean_flagged"], got["clean_actionable"]) == (1, 1, 1)
+
+
+def test_question_alone_is_not_a_catch(case):
+    got = evals.summarise({case.id: case}, [row(case, [finding(impact="question")])])
+    assert got["caught"] == 0
+
+
+def test_dimension_gets_sole_credit_only_when_no_other_caught_it(case):
+    both = row(case, [finding("CR"), finding("SF")])
+    alone = row(case, [finding("CR")], repeat=2)
+    stats = evals.by_dimension({case.id: case}, [both, alone])
+    assert (stats["correctness"]["caught"], stats["correctness"]["only"]) == (2, 1)
+    assert (stats["safety"]["caught"], stats["safety"]["only"]) == (1, 0)
+    assert (stats["correctness"]["owned"], stats["safety"]["owned"]) == (2, 0)
+
+
+def test_union_counts_a_defect_once_and_adds_cost(case):
+    merged = evals.union_rows([row(case, [finding()]), row(case, [], repeat=2)])
+    got = evals.summarise({case.id: case}, merged)
+    assert (got["caught"], got["defects"], got["cost_per_case"]) == (1, 1, 1.0)
+
+
+def test_run_resumes_and_does_not_store_total_failures(case, clean, tmp_path, monkeypatch):
+    calls = []
+
+    def fake(c, arm, repeat, model):
+        calls.append(c.id)
+        out = row(c, [], dims=("baseline",), repeat=repeat, arm=arm)
+        if c.kind == "clean" and len(calls) < 3:
+            out["errors"] = [{"dimension": "baseline", "subtype": "usage_limit"}]
+        return out
+
+    monkeypatch.setattr(evals, "run_one", fake)
+    path = tmp_path / "out" / "results.jsonl"
+    for _ in range(3):
+        evals.run([case, clean], "baseline", 1, "haiku", path, workers=1)
+    assert calls == ["bug", "fine", "fine"]
+    assert [json.loads(line)["case"] for line in path.read_text().splitlines()] == ["bug", "fine"]
+
+
+def test_report_renders_both_arms(case, clean):
+    rows = [
+        row(case, [finding()]),
+        row(clean, []),
+        row(case, [], arm="baseline", dims=("baseline",)),
+    ]
+    text = evals.render_report([case, clean], rows)
+    assert "1/1 (100%)" in text
+    assert "| bug | 1/1 | 0/1 |" in text
+
+
+def test_run_stops_at_the_spending_limit_and_continues_later(case, clean, tmp_path, monkeypatch):
+    monkeypatch.setattr(evals, "run_one", lambda c, arm, n, m: row(c, [], repeat=n, arm=arm))
+    path = tmp_path / "results.jsonl"
+    first = evals.run([case, clean], "panel", 2, "haiku", path, workers=1, max_usd=1.0)
+    assert len(first) == 2  # $0.50 each
+    second = evals.run([case, clean], "panel", 2, "haiku", path, workers=1, max_usd=1.0)
+    assert len(second) == 2
+
+
+class ResultMessage(SimpleNamespace):
+    pass
+
+
+def result_message(**change):
+    fields = {
+        "total_cost_usd": 0.25, "duration_ms": 10, "num_turns": 3, "subtype": "success",
+        "result": json.dumps({"findings": []}),
+    }  # fmt: skip
+    return ResultMessage(**(fields | change))
+
+
+def run_query(tmp_path, monkeypatch, query):
+    fake = SimpleNamespace(
+        ClaudeAgentOptions=lambda **kw: kw, ResultMessage=ResultMessage, query=query
+    )
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake)
+    config = DriverConfig(repo=tmp_path, files=[])
+    return asyncio.run(query_findings("correctness", "system", "prompt", config)), config
+
+
+def test_query_records_cost_and_drains_the_stream(tmp_path, monkeypatch):
+    drained = []
+    seen = {}
+
+    async def query(prompt, options):
+        seen.update(options)
+        yield result_message()
+        drained.append(True)
+
+    got, config = run_query(tmp_path, monkeypatch, query)
+    assert got == []
+    assert drained
+    assert [(u.dimension, u.cost_usd, u.num_turns) for u in config.usage] == [
+        ("correctness", 0.25, 3)
+    ]
+    # No user or repo settings means no Bash guards, so Bash must stay off.
+    assert seen["setting_sources"] == []
+    assert seen["tools"] == ["Read", "Grep", "Glob"]
+
+
+@pytest.mark.parametrize(
+    ("sent", "subtype", "cost"),
+    [
+        ([], "sdk_error", []),
+        ([{"subtype": "error_max_turns"}], "error_max_turns", [0.25]),
+        ([{}], "sdk_error", [0.25]),
+    ],
+)
+def test_sdk_exception_is_a_scan_error_with_its_cost(tmp_path, monkeypatch, sent, subtype, cost):
+    async def query(prompt, options):
+        for change in sent:
+            yield result_message(**change)
+        raise Exception("Claude Code returned an error result")  # noqa: TRY002
+
+    got, config = run_query(tmp_path, monkeypatch, query)
+    assert isinstance(got, ScanError)
+    assert (got.dimension, got.subtype) == ("correctness", subtype)
+    assert [u.cost_usd for u in config.usage] == cost
+
+
+def test_scan_prompt_includes_only_small_text_files_inside_the_repo(tmp_path, monkeypatch):
+    monkeypatch.setattr(driver, "INLINE_CHAR_LIMIT", 200)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / "secret.txt").write_text("outside")
+    (repo / "link.txt").symlink_to(tmp_path / "secret.txt")
+    (repo / "big.py").write_text("x = 1\n" * 100)
+    (repo / "data.bin").write_bytes(b"\xff\xfe")
+    (repo / "a.py").write_text("one\ntwo\n")
+    files = ["link.txt", "big.py", "data.bin", "gone.py", "a.py"]
+    prompt = driver._scan_task_prompt("correctness", files, repo)
+    assert '<file path="a.py">\n1\tone\n2\ttwo\n</file>' in prompt
+    assert prompt.count("<file path=") == 1
+    assert "outside" not in prompt
+    assert all(f"  - {f}" in prompt for f in files)

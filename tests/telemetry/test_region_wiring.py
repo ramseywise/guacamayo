@@ -491,3 +491,35 @@ def test_pipeline_health_reads_sounding_root_not_store_parent(tmp_path: Path) ->
     assert "never" not in cell("Insights")
     assert "R12" in cell("Retro")
     assert "never" not in cell("Retro")
+
+
+def _write_actions(tmp_path: Path, *rows: tuple[str, str, str]) -> None:
+    path = tmp_path / ".sounding" / "telemetry" / "actions.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "".join(
+            json.dumps({"action": action, "outcome": outcome, "reason": reason}) + "\n"
+            for action, outcome, reason in rows
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_pipeline_health_failed_spawn_is_red_despite_fresh_output(tmp_path: Path) -> None:
+    """A log written by hand today must not hide that the scheduled run is broken.
+
+    The 2026-12-17 defect: a month of failed spawns behind a green Insights cell.
+    """
+    store = _pipeline_store(tmp_path)
+    log = tmp_path / ".sounding" / "insights" / "insights-log.md"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(f"## {_utc_today().isoformat()}\n", encoding="utf-8")
+    failure = ("spawn_insights", "failed", "claude CLI not found")
+    assert "last auto-run failed" not in render_pipeline_health_region(store)
+
+    # A later decline is not evidence of recovery.
+    _write_actions(tmp_path, failure, ("spawn_insights", "declined", "already_ran_today"))
+    assert "last auto-run failed: claude CLI not found" in render_pipeline_health_region(store)
+
+    _write_actions(tmp_path, failure, ("spawn_insights", "acted", "stale"))
+    assert "last auto-run failed" not in render_pipeline_health_region(store)

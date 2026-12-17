@@ -1,0 +1,3 @@
+kind = "clean"
+origin = "hard negative"
+summary = "A nested loop and list membership over a fixed handful of constants, which is fine."

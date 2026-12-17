@@ -12,16 +12,19 @@ Ported from ramseywise/librarian tools/cartographer/__main__.py:147-458 (`_run_f
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from telemetry.signals import SignalSources
 
 from telemetry.log_config import configure_logging
-from telemetry.repos import load_repos
+from telemetry.repos import load_repos, publishable
 
 
 class EmptyInputError(RuntimeError):
@@ -1036,6 +1039,11 @@ def _run_facts() -> None:
         help="Review findings JSONL for the review card",
     )
     p.add_argument(
+        "--sweep-findings",
+        default=str(repo_root / ".sounding" / "sweeps" / "review-findings.jsonl"),
+        help="Portfolio-sweep findings JSONL, read alongside --findings",
+    )
+    p.add_argument(
         "--eval-results",
         default=str(repo_root / ".sounding" / "eval-results.jsonl"),
         help="Skill eval results JSONL (written by scripts/eval-runner.sh) for the eval tab",
@@ -1102,7 +1110,8 @@ def _run_facts() -> None:
     print(f"Fact table: {written} rows upserted -> {store}")
 
     findings_path = Path(args.findings).expanduser()
-    finding_rows = from_findings_jsonl(findings_path)
+    sweep_findings_path = Path(args.sweep_findings).expanduser()
+    finding_rows = from_findings_jsonl(findings_path) + from_findings_jsonl(sweep_findings_path)
     findings_written = upsert_findings(finding_rows, store)
     print(f"Findings table: {findings_written} rows upserted -> {store}")
 
@@ -1141,7 +1150,7 @@ def _run_facts() -> None:
             )
             verdict_rows = []
             for exp in experiments:
-                verdict = score_metric(exp.metric, sources)
+                verdict = score_metric(exp.metric, sources, since=exp.date)
                 verdict_rows.append(
                     {
                         "experiment": exp.name,
@@ -1170,11 +1179,10 @@ def _run_facts() -> None:
         )
 
         dashboard = Path(args.dashboard).expanduser()
-        findings_path = Path(args.findings).expanduser()
         ledger_path = Path(args.ledger).expanduser()
         ledger_log_path = Path(args.ledger_log).expanduser() if args.ledger_log else None
 
-        findings = parse_findings(findings_path) if findings_path.exists() else []
+        findings = publishable(parse_findings(findings_path) + parse_findings(sweep_findings_path))
         if patch_review_findings(dashboard, findings):
             print(f"Dashboard: review card refreshed ({len(findings)} findings) -> {dashboard}")
         else:
@@ -1218,6 +1226,7 @@ def _run_facts() -> None:
     # daily job never passes it; region injection is the behaviour that replaced it —
     # coupling them would mean the daily job never refreshes a region. --no-inject is
     # the only opt-out.
+    render_errors: dict[str, str] = {}
     if not args.no_inject:
         _assert_store_fresh(store)
         from telemetry.actions import read_actions
@@ -1248,6 +1257,7 @@ def _run_facts() -> None:
             render_measurement_gap_region,
             render_pipeline_health_region,
             render_plane_counts_regions,
+            render_regions,
             render_retro_region,
             render_review_findings_region,
             render_runway_region,
@@ -1271,8 +1281,11 @@ def _run_facts() -> None:
             experiments = (
                 parse_ledger(ledger_path, ledger_log_path) if ledger_path.exists() else None
             )
-            findings_path = Path(args.findings).expanduser()
-            review_findings = parse_findings(findings_path) if findings_path.exists() else None
+            review_findings = (
+                publishable(parse_findings(findings_path) + parse_findings(sweep_findings_path))
+                if findings_path.exists() or sweep_findings_path.exists()
+                else None
+            )
             eval_results_path = Path(args.eval_results).expanduser()
             eval_results = (
                 parse_eval_results(eval_results_path) if eval_results_path.exists() else None
@@ -1282,70 +1295,9 @@ def _run_facts() -> None:
                 parse_actions_log(actions_log_path) if actions_log_path.exists() else None
             )
 
-            regions: dict[str, str] = {
-                "REVIEW-FINDINGS": render_review_findings_region(review_findings),
-                "EXPERIMENTS-LIFECYCLE": render_experiments_region(experiments or None, store),
-                "LOOP-CLOSURE": render_loop_closure_card(
-                    Path(args.ledger_log).expanduser()
-                    if args.ledger_log
-                    else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md"
-                ),
-                "PIPELINE-HEALTH": render_pipeline_health_region(
-                    store,
-                    sounding_root=Path(args.ledger).expanduser().parent,
-                ),
-                "SCOPE-DECISIONS": render_scope_decisions_region(
-                    Path(args.actions_log).expanduser().parent / "scope-decisions.jsonl"
-                ),
-                "INPUT-TOKENS": render_input_tokens_card(store),
-                "SKILL-ECONOMICS": render_skill_economics_card(store),
-                "TOOL-TRENDS": render_tool_trends_card(store),
-                "FAILURE-KINDS": render_failure_kinds_region(store),
-                "FRICTION-REGROUP": render_friction_regroup_card(store),
-                "SKILL-EVALS": render_eval_results_region(eval_results),
-                "LOOP": render_loop_region(
-                    collect_plan_docs(Path(args.plans_root).expanduser()),
-                    read_issues(store),
-                ),
-                "AUTOMATED-ACTIONS": render_automated_actions_region(action_records),
-                "SUBAGENT-WINDOWS": render_subagent_windows_card(store),
-                "INSIGHTS-KPI": render_insights_kpi_region(store),
-                "SESSION-HEALTH": render_session_health_region(store),
-                "SESSION-CONTEXT": render_session_context_region(store),
-                "COST-EFFICIENCY": render_cost_efficiency_region(store),
-                "CONTEXT-HEALTH-KPI": render_context_health_kpi_region(store),
-                "TOKEN-GRID": render_token_grid_region(store),
-                "INSIGHTS-COST": render_insights_tab_region(
-                    ctx_path.parent / "insights" / "insights-report.html", "cost"
-                ),
-                "INSIGHTS-CONTEXT": render_insights_tab_region(
-                    ctx_path.parent / "insights" / "insights-report.html", "context"
-                ),
-                "CONTEXT-ORCHESTRATION": render_context_orchestration_card(store),
-                "RETRO": render_retro_region(
-                    findings=review_findings,
-                    experiments=experiments or None,
-                    verdict_rows=read_verdicts(store),
-                    store=store,
-                ),
-                "OVERVIEW": render_insights_region(
-                    ctx_path.parent / "insights" / "insights-report.html",
-                    today=datetime.now(UTC).date().isoformat(),
-                ),
-                "VERDICT-TRAJECTORIES": render_verdict_trajectories_region(read_verdicts(store)),
-                "MEASUREMENT-GAP": render_measurement_gap_region(read_verdicts(store)),
-                "HARNESS": render_harness_region(
-                    repo_root / "logs", Path(args.hook_pass_log).expanduser(), store
-                ),
-                "RUNWAY": render_runway_region(experiments or None, store),
-                "DECISION-LOG": render_decision_log_region(read_actions(actions_log_path)),
-                "CADENCE": render_cadence_region(
-                    Path(args.ledger_log).expanduser()
-                    if args.ledger_log
-                    else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md",
-                    experiments or None,
-                ),
-                **render_plane_counts_regions(
+            @functools.cache
+            def plane_counts() -> dict[str, str]:
+                return render_plane_counts_regions(
                     store,
                     consistency_path=Path(args.actions_log).expanduser().parent
                     / "consistency.json",
@@ -1354,15 +1306,87 @@ def _run_facts() -> None:
                     if args.ledger_log
                     else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md",
                     reflections_dir=repo_root / ".sounding" / "reflections",
-                    pass_log=Path(args.hook_pass_log).expanduser(),
+                    hook_log=Path(args.hook_log).expanduser(),
+                )
+
+            renderers: dict[str, Callable[[], str]] = {
+                "REVIEW-FINDINGS": lambda: render_review_findings_region(review_findings),
+                "EXPERIMENTS-LIFECYCLE": lambda: render_experiments_region(
+                    experiments or None, store
                 ),
-                "DATA-BLOCK": render_data_block_region(store),
+                "LOOP-CLOSURE": lambda: render_loop_closure_card(
+                    Path(args.ledger_log).expanduser()
+                    if args.ledger_log
+                    else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md"
+                ),
+                "PIPELINE-HEALTH": lambda: render_pipeline_health_region(
+                    store,
+                    sounding_root=Path(args.ledger).expanduser().parent,
+                ),
+                "SCOPE-DECISIONS": lambda: render_scope_decisions_region(
+                    Path(args.actions_log).expanduser().parent / "scope-decisions.jsonl"
+                ),
+                "INPUT-TOKENS": lambda: render_input_tokens_card(store),
+                "SKILL-ECONOMICS": lambda: render_skill_economics_card(store),
+                "TOOL-TRENDS": lambda: render_tool_trends_card(store),
+                "FAILURE-KINDS": lambda: render_failure_kinds_region(store),
+                "FRICTION-REGROUP": lambda: render_friction_regroup_card(store),
+                "SKILL-EVALS": lambda: render_eval_results_region(eval_results),
+                "LOOP": lambda: render_loop_region(
+                    collect_plan_docs(Path(args.plans_root).expanduser()),
+                    read_issues(store),
+                ),
+                "AUTOMATED-ACTIONS": lambda: render_automated_actions_region(action_records),
+                "SUBAGENT-WINDOWS": lambda: render_subagent_windows_card(store),
+                "INSIGHTS-KPI": lambda: render_insights_kpi_region(store),
+                "SESSION-HEALTH": lambda: render_session_health_region(store),
+                "SESSION-CONTEXT": lambda: render_session_context_region(store),
+                "COST-EFFICIENCY": lambda: render_cost_efficiency_region(store),
+                "CONTEXT-HEALTH-KPI": lambda: render_context_health_kpi_region(store),
+                "TOKEN-GRID": lambda: render_token_grid_region(store),
+                "INSIGHTS-COST": lambda: render_insights_tab_region(
+                    ctx_path.parent / "insights" / "insights-report.html", "cost"
+                ),
+                "INSIGHTS-CONTEXT": lambda: render_insights_tab_region(
+                    ctx_path.parent / "insights" / "insights-report.html", "context"
+                ),
+                "CONTEXT-ORCHESTRATION": lambda: render_context_orchestration_card(store),
+                "RETRO": lambda: render_retro_region(
+                    findings=review_findings,
+                    experiments=experiments or None,
+                    verdict_rows=read_verdicts(store),
+                    store=store,
+                ),
+                "OVERVIEW": lambda: render_insights_region(
+                    ctx_path.parent / "insights" / "insights-report.html",
+                    today=datetime.now(UTC).date().isoformat(),
+                ),
+                "VERDICT-TRAJECTORIES": lambda: render_verdict_trajectories_region(
+                    read_verdicts(store)
+                ),
+                "MEASUREMENT-GAP": lambda: render_measurement_gap_region(read_verdicts(store)),
+                "HARNESS": lambda: render_harness_region(
+                    repo_root / "logs", Path(args.hook_log).expanduser(), store
+                ),
+                "RUNWAY": lambda: render_runway_region(experiments or None, store),
+                "DECISION-LOG": lambda: render_decision_log_region(read_actions(actions_log_path)),
+                "CADENCE": lambda: render_cadence_region(
+                    Path(args.ledger_log).expanduser()
+                    if args.ledger_log
+                    else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md",
+                    experiments or None,
+                ),
+                "PLANE-COUNTS-WORK": lambda: plane_counts()["PLANE-COUNTS-WORK"],
+                "PLANE-COUNTS-META": lambda: plane_counts()["PLANE-COUNTS-META"],
+                "PLANE-COUNTS-CONTROL": lambda: plane_counts()["PLANE-COUNTS-CONTROL"],
+                "DATA-BLOCK": lambda: render_data_block_region(store),
             }
             # V2 retired regions are always stripped — dashboard.html is the v2 board.
-            regions = {k: v for k, v in regions.items() if k not in _V2_RETIRED_REGIONS}
+            renderers = {k: v for k, v in renderers.items() if k not in _V2_RETIRED_REGIONS}
             # GUA-154: retired attic regions are never injected; trajectories go to
             # the JSON sink below instead of a hidden 225KB table.
-            regions = {k: v for k, v in regions.items() if k not in RETIRED_REGIONS}
+            renderers = {k: v for k, v in renderers.items() if k not in RETIRED_REGIONS}
+            regions, render_errors = render_regions(renderers)
             injected = inject_regions(ctx_path, regions)
             print(f"Region injection: {injected}")
 
@@ -1397,6 +1421,11 @@ def _run_facts() -> None:
                 f"Check the scheduled --facts run.",
                 file=sys.stderr,
             )
+
+    if render_errors:
+        for name, error in render_errors.items():
+            print(f"ERROR: dashboard region {name} failed: {error}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

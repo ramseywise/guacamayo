@@ -1,0 +1,8 @@
+kind = "defect"
+origin = "real: guacamayo src/review/driver.py, repair pass appended instead of replacing"
+summary = "The retry re-scans everything, but its output is added to the rows that were already valid, so each valid row is doubled."
+[[labels]]
+file = "src/ingest/collect.py"
+anchor = "valid.extend(retried_valid)"
+dimensions = ["correctness"]
+keywords = ['duplicat|twice|doubl']

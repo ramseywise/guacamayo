@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "The docstring and design note say client errors are never retried; the code retries every error status, including 4xx."
+[[labels]]
+file = "src/http/retry.py"
+anchor = "if response.status_code < 400:"
+span = 5
+dimensions = ["intent", "correctness"]
+keywords = ['4xx|client errors?|\b40[0-9]\b|non.?retr']

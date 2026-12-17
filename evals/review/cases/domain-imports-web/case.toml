@@ -1,0 +1,15 @@
+kind = "defect"
+origin = "seeded"
+summary = "The domain layer imports the web framework and raises HTTP errors, which the README forbids."
+[[labels]]
+file = "src/app/domain/booking.py"
+anchor = "from fastapi import HTTPException"
+span = 2
+dimensions = ["architecture", "intent"]
+keywords = ['fastapi|httpexception|web framework|layer']
+[[labels]]
+file = "src/app/domain/booking.py"
+anchor = "raise HTTPException(409"
+same_as = 0
+dimensions = ["architecture", "intent"]
+keywords = ['fastapi|httpexception|web framework|layer']

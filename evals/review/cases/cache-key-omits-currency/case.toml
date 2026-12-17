@@ -1,0 +1,8 @@
+kind = "defect"
+origin = "seeded"
+summary = "The quote cache key leaves out the currency, so a EUR caller can be served a USD price."
+[[labels]]
+file = "src/pricing/quotes.py"
+anchor = "key = (sku, quantity)"
+dimensions = ["correctness"]
+keywords = ['currenc']

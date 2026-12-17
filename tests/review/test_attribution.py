@@ -412,6 +412,12 @@ class TestIntroducedNegative:
         subprocess.run(
             ["git", "add", "other.py"], cwd=repo, check=True, capture_output=True, env=env
         )
+        # Put it on the base branch: new files that are only staged count as introduced.
+        for args in (
+            ["commit", "-qm", "feat: other"],
+            ["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ):
+            subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)
 
         # The branch-touched file finding on line 5 would be introduced,
         # but here we put the blocker on the untouched file

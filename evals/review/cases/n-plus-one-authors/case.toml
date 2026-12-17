@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "One query per post to load its author, although the repository already offers a bulk read."
+[[labels]]
+file = "src/blog/feed.py"
+anchor = "author = users.get(post[\"author_id\"])"
+span = 3
+dimensions = ["performance"]
+keywords = ['n\s?\+\s?1', '(quer|call|look.?up|fetch).{0,40}(per|each|every) post', 'get_many|bulk|batch']

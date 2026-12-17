@@ -2,7 +2,7 @@
 # Telemetry scheduled run.
 #
 # Mirrors librarian tools/cartographer/cartographer-cron.sh @ aa3166e (GUA-93),
-# facts mode only — guacamayo's telemetry has no corpus sweep.
+# facts mode only; the board and sweep modes are guacamayo's own.
 #
 #   facts  daily — capture session JSONL into the fact table. No API key, cheap.
 #                  This is the one that matters: local JSONL rotates out in ~5
@@ -11,6 +11,9 @@
 #                  .sounding/telemetry/board.json so /wake reads state instead
 #                  of re-running gh sweeps. RunAtLoad so a reboot populates it
 #                  immediately rather than leaving a 10-minute hole.
+#                  Also starts /meta-insights and /meta-retro unattended when due,
+#                  at most once a day each. A run counts only if its output file
+#                  changed; anything else is a `failed` row in actions.jsonl.
 #   sweep  weekly — portfolio sweep: state + code review of every repo in
 #                  repos.toml, digest to .sounding/sweeps/. The review runs the
 #                  agent SDK on the plan, so ANTHROPIC_API_KEY is unset first.
@@ -113,6 +116,99 @@ esac
 log "--- run finished (exit ${EXIT_CODE})"
 
 # ---------------------------------------------------------------------------
+# Headless skill spawns — shared by the insights and retro triggers below.
+#
+# 2026-12-17: launchd's PATH has no `claude`, so every spawn since 2026-11-20 exited
+# 127 and was logged as "declined, claude exited 0" every 10 minutes. Hence:
+#   - the CLI is resolved explicitly, and a missing CLI is its own failure reason;
+#   - a failed spawn is `failed`, never `declined` (declined = a guard said no);
+#   - success means the skill's output file changed, not just exit 0;
+#   - a failure writes `<stamp>.failed`, so it is retried tomorrow, not next tick.
+#     Delete that file to retry the same day.
+TELEMETRY_DIR="${REPO_DIR}/.sounding/telemetry"
+SPAWN_TIMEOUT_SECS="${TELEMETRY_SPAWN_TIMEOUT_SECS:-3600}"
+
+# Print the claude binary: explicit override, PATH, the standalone installer's
+# location, then the newest copy bundled with the VS Code extension.
+resolve_claude() {
+    local candidate
+    if [ -n "${TELEMETRY_CLAUDE_BIN:-}" ]; then
+        candidate="${TELEMETRY_CLAUDE_BIN}"
+    elif candidate="$(command -v claude)"; then
+        :
+    elif [ -x "${HOME}/.local/bin/claude" ]; then
+        candidate="${HOME}/.local/bin/claude"
+    else
+        candidate="$(printf '%s\n' "${HOME}"/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude \
+            | sort -V | tail -1)"
+    fi
+    [ -x "${candidate}" ] && printf '%s\n' "${candidate}"
+}
+
+# record_spawn ACTION OUTCOME REASON EVIDENCE_JSON
+record_spawn() {
+    printf '{"ts":"%s","action":"%s","outcome":"%s","reason":"%s","evidence":%s}\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" "$2" "$3" "$4" >> "${TELEMETRY_DIR}/actions.jsonl"
+}
+
+# record_decline_once ACTION REASON EVIDENCE_JSON STAMP — one row per reason per day.
+# The board ticks 144 times a day; a row per tick buried every real decision.
+record_decline_once() {
+    if [ ! -f "$4.declined-$2" ]; then
+        touch "$4.declined-$2"
+        record_spawn "$1" declined "$2" "$3"
+    fi
+}
+
+# run_skill PROMPT OUTPUT_FILE — sets SPAWN_ERROR; returns 0 only if this run changed
+# OUTPUT_FILE. The API key is dropped so the spawn runs on the plan, and the
+# alarm bounds a hung CLI, which would otherwise block every later launchd tick.
+run_skill() {
+    local prompt="$1" output="$2" bin before code=0
+    SPAWN_ERROR=""
+    if ! bin="$(resolve_claude)"; then
+        SPAWN_ERROR="claude CLI not found"
+        return 127
+    fi
+    before="$(cksum "${output}" 2>/dev/null || true)"
+    env -u ANTHROPIC_API_KEY perl -e 'alarm shift; exec @ARGV or exit 127' "${SPAWN_TIMEOUT_SECS}" \
+        "${bin}" -p "${prompt}" --model sonnet < /dev/null >> "${LOG_FILE}" 2>&1 || code=$?
+    if [ "${code}" -ne 0 ]; then
+        SPAWN_ERROR="claude exited ${code}"
+        [ "${code}" -ne 142 ] || SPAWN_ERROR="claude timed out after ${SPAWN_TIMEOUT_SECS}s"
+    elif [ "$(cksum "${output}" 2>/dev/null || true)" = "${before}" ]; then
+        SPAWN_ERROR="claude exited 0 but wrote no output"
+        code=1
+    fi
+    return "${code}"
+}
+
+# spawn_skill ACTION PROMPT OUTPUT_FILE STAMP REASON EVIDENCE_JSON — the guarded spawn.
+# Caller holds the lock.
+spawn_skill() {
+    local action="$1" prompt="$2" output="$3" stamp="$4" reason="$5" evidence="$6" code=0
+    if [ -f "${stamp}" ]; then
+        log "${action}: already ran today (stamp exists), skipping"
+        record_decline_once "${action}" already_ran_today "${evidence}" "${stamp}"
+    elif [ -f "${stamp}.failed" ]; then
+        log "${action}: already failed today, not retrying (delete ${stamp}.failed to retry)"
+    else
+        log "${action}: spawning (${reason})"
+        run_skill "${prompt}" "${output}" || code=$?
+        if [ "${code}" -eq 0 ]; then
+            touch "${stamp}"
+            log "${action}: ok, wrote ${output}"
+            record_spawn "${action}" acted "${reason}" "${evidence}"
+        else
+            printf '%s\n' "${SPAWN_ERROR}" > "${stamp}.failed"
+            log "${action}: FAILED — ${SPAWN_ERROR}"
+            record_spawn "${action}" failed "${SPAWN_ERROR}" "${evidence}"
+            [ "${EXIT_CODE}" -ne 0 ] || EXIT_CODE="${code}"
+        fi
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Insights auto-trigger (GUA-138 Session B; headless spawn added GUA-150 step 1)
 #
 # After each facts run: check two conditions against the live workspace. When
@@ -128,13 +224,13 @@ log "--- run finished (exit ${EXIT_CODE})"
 #
 # To disable: set INSIGHTS_TRIGGER_ENABLED= (empty string) below.
 INSIGHTS_TRIGGER_ENABLED=1
-TELEMETRY_DIR="${REPO_DIR}/.sounding/telemetry"
 INSIGHTS_MARKER="${TELEMETRY_DIR}/insights-due.marker"
 INSIGHTS_LOCK="${TELEMETRY_DIR}/insights-spawn.lock"
 INSIGHTS_LOG="${REPO_DIR}/logs/insights-auto.log"
 GROWTH_FILE="${REPO_DIR}/.sounding/growth/growth.md"
 INSIGHTS_LOG_FILE="${REPO_DIR}/.sounding/insights/insights-log.md"
-INSIGHTS_ACTIONS_LOG="${TELEMETRY_DIR}/actions.jsonl"
+INSIGHTS_PROMPT="/meta-insights Unattended run with no API key: use the cartographer --dry-run path, \
+then add the dated section to ${INSIGHTS_LOG_FILE}. Edit no other file and do not commit."
 INSIGHTS_STAMP_DIR="${TELEMETRY_DIR}/stamps"
 INSIGHTS_STAMP="${INSIGHTS_STAMP_DIR}/insights-spawn-$(date '+%Y-%m-%d')"
 
@@ -158,8 +254,9 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
         insights_last_date="$(grep -oE '^## [0-9]{4}-[0-9]{2}-[0-9]{2}' "${INSIGHTS_LOG_FILE}" \
             | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort -r | head -1)"
         if [ -n "${insights_last_date}" ]; then
-            # Days since last insights run (macOS date: -j -f parses, no -d)
-            last_ts="$(date -j -f '%Y-%m-%d' "${insights_last_date}" '+%s' 2>/dev/null || echo 0)"
+            # Days since last insights run (BSD date first, then GNU for CI)
+            last_ts="$(date -j -f '%Y-%m-%d' "${insights_last_date}" '+%s' 2>/dev/null \
+                || date -d "${insights_last_date}" '+%s' 2>/dev/null || echo 0)"
             now_ts="$(date '+%s')"
             days_stale=$(( (now_ts - last_ts) / 86400 ))
             if [ "${days_stale}" -gt 3 ] 2>/dev/null; then
@@ -192,12 +289,19 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
     fi
 
     if [ -n "${trigger_reason}" ]; then
+        insights_evidence="{\"growth_count\":${growth_count},\"insights_stale\":${insights_stale}}"
+        # Reclaim a stale lock first (2026-11-20: insights-spawn.lock sat from
+        # 2026-08-21 to 2026-11-20 after a killed run, declining every spawn since).
+        # A lock older than 2h cannot belong to a live `claude -p`.
+        if [ -d "${INSIGHTS_LOCK}" ] && find "${INSIGHTS_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+            echo "$(date '+%Y-%m-%d %H:%M:%S') insights-trigger: reclaiming stale lockfile (>120 min)" >> "${INSIGHTS_LOG}"
+            rmdir "${INSIGHTS_LOCK}" 2>/dev/null || true
+        fi
         # Acquire lockfile (non-blocking mkdir) — guards both the marker write
         # and the headless spawn against a concurrent facts run.
         if ! mkdir "${INSIGHTS_LOCK}" 2>/dev/null; then
             echo "$(date '+%Y-%m-%d %H:%M:%S') insights-trigger: lockfile held, skipping" >> "${INSIGHTS_LOG}"
-            _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-            printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_insights\",\"outcome\":\"declined\",\"reason\":\"lockfile_held\",\"evidence\":{\"growth_count\":${growth_count},\"insights_stale\":${insights_stale}}}" >> "${INSIGHTS_ACTIONS_LOG}"
+            record_spawn spawn_insights declined lockfile_held "${insights_evidence}"
         else
             ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
             # Write marker for /meta-grow or /meta-wake to consume (manual path
@@ -209,29 +313,8 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
 
             # Headless spawn (GUA-150 step 1) — once-per-day stamp bounds cost
             mkdir -p "${INSIGHTS_STAMP_DIR}"
-            if [ -f "${INSIGHTS_STAMP}" ]; then
-                echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: already ran today (stamp exists), skipping" >> "${INSIGHTS_LOG}"
-                _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-                printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_insights\",\"outcome\":\"declined\",\"reason\":\"already_ran_today\",\"evidence\":{\"growth_count\":${growth_count},\"insights_stale\":${insights_stale}}}" >> "${INSIGHTS_ACTIONS_LOG}"
-            else
-                echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: spawning /meta-insights (sonnet) — ${trigger_reason}" >> "${INSIGHTS_LOG}"
-                touch "${INSIGHTS_STAMP}"
-                spawn_outcome="acted"
-                spawn_error=""
-                if claude -p "/meta-insights" --model sonnet >> "${LOG_FILE}" 2>&1; then
-                    echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: claude exited 0" >> "${INSIGHTS_LOG}"
-                else
-                    spawn_outcome="declined"
-                    spawn_error="claude exited non-zero"
-                    echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: FAILED — ${spawn_error}" >> "${INSIGHTS_LOG}"
-                fi
-                _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-                if [ "${spawn_outcome}" = "acted" ]; then
-                    printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_insights\",\"outcome\":\"acted\",\"reason\":\"${trigger_reason}\",\"evidence\":{\"growth_count\":${growth_count},\"insights_stale\":${insights_stale}}}" >> "${INSIGHTS_ACTIONS_LOG}"
-                else
-                    printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_insights\",\"outcome\":\"declined\",\"reason\":\"${spawn_error}\",\"evidence\":{\"growth_count\":${growth_count},\"insights_stale\":${insights_stale}}}" >> "${INSIGHTS_ACTIONS_LOG}"
-                fi
-            fi
+            spawn_skill spawn_insights "${INSIGHTS_PROMPT}" "${INSIGHTS_LOG_FILE}" \
+                "${INSIGHTS_STAMP}" "${trigger_reason}" "${insights_evidence}"
             rmdir "${INSIGHTS_LOCK}"
         fi
     else
@@ -242,67 +325,70 @@ fi
 # ---------------------------------------------------------------------------
 # Step 7 — Unattended retro spawn (GUA-119 sub-issue C)
 #
-# After every board tick: compare retro_due vs retro_acked in cascade-state.json.
-# Absent key counts as 0 (the #116 comparison — meta-grow/SKILL.md:154-156).
+# After every board tick a retro is due when either holds:
+#   - no retro report (manual or unattended) is newer than 7 days;
+#   - retro_due > retro_acked in cascade-state.json. Absent file or key counts as 0
+#     (the #116 comparison — meta-grow/SKILL.md:154-156).
+# The age rule was added 2026-12-17: the hook that wrote the counter is gone and its
+# value has not moved since 2026-09-01, so the counter alone would never fire again.
 # When due: acquire a lockfile and a once-per-day stamp, then spawn /meta-retro
 # via `claude -p`. The spawn does NOT self-ack — ack stays on the verify-then-ack
 # path in meta-grow/meta-dream (#116 convention).
 #
+# /meta-retro is propose-only and normally waits for approval in chat. Unattended there
+# is nobody to ask, so the prompt stops it after Step 4 and sends the proposals to
+# RETRO_OUTPUT for Ramsey to review. Because the spawn never acks, retro_due stays set
+# until a human acts: no new retro while proposals under 7 days old are waiting.
+#
 # To disable: comment out the RETRO_SPAWN_ENABLED line below.
 RETRO_SPAWN_ENABLED=1
-TELEMETRY_DIR="${REPO_DIR}/.sounding/telemetry"
 CASCADE_STATE="${TELEMETRY_DIR}/cascade-state.json"
-ACTIONS_LOG="${TELEMETRY_DIR}/actions.jsonl"
 RETRO_LOCK="${TELEMETRY_DIR}/retro-spawn.lock"
 RETRO_STAMP_DIR="${TELEMETRY_DIR}/stamps"
 RETRO_STAMP="${RETRO_STAMP_DIR}/retro-spawn-$(date '+%Y-%m-%d')"
+RETRO_OUTPUT_DIR="${REPO_DIR}/.sounding/insights"
+RETRO_OUTPUT="${RETRO_OUTPUT_DIR}/$(date '+%Y-%m-%d')-retro-auto.md"
+RETRO_PROMPT="/meta-retro Unattended run: nobody can approve anything. Do steps 0-4 only. \
+Write the findings and proposed diffs to ${RETRO_OUTPUT} and create or edit no other file. \
+Do not apply diffs, do not create issues, do not change the ledger, and do not commit."
 
 if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "board" ]; then
-    if [ ! -f "${CASCADE_STATE}" ]; then
-        log "retro-spawn: cascade-state.json missing, skipping"
-    else
-        retro_due="$(jq -r '(.retro_due // 0)' "${CASCADE_STATE}" 2>/dev/null || echo 0)"
-        retro_acked="$(jq -r '(.retro_acked // 0)' "${CASCADE_STATE}" 2>/dev/null || echo 0)"
-        log "retro-spawn: retro_due=${retro_due} retro_acked=${retro_acked}"
+    retro_due="$(jq -r '(.retro_due // 0)' "${CASCADE_STATE}" 2>/dev/null || echo 0)"
+    retro_acked="$(jq -r '(.retro_acked // 0)' "${CASCADE_STATE}" 2>/dev/null || echo 0)"
+    retro_reason=""
+    if [ "${retro_due}" -gt "${retro_acked}" ] 2>/dev/null; then
+        retro_reason=retro_due_gt_acked
+    elif ! find "${RETRO_OUTPUT_DIR}" -name '*-retro*.md' -mtime -7 2>/dev/null | grep -q .; then
+        retro_reason=no_report_in_7_days
+    fi
+    log "retro-spawn: retro_due=${retro_due} retro_acked=${retro_acked} reason=${retro_reason:-none}"
 
-        if [ "${retro_due}" -gt "${retro_acked}" ] 2>/dev/null; then
-            # Acquire lockfile (exclusive, non-blocking)
-            if ! mkdir "${RETRO_LOCK}" 2>/dev/null; then
-                log "retro-spawn: lockfile held, skipping"
-                _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-                printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_retro\",\"outcome\":\"declined\",\"reason\":\"lockfile_held\",\"evidence\":{\"retro_due\":${retro_due},\"retro_acked\":${retro_acked}}}" >> "${ACTIONS_LOG}"
-            else
-                # Check once-per-day stamp
-                mkdir -p "${RETRO_STAMP_DIR}"
-                if [ -f "${RETRO_STAMP}" ]; then
-                    log "retro-spawn: already ran today (stamp exists), skipping"
-                    rmdir "${RETRO_LOCK}"
-                    _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-                    printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_retro\",\"outcome\":\"declined\",\"reason\":\"already_ran_today\",\"evidence\":{\"retro_due\":${retro_due},\"retro_acked\":${retro_acked}}}" >> "${ACTIONS_LOG}"
-                else
-                    log "retro-spawn: spawning /meta-retro (sonnet)"
-                    touch "${RETRO_STAMP}"
-                    spawn_outcome="acted"
-                    spawn_error=""
-                    if claude -p "/meta-retro" --model sonnet >> "${LOG_FILE}" 2>&1; then
-                        log "retro-spawn: claude exited 0"
-                    else
-                        spawn_outcome="declined"
-                        spawn_error="claude exited non-zero"
-                        log "retro-spawn: FAILED — ${spawn_error}"
-                    fi
-                    rmdir "${RETRO_LOCK}"
-                    _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-                    if [ "${spawn_outcome}" = "acted" ]; then
-                        printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_retro\",\"outcome\":\"acted\",\"reason\":\"retro_due_gt_acked\",\"evidence\":{\"retro_due\":${retro_due},\"retro_acked\":${retro_acked}}}" >> "${ACTIONS_LOG}"
-                    else
-                        printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_retro\",\"outcome\":\"declined\",\"reason\":\"${spawn_error}\",\"evidence\":{\"retro_due\":${retro_due},\"retro_acked\":${retro_acked}}}" >> "${ACTIONS_LOG}"
-                    fi
-                fi
-            fi
-        else
-            log "retro-spawn: retro_due (${retro_due}) <= retro_acked (${retro_acked}), no spawn needed"
+    if [ -n "${retro_reason}" ]; then
+        retro_evidence="{\"retro_due\":${retro_due:-0},\"retro_acked\":${retro_acked:-0}}"
+        # Reclaim a stale lock (>120 min cannot be a live spawn) — see the
+        # insights block above for the 2026-08-21 incident this guards against.
+        if [ -d "${RETRO_LOCK}" ] && find "${RETRO_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+            log "retro-spawn: reclaiming stale lockfile (>120 min)"
+            rmdir "${RETRO_LOCK}" 2>/dev/null || true
         fi
+        # Acquire lockfile (exclusive, non-blocking)
+        if ! mkdir "${RETRO_LOCK}" 2>/dev/null; then
+            log "retro-spawn: lockfile held, skipping"
+            record_spawn spawn_retro declined lockfile_held "${retro_evidence}"
+        else
+            mkdir -p "${RETRO_STAMP_DIR}" "${RETRO_OUTPUT_DIR}"
+            if [ ! -f "${RETRO_STAMP}" ] \
+                && find "${RETRO_OUTPUT_DIR}" -name '*-retro-auto.md' -mtime -7 | grep -q .; then
+                log "retro-spawn: proposals from the last 7 days await review, skipping"
+                record_decline_once spawn_retro proposals_pending "${retro_evidence}" "${RETRO_STAMP}"
+            else
+                spawn_skill spawn_retro "${RETRO_PROMPT}" "${RETRO_OUTPUT}" \
+                    "${RETRO_STAMP}" "${retro_reason}" "${retro_evidence}"
+            fi
+            rmdir "${RETRO_LOCK}"
+        fi
+    else
+        log "retro-spawn: not due, a report is under 7 days old"
     fi
 fi
 

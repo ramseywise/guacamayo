@@ -60,19 +60,31 @@ unobservable event all produce. An `absence:` claim is only admissible when its
 signal is `registered` **and** the resolver returns a real zero rather than
 `None` (see the `file-not-found-errors` tests for the distinction).
 
+**Direction.** The comparator must point at success. `count-drop:X above N` is
+confirmed by X staying high, so it reports success while the problem persists: refuse it.
+Say `below` for something you want less of; use `ratio:` or `presence:` for something you
+want more of. Check it, do not eyeball it (any output is a refusal):
+
+```bash
+uv run python -c "
+from telemetry.verdicts import direction_errors
+print('\\n'.join(direction_errors('<metric>')))"
+```
+
 Rewrite unfalsifiable claims into countable ones:
 
 | rejected | why | rewrite |
 |---|---|---|
-| `absence:land-verification-by-message-alone` | nothing records *how* a landing was verified | `count-drop:landings-without-inspection-evidence above 0` — but only after the collector records it |
-| `presence:design-skill-invoked` | judgement about "design-heavy" sessions, unmeasurable | `count-drop:design-skill-invocations above 3 across 2 retro rounds` |
+| `absence:land-verification-by-message-alone` | nothing records *how* a landing was verified | `count-drop:landings-without-inspection-evidence below 1` — but only after the collector records it |
+| `presence:design-skill-invoked` | judgement about "design-heavy" sessions, unmeasurable | `ratio:design-skill-invocations above 3 across 2 retro rounds` |
 | `absence:variable-cd-misresolution` | shell resolution is not logged anywhere | not measurable at all — take it out of the ledger, or add a hook that logs it first |
 
 ## Gate 2 — Signal resolution
 
 Resolve the metric's signal against the registry. Then, by state:
 
-- **registered** → proceed to Gate 3.
+- **registered** → proceed to Gate 3. The row is scored only on sessions after its start
+  date and stays `inconclusive` until there are at least 10 of them.
 - **needs-collection** → **stop.** Emit the *collection change* as the deliverable
   (which column, which collector, which job) and say plainly that the ledger row
   comes after it lands. Quote the entry's `remedy` — it names exactly what to

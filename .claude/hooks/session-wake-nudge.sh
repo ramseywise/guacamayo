@@ -56,9 +56,10 @@ board: ${board_status}
 growth: ${growth_count} entries"
 
 if command -v jq >/dev/null 2>&1; then
-    jq -n --arg c "${content}" '{type: "context", content: $c}'
+    jq -n --arg c "${content}" \
+        '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $c}}'
 else
     # jq missing — fall back to the static nudge (no dynamic parts to escape)
-    printf '{"type": "context", "content": "Identity workspace (Sounding): run /meta-wake before starting work."}'
+    printf '{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "Identity workspace (Sounding): run /meta-wake before starting work."}}'
 fi
 exit 0

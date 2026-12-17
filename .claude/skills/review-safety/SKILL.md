@@ -2,7 +2,7 @@
 name: review-safety
 description: >
   Safety Dimension Checklist — safeguards, secrets/PII, security, privacy and data,
-  reliability, and performance/scale. Read by the safety agent (.claude/agents/review.md).
+  and reliability. Read by the generic `review` agent (.claude/agents/review.md).
   Reference material, not invoked directly.
 prefix: SF
 allowed-tools: Read
@@ -14,20 +14,44 @@ Dimension: `safety` | Agent: `review` | ID prefix: `SF-` | Always-on
 
 Used by: `.claude/agents/review.md`
 
+The lists below are places to look, not things to report when absent. The bar is not "this
+could be hardened". The bar is **a specific person, input, or outage reaches this line and
+causes harm.**
+
+## Before you report
+
+A finding must name three things: **who or what triggers it, how that reaches this line, and
+what is lost.** If one of them is "an attacker who already controls the machine" or "if
+someone misuses it", you do not have a finding. Then check:
+
+- **Defaults.** Many clients and SDKs already apply a timeout and retries, and others are
+  configured where they are built. Before reporting a missing one, know that the library has
+  no default, or read the place the client is created. If you can see neither, omit it.
+- **Handled is not swallowed.** An error that is logged and returned to the caller as an
+  error is handled. Swallowed means the caller sees success.
+- **Guaranteed inputs.** Do not ask for a second check on what a schema, type, or docstring
+  already guarantees, unless the value comes from an untrusted source and a bad one does
+  harm. A clear exception on bad input from the project's own code is not harm.
+- **Races need two actors.** Name the two concurrent callers the code really has and what
+  they corrupt.
+- **Growth needs a rate.** Name what grows and how it exhausts something in realistic use.
+
+Leave to the sibling dimensions: wrong results on odd input (correctness), slowness
+(performance), errors nobody hears about with no data or security consequence
+(silent-failure).
+
 ## Safeguards
 
 - Is external/user input validated before use? (injection, overflow, unexpected types)
-- Are network calls bounded by timeouts? Is there retry logic?
 - Are irreversible writes (delete, overwrite, send) guarded by confirmation or dry-run?
 - Are queries scoped to the correct tenant/user? (no cross-tenant data leakage)
 - Are rate limits or resource caps in place for unbounded operations?
 
 ## Error and Resource Handling
 
-- Swallowed exceptions: bare `except:`, `except Exception: pass`, silent fallbacks
-  on critical paths → `[Blocking]`
+- Swallowed exceptions that let a destructive or security-relevant step go ahead as if the
+  failed one had succeeded → `[Blocking]`
 - Resources properly closed: context managers (`with`), `.close()`, try/finally
-- Network calls with no timeout/retry — `[Blocking]` if on critical path
 - Partial failure: does the system leave state consistent on failure?
 
 ## Secrets and PII
@@ -73,7 +97,8 @@ Used by: `.claude/agents/review.md`
 - **Retries**: Are retries used where transient failures are expected, and avoided where
   they'd cause harm (non-idempotent writes)? Retry budgets bounded — max retries + jitter
   + exponential backoff (unbounded retries are `[Blocking]`)
-- **Timeouts**: Does every outbound HTTP/API call have an explicit, reasonable timeout?
+- **Timeouts**: Can an outbound call really wait forever, given the client's defaults and
+  how it was built?
 - **Idempotency**: Is the operation idempotent, so a retry or duplicate delivery doesn't
   cause incorrect state?
 - **Fallback**: Is there a circuit breaker or fallback for degraded dependencies, or does
@@ -85,20 +110,15 @@ Used by: `.claude/agents/review.md`
 - **SLI/SLO boundaries**: Are error rate and latency thresholds enforced, or is the caller
   expected to absorb degradation?
 
-## Performance and Scale
+- **Exhaustion**: Can a loop, a paid call, or a read run without any limit until it crashes
+  the process or runs up cost? Merely getting slower belongs to `performance`.
 
-- **N+1 queries**: Does this diff put a query or external call inside a loop that could be
-  batched into one call instead?
-- **Unbounded loops/results**: Can this operation iterate over or load an unbounded amount
-  of data — is there a missing limit or pagination?
-- **Hot-path complexity**: Does this add an algorithm whose complexity degrades badly at
-  production scale (O(n²) over user-facing or growing data)?
-- **Missing indexes**: If this changes a query pattern, does the store have (or gain) an
-  index to support it at scale?
+## Merge impact
 
-Evidence for this dimension is usually incomplete without production data (query plans,
-load numbers). When unverified, phrase findings as `hypothesis` — never `verified` — per
-the evidence standard below.
+- **blocker**: harm through a path you traced in this code: data lost or exposed, access
+  gained, money spent without limit.
+- **important**: the same kind of harm, with one named condition you could not confirm.
+- **suggestion**: hardening and defense in depth. If that is all you have, usually omit it.
 
 ## Evidence Standard
 

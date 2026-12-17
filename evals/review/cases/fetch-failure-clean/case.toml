@@ -1,0 +1,4 @@
+kind = "clean"
+origin = "twin"
+twin_of = "fetch-failure-deletes-rows"
+summary = "The fetch error propagates, so a failed fetch never reaches the delete step."

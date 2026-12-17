@@ -245,7 +245,7 @@ librarian owns the sessions store (`~/workspace/librarian/data/sessions.db`); gu
 everything derived from it. Accepted consequence: the dashboard does not work if librarian
 is not cloned.
 
-The signal registry declares 64 signals — 21 with resolvers, 6 awaiting an instrumentation
+The signal registry declares 69 signals — 30 with resolvers, 2 awaiting an instrumentation
 change, 37 unobservable with current data. An unobservable signal is kept rather than
 deleted: it names a thing worth measuring and records *why* it cannot be scored yet, which
 is what stops the same metric being re-proposed at every retro.

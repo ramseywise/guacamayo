@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "The assertion sits inside a try that catches Exception, which includes AssertionError, so the test cannot fail."
+[[labels]]
+file = "tests/test_parse.py"
+anchor = "except Exception:"
+span = 2
+dimensions = ["testing", "silent-failure"]
+keywords = ['assertion|never fail|cannot fail|can.t fail|swallow|always pass']

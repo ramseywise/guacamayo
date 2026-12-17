@@ -1,0 +1,4 @@
+kind = "clean"
+origin = "twin"
+twin_of = "agent-loop-unbounded"
+summary = "The same agent with a turn limit and an explicit error when it is reached."

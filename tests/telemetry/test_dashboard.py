@@ -19,44 +19,36 @@ import pytest
 
 from telemetry.dashboard import (
     _CONTEXT_BUCKETS,
-    _DEFAULT_PERIOD,
     COMPACT_METRICS,
     JULY_BOUNDARY,
     JULY_ONLY_METRICS,
     LEDGER_METRIC_MAPPING,
-    PERIODS,
     RATE_METRICS,
     SAMPLING_FRAME,
     Experiment,
-    Panel,
     Point,
-    Series,
-    _annotations_for_metric,
+    _annotation_x,
     _direction_badge,
+    _experiment_trend,
     _group,
     _metric_value,
-    _panel_body,
     _period_key,
     _period_sparkline,
-    _population_line,
     _render_annotations,
     _render_experiments,
     _render_review_findings,
-    _render_skill_economics,
-    _saturation_warning,
     _scored_count,
-    _span_days,
     _sparkline_svg,
     _svg_line,
     _work_sessions,
     build_hook_activity,
     build_series,
     build_skill_daily,
-    funnel_counts,
+    build_skill_economics,
     parse_hook_log,
-    render_dashboard,
     render_friction_regroup_card,
     render_hook_activity_card,
+    render_skill_economics_card,
     trend_7d,
     warn_unmapped_experiments,
 )
@@ -177,155 +169,6 @@ def test_era_boundary(two_regime_store: Path) -> None:
             )
 
 
-def test_july_panel_declares_its_boundary(two_regime_store: Path) -> None:
-    html = render_dashboard(two_regime_store, funnel=None)
-    assert JULY_BOUNDARY in html
-    assert "telemetry begins" in html.lower()
-
-
-def test_rate_metrics_actually_reach_the_page(two_regime_store: Path) -> None:
-    """The faceting rule is only worth anything if the rate charts render.
-
-    Guards a real gap: the metrics were computed and unit-tested while being
-    absent from the rendered page, so a reader never saw them.
-    """
-    html = render_dashboard(two_regime_store, funnel=None)
-    assert "Compaction rate" in html
-    assert "Sessions per week" in html
-    # Each faceted chart states the no-crossing rule and its per-panel frame,
-    # once per period — every panel is rendered at all three and toggled in JS.
-    assert html.count("no line crosses a regime boundary") == len(RATE_METRICS) * len(PERIODS)
-    assert "rate is not a workflow property" in html
-
-
-def test_panel_width_tracks_regime_span(two_regime_store: Path) -> None:
-    """Equal-width panels implied equal duration: a 3-day regime rendered as wide
-    as an 8-week one. Width now carries the span, so flex-grow must differ."""
-    html = render_dashboard(two_regime_store, funnel=None)
-    grows = re.findall(r"flex:(\d+) 1 0", html)
-    assert grows, "faceted panels should carry a proportional flex-grow"
-    assert len(set(grows)) > 1, f"panels all same width despite differing spans: {grows}"
-
-
-def test_sparse_panel_renders_values_not_a_sliver() -> None:
-    """One or two points drew a ~2px line that read as a rendering bug."""
-    panel = Panel(
-        regime="telemetry-v1",
-        sampling_frame="all sessions logged (JSONL)",
-        points=[Point(date="2026-07-15", value=7.0, regime="telemetry-v1")],
-    )
-    body = _panel_body(panel, "#000", span=1, widest=60)
-    assert "<svg" not in body
-    assert "too few points to plot" in body
-    assert "7" in body
-
-
-def test_saturated_rate_panel_is_flagged() -> None:
-    """note-hook compaction is 186/186 then 26/26 — exactly 100%. That is the
-    note-writing hook's trigger, and unflagged it reads as an upward trend."""
-    points = [
-        Point(date=f"2026-05-{day:02d}", value=100.0, regime="note-hook") for day in range(1, 6)
-    ]
-    panel = Panel(regime="note-hook", sampling_frame="frame", points=points)
-    assert "100%" in _saturation_warning(panel)
-    assert "logging trigger" in _saturation_warning(panel)
-
-
-def test_zero_rail_panel_is_flagged() -> None:
-    """0% is as much a logging artifact as 100%: migrated-jsonl notes never
-    recorded compaction, so the whole regime sits on the floor."""
-    points = [
-        Point(date=f"2026-04-{day:02d}", value=0.0, regime="migrated-jsonl")
-        for day in range(10, 16)
-    ]
-    panel = Panel(regime="migrated-jsonl", sampling_frame="frame", points=points)
-    assert "0%" in _saturation_warning(panel)
-    assert "logging trigger" in _saturation_warning(panel)
-
-
-def test_unsaturated_panel_is_not_flagged() -> None:
-    points = [
-        Point(date=f"2026-07-{day:02d}", value=float(v), regime="session-hygiene-v1")
-        for day, v in zip(range(15, 20), [10, 20, 5, 0, 15], strict=True)
-    ]
-    panel = Panel(regime="session-hygiene-v1", sampling_frame="frame", points=points)
-    assert _saturation_warning(panel) == ""
-
-
-# --- Step 6: the growth.md drain problem -----------------------------------
-
-
-def test_funnel_counts_read_the_logged_event_not_the_drained_buffer(tmp_path: Path) -> None:
-    """Research F5: growth.md drains to zero on /dream.
-
-    Polling the accumulator measures the drain, not the learning. The counts must
-    come from the logged synthesis event in the header, which survives the clear.
-    """
-    growth = tmp_path / "growth.md"
-    growth.write_text(
-        "# Growth - Learning Accumulator\n\n"
-        "**Last Synthesis**: 2026-07-18 afternoon (/dream - 9 entries: 3 woven into "
-        "sounding.md, 1 into portfolio.md, 4 process learnings flagged for /retro, "
-        "1 already captured in seeds from prior synthesis)\n"
-        "**Entries Since**: 0\n\n"
-        "---\n",
-        encoding="utf-8",
-    )
-
-    funnel = funnel_counts(growth)
-
-    # The buffer is empty, but the funnel is NOT zero.
-    assert funnel.entries_since == 0
-    assert funnel.entries_in == 9
-    assert funnel.to_sounding == 3
-    assert funnel.to_portfolio == 1
-    assert funnel.flagged_retro == 4
-    assert funnel.last_synthesis == "2026-07-18"
-
-
-def test_funnel_counts_absent_header_is_none_not_zero(tmp_path: Path) -> None:
-    """A missing synthesis line is unknown, never a fabricated zero."""
-    growth = tmp_path / "growth.md"
-    growth.write_text("# Growth\n\n**Entries Since**: 0\n", encoding="utf-8")
-
-    funnel = funnel_counts(growth)
-
-    assert funnel.entries_in is None
-    assert funnel.entries_since == 0
-
-
-# --- Step 1: dark-mode SVG contrast via CSS variables -------------------------
-
-
-def test_dark_mode_uses_css_variables(two_regime_store: Path) -> None:
-    """SVG strokes must use var(--chart-N), not hardcoded hex colours.
-    The CSS must define --chart-N in both light and dark blocks."""
-    html = render_dashboard(two_regime_store, funnel=None)
-    assert "var(--chart-" in html, "SVG should use CSS variable references"
-    for light_hex in ("#2a78d6", "#e87ba4", "#eda100"):
-        assert f'stroke="{light_hex}"' not in html, (
-            f"hardcoded light palette colour {light_hex} found in SVG stroke"
-        )
-    assert "--chart-1:#3987e5" in html, "dark-mode CSS must define --chart-1"
-    assert "--chart-1:#2a78d6" in html, "light-mode CSS must define --chart-1"
-
-
-# --- Step 3: topic sections with sticky nav -----------------------------------
-
-
-def test_dashboard_has_four_sections(two_regime_store: Path) -> None:
-    html = render_dashboard(two_regime_store, funnel=None)
-    for section_id in ("cost", "context", "friction", "review", "progress"):
-        assert f'id="{section_id}"' in html, f"missing section #{section_id}"
-
-
-def test_dashboard_has_nav(two_regime_store: Path) -> None:
-    html = render_dashboard(two_regime_store, funnel=None)
-    assert "<nav" in html, "sticky nav element missing"
-    for href in ("#cost", "#context", "#friction", "#review", "#progress"):
-        assert f'href="{href}"' in html, f"nav link to {href} missing"
-
-
 # --- Step 4: axis labels -----------------------------------------------------
 
 
@@ -350,7 +193,7 @@ def test_experiment_panel_renders(two_regime_store: Path) -> None:
         Experiment(name="bash-block", metric="count-drop:bar", status="failed", date="2026-07"),
         Experiment(name="wake-nudge", metric="presence:baz", status="hypothesis", date="2026-07"),
     ]
-    html = render_dashboard(two_regime_store, funnel=None, experiments=experiments)
+    html = _render_experiments(experiments, two_regime_store)
     assert "compact-wiki" in html
     assert "bash-block" in html
     assert "exp-confirmed" in html
@@ -404,22 +247,16 @@ def test_experiment_verdict_join_overrides_ledger_status(two_regime_store: Path)
 
 
 def test_experiment_empty_state(two_regime_store: Path) -> None:
-    html = render_dashboard(two_regime_store, funnel=None, experiments=None)
+    html = _render_experiments(None, two_regime_store)
     assert "No experiments tracked" in html
 
 
 # --- LIB-58: verdict trajectories --------------------------------------------
 
 
-def test_verdict_trajectories_empty_state_when_no_verdict_store(two_regime_store: Path) -> None:
-    """Omitting verdict_store entirely (the default) renders the empty state,
-    so callers that never scored verdicts see no broken/missing section."""
-    html = render_dashboard(two_regime_store, funnel=None)
-    assert "No scored verdicts yet" in html
-
-
 def test_verdict_trajectories_render_ordered_sequence(two_regime_store: Path) -> None:
-    from telemetry.factstore import append_verdicts
+    from telemetry.dashboard import render_verdict_trajectories_region
+    from telemetry.factstore import append_verdicts, read_verdicts
 
     append_verdicts(
         [
@@ -448,7 +285,7 @@ def test_verdict_trajectories_render_ordered_sequence(two_regime_store: Path) ->
         run_at="2026-07-20T00:00:00Z",
     )
 
-    html = render_dashboard(two_regime_store, funnel=None, verdict_store=two_regime_store)
+    html = render_verdict_trajectories_region(read_verdicts(two_regime_store))
 
     assert "Verdict trajectories" in html
     assert "bash-antipattern-nudge" in html
@@ -506,7 +343,7 @@ def test_execution_skill_compliance_renders(tmp_path: Path) -> None:
         ],
         store,
     )
-    html = render_dashboard(store, funnel=None)
+    html = render_friction_regroup_card(store)
     assert "Skill compliance" in html
 
 
@@ -535,7 +372,7 @@ def test_friction_labels_total_renders(tmp_path: Path) -> None:
         ],
         store,
     )
-    html = render_dashboard(store, funnel=None)
+    html = render_friction_regroup_card(store)
     assert "Explicit friction labels" in html
 
 
@@ -547,8 +384,8 @@ def test_friction_labels_total_zero() -> None:
 # --- Phase 6: subagent spawns table ------------------------------------------
 
 
-def test_subagent_spawns_table_renders(tmp_path: Path) -> None:
-    import json
+def test_subagent_spawns_are_counted_by_type(tmp_path: Path) -> None:
+    from telemetry.dashboard import _subagent_totals
 
     store = tmp_path / "facts.db"
     spawns = json.dumps(
@@ -559,17 +396,17 @@ def test_subagent_spawns_table_renders(tmp_path: Path) -> None:
         ]
     )
     upsert([_row("a1", "2026-07-18", "session-hygiene-v1", agent_spawns=spawns)], store)
-    html = render_dashboard(store, funnel=None)
-    assert "Spawned agents by type" in html
-    assert "Explore" in html
-    assert "code-reviewer" in html
+    _, _, spawn_counts = _subagent_totals(store)
+    assert spawn_counts == {"Explore": 2, "code-reviewer": 1}
 
 
 def test_subagent_spawns_empty(tmp_path: Path) -> None:
+    from telemetry.dashboard import _subagent_totals
+
     store = tmp_path / "facts.db"
     upsert([_row("a1", "2026-07-18", "session-hygiene-v1")], store)
-    html = render_dashboard(store, funnel=None)
-    assert "Spawned agents by type" not in html
+    _, _, spawn_counts = _subagent_totals(store)
+    assert not spawn_counts
 
 
 # --- GUA-43: surface filter --------------------------------------------------
@@ -602,41 +439,6 @@ def test_build_series_all_surfaces_in_all_points(tmp_path: Path) -> None:
     series = build_series("cost_units_p50", store)
     # Points should span all rows, not just one surface
     assert len(series.points) >= 2
-
-
-def test_render_dashboard_has_surface_selector(tmp_path: Path) -> None:
-    """render_dashboard includes a surface selector element in the nav."""
-    store = _two_surface_store(tmp_path)
-    page = render_dashboard(store, funnel=None)
-    assert 'id="surf-sel"' in page
-    assert "surf-filter" in page
-
-
-def test_render_dashboard_has_js_toggle(tmp_path: Path) -> None:
-    """render_dashboard includes the vanilla JS surface toggle script."""
-    store = _two_surface_store(tmp_path)
-    page = render_dashboard(store, funnel=None)
-    assert "surf-view" in page
-    assert "surf-sel" in page
-
-
-def test_render_dashboard_surf_view_divs_present(tmp_path: Path) -> None:
-    """Continuous chart sections embed per-surface .surf-view divs."""
-    store = _two_surface_store(tmp_path)
-    page = render_dashboard(store, funnel=None)
-    # At least the "all" surf-view must be present
-    assert 'data-surface="all"' in page
-
-
-def test_distinct_surfaces_returns_observed_values(tmp_path: Path) -> None:
-    """_distinct_surfaces returns the surfaces actually present in the store."""
-    from telemetry.dashboard import _distinct_surfaces
-
-    store = _two_surface_store(tmp_path)
-    surfaces = _distinct_surfaces(store)
-    assert "claude-vscode" in surfaces
-    assert isinstance(surfaces, list)
-    assert surfaces == sorted(surfaces)
 
 
 # ---------------------------------------------------------------------------
@@ -776,8 +578,6 @@ def test_input_tokens_p50_series_populated(tmp_path: Path) -> None:
 def test_build_skill_economics_aggregates_correctly(tmp_path: Path) -> None:
     """build_skill_economics sums cost and counts sessions per skill."""
     import json
-
-    from telemetry.dashboard import build_skill_economics
 
     store = tmp_path / "facts.db"
     upsert(
@@ -1044,7 +844,7 @@ def test_render_review_card_missing_source_tolerated(tmp_path: Path) -> None:
 
 
 def test_friction_tab_regroup_headers_present(tmp_path: Path) -> None:
-    """render_dashboard includes the three friction group labels."""
+    """The friction card carries all three engineering-layer labels."""
     store = tmp_path / "facts.db"
     upsert(
         [
@@ -1063,7 +863,7 @@ def test_friction_tab_regroup_headers_present(tmp_path: Path) -> None:
         ],
         store,
     )
-    page = render_dashboard(store, funnel=None)
+    page = render_friction_regroup_card(store)
     assert "Prompt-eng" in page
     assert "Loop-eng" in page
     assert "Harness-eng" in page
@@ -1178,35 +978,6 @@ def test_ledger_metric_mapping_resolves_the_one_experiment() -> None:
         "execution-sessions-with-skills": "execution_skill_compliance_pct"
     }
 
-    exp = Experiment(
-        name="Session intent classifier + compliance metric",
-        metric="ratio:execution-sessions-with-skills above 80%",
-        status="hypothesis — inconclusive (no compliance signals, 227 sessions) — due 08-10",
-        date="2026-07-24",
-    )
-    mapped = _annotations_for_metric("execution_skill_compliance_pct", [exp])
-    assert mapped == [exp]
-    assert _annotations_for_metric("output_tokens_p50", [exp]) == []
-
-
-def test_unmapped_ledger_rows_skip_silently() -> None:
-    """Experiments with no LEDGER_METRIC_MAPPING entry never appear as an
-    annotation for any metric -- they are dropped, not raised as an error."""
-    absence_exp = Experiment(
-        name="autocompact defect sweep",
-        metric="absence:autocompact-defect-reports",
-        status="hypothesis",
-        date="2026-07-20",
-    )
-    presence_exp = Experiment(
-        name="bash taxonomy rollout",
-        metric="presence:bash-stratified-taxonomy",
-        status="hypothesis",
-        date="2026-07-21",
-    )
-    for metric in ("execution_skill_compliance_pct", "output_tokens_p50", "cost_units_p50"):
-        assert _annotations_for_metric(metric, [absence_exp, presence_exp]) == []
-
 
 def test_warn_unmapped_experiments_fires_for_new_signal() -> None:
     """A parsed experiment with no mapping entry surfaces as a WARNING, not a
@@ -1284,9 +1055,9 @@ def test_annotation_outside_series_date_range_does_not_render() -> None:
     assert svg == ""
 
 
-def test_render_dashboard_annotation_at_2026_07_24(tmp_path: Path) -> None:
-    """End-to-end: the mapped ledger experiment shows up as an annotation on
-    the execution_skill_compliance_pct chart in the full rendered page."""
+def test_annotation_renders_on_a_series_built_from_the_store(tmp_path: Path) -> None:
+    """The mapped ledger experiment annotates the execution_skill_compliance_pct
+    line when the points come from stored rows rather than literals."""
     store = tmp_path / "facts.db"
     upsert(
         [
@@ -1322,9 +1093,9 @@ def test_render_dashboard_annotation_at_2026_07_24(tmp_path: Path) -> None:
             date="2026-07-24",
         )
     ]
-    html = render_dashboard(store, funnel=None, experiments=experiments)
+    points = build_series("execution_skill_compliance_pct", store).points
+    html = _svg_line(points, "var(--chart-1)", experiments=experiments)
 
-    assert 'data-metric="execution_skill_compliance_pct"' in html
     assert 'class="annotation-line"' in html
     assert "Session intent classifier + compliance metric" in html
 
@@ -1387,13 +1158,12 @@ def test_group_buckets_by_period(two_regime_store: Path) -> None:
 
 
 def test_point_date_stays_iso_at_every_period(two_regime_store: Path) -> None:
-    """`_span_days` calls `_date.fromisoformat` — a bucket key there raises."""
+    """Callers parse `date` with `fromisoformat` — a bucket key there raises."""
     for period in ("day", "week", "month"):
         series = build_series("cost_units_p50", two_regime_store, period)
         assert series.points, f"{period} produced no points"
         for point in series.points:
             _date.fromisoformat(point.date)  # raises if `date` holds a bucket key
-        assert _span_days(series.points) >= 0
 
 
 def test_point_bucket_carries_the_display_key(two_regime_store: Path) -> None:
@@ -1457,61 +1227,6 @@ def test_sessions_per_week_folded_into_group_path(two_regime_store: Path) -> Non
         ("telemetry-v1", "2026-07-16", 1.0, 1),
         ("session-hygiene-v1", "2026-07-18", 2.0, 2),
     }
-
-
-# --- GUA-104a Step 4: period selector --------------------------------------
-
-
-def test_period_selector_renders_all_three_buttons(two_regime_store: Path) -> None:
-    html = render_dashboard(two_regime_store, funnel=None)
-    for period in PERIODS:
-        assert f'class="period-btn active" data-period="{period}"' in html or (
-            f'data-period="{period}"' in html
-        )
-    assert 'class="period-filter"' in html
-
-
-def test_default_period_is_week(two_regime_store: Path) -> None:
-    """Daily is noise at this volume; monthly hides everything actionable."""
-    html = render_dashboard(two_regime_store, funnel=None)
-    assert f'class="period-btn active" data-period="{_DEFAULT_PERIOD}"' in html
-    assert _DEFAULT_PERIOD == "week"
-    # Only the default period's views are visible on load.
-    assert f'<div class="period-view" data-period="{_DEFAULT_PERIOD}">' in html
-    for period in PERIODS:
-        if period != _DEFAULT_PERIOD:
-            assert f'data-period="{period}" style="display:none"' in html
-
-
-def test_every_panel_rendered_at_every_period(two_regime_store: Path) -> None:
-    html = render_dashboard(two_regime_store, funnel=None)
-    counts = {p: html.count(f'class="period-view" data-period="{p}"') for p in PERIODS}
-    assert len(set(counts.values())) == 1, f"uneven period coverage: {counts}"
-    assert counts[_DEFAULT_PERIOD] > 0
-
-
-def test_period_toggle_is_self_contained(two_regime_store: Path) -> None:
-    """The dashboard opens from file:// with no network — a CDN script is a blank panel."""
-    html = render_dashboard(two_regime_store, funnel=None)
-    assert "period-btn" in html and "addEventListener" in html
-    assert 'apply("week")' in html
-    # No remote references anywhere in the emitted page.
-    assert "http://" not in html
-    assert "https://" not in html
-    assert "<script src" not in html
-
-
-def test_period_and_surface_toggles_do_not_collide(two_regime_store: Path) -> None:
-    """Both toggles hide/show by dataset attribute; they must nest, not fight.
-
-    `.surf-view` divs live inside `.period-view` wrappers, so the period toggle
-    governs the outer element and the surface toggle the inner one.
-    """
-    html = render_dashboard(two_regime_store, funnel=None)
-    period_at = html.index('class="period-view"')
-    surf_at = html.index('class="surf-view"')
-    assert period_at < surf_at, "surf-view must nest inside period-view"
-    assert html.count('id="surf-sel"') == 1
 
 
 # --- Recurring friction card: rising badge + sparkline (GUA-104b) ------------
@@ -1792,8 +1507,8 @@ def _empty_store_path() -> Path:
     return store
 
 
-def test_every_new_tile_renders_its_population(tmp_path: Path) -> None:
-    """DoD: the row count is rendered on the tile, not left to the table view."""
+def test_every_new_metric_counts_its_population(tmp_path: Path) -> None:
+    """Each metric carries the row count it was computed from."""
     store = tmp_path / "facts.db"
     upsert(
         [
@@ -1818,58 +1533,14 @@ def test_every_new_tile_renders_its_population(tmp_path: Path) -> None:
         ],
         store,
     )
-    page = render_dashboard(store, funnel=None)
-    assert "Context pressure ratio" in page
-    assert "Cost per tool call" in page
-    assert "Mutation vs read ratio" in page
-    assert "Compaction yield" in page
-    assert 'class="population"' in page
-    assert "July+ compacted sessions" in page
-
-
-def test_population_line_sums_contributing_rows_only() -> None:
-    """n counts rows behind the plotted values. A bucket that returned None is
-    dropped from points, so it must not appear in the total."""
-    series = Series(
-        metric="compaction_yield",
-        faceted=False,
-        points=[
-            Point(date="2026-07-18", value=10.0, regime="session-hygiene-v1", n=2),
-            Point(date="2026-07-19", value=12.0, regime="session-hygiene-v1", n=3),
-        ],
-    )
-    assert "n = 5 July+ compacted sessions" in _population_line(series)
-
-
-def test_population_frame_defaults_to_sessions() -> None:
-    series = Series(
-        metric="cost_units_p50",
-        faceted=False,
-        points=[Point(date="2026-07-18", value=1.0, regime="session-hygiene-v1", n=7)],
-    )
-    assert "n = 7 sessions" in _population_line(series)
-
-
-def test_skill_economics_has_cost_per_session_column(tmp_path: Path) -> None:
-    store = tmp_path / "facts.db"
-    upsert(
-        [
-            _row("s1", "2026-07-18", "session-hygiene-v1", skill_costs='{"execute": 300}'),
-            _row("s2", "2026-07-19", "session-hygiene-v1", skill_costs='{"execute": 100}'),
-        ],
-        store,
-    )
-    table = _render_skill_economics(store)
-    assert "cost/session" in table
-    assert "200" in table
-
-
-def test_skill_economics_states_cost_is_not_value(tmp_path: Path) -> None:
-    """The column ranks spend, not worth. Without the caveat rendered, a cheap
-    skill reads as a good one -- an attribution the store cannot support."""
-    store = tmp_path / "facts.db"
-    upsert([_row("s1", "2026-07-18", "session-hygiene-v1", skill_costs='{"execute": 300}')], store)
-    assert "not value returned" in _render_skill_economics(store)
+    for metric in (
+        "context_pressure_ratio",
+        "cost_per_tool",
+        "mutation_ratio",
+        "compaction_yield",
+    ):
+        series = build_series(metric, store, "day")
+        assert sum(p.n for p in series.points) == 2, metric
 
 
 def test_point_n_counts_scored_rows_not_bucket_size(tmp_path: Path) -> None:
@@ -1886,7 +1557,6 @@ def test_point_n_counts_scored_rows_not_bucket_size(tmp_path: Path) -> None:
     )
     series = build_series("context_pressure_ratio", store, "day")
     assert [p.n for p in series.points] == [1]
-    assert "n = 1 sessions with max_context recorded" in _population_line(series)
 
 
 def test_scored_count_defaults_to_bucket_size_for_unfiltered_metrics() -> None:
@@ -2016,14 +1686,9 @@ class TestRenderAutomatedActions:
         assert "Total" in html or "total" in html.lower() or "n)" in html.lower()
 
 
-def test_compaction_yield_note_does_not_hardcode_a_row_count(tmp_path: Path) -> None:
-    """GUA-120's DoD asked for the literal label "n=182 July+ compacted sessions".
-    182 is the store's July+ compacted count *including* meta-sessions, which
-    `_work_sessions` excludes from every metric on this dashboard -- the live
-    figure is 141. A hardcoded count also goes stale on the next sync. The tile
-    renders its own n instead, which satisfies the requirement the number was
-    standing in for: the population must be visible on the tile.
-    """
+def test_compaction_yield_count_excludes_meta_sessions(tmp_path: Path) -> None:
+    """`_work_sessions` drops meta-sessions from every metric, so a compacted
+    meta-session must not be counted in the population behind the tile."""
     store = tmp_path / "facts.db"
     upsert(
         [
@@ -2045,8 +1710,6 @@ def test_compaction_yield_note_does_not_hardcode_a_row_count(tmp_path: Path) -> 
         ],
         store,
     )
-    page = render_dashboard(store, funnel=None)
-    assert "n=182" not in page
     series = build_series("compaction_yield", store, "day")
     assert [p.n for p in series.points] == [1]
 
@@ -2198,7 +1861,7 @@ def _multi_day_skill_store(tmp_path: Path) -> Path:
                 f"s{i}",
                 f"2026-07-{16 + i:02d}",
                 "session-hygiene-v1",
-                skill_costs=json.dumps({"/workflow-execute": 100.0 * (i + 1)}),
+                skill_costs=json.dumps({"workflow-execute": 100.0 * (i + 1)}),
             )
             for i in range(4)
         ],
@@ -2209,9 +1872,9 @@ def _multi_day_skill_store(tmp_path: Path) -> Path:
 
 def test_skill_economics_renders_a_sparkline_per_skill(tmp_path: Path) -> None:
     """Surface 1: skills carry the shared component."""
-    html_out = _render_skill_economics(_multi_day_skill_store(tmp_path))
+    html_out = render_skill_economics_card(_multi_day_skill_store(tmp_path))
 
-    assert "7-day trend" in html_out, "the trend column header should exist"
+    assert "<th>7d</th>" in html_out, "the trend column header should exist"
     assert 'class="sparkline"' in html_out
 
 
@@ -2219,10 +1882,17 @@ def test_skill_economics_single_day_renders_no_sparkline(tmp_path: Path) -> None
     """Absence, not a flat line — one day of data cannot show a trend."""
     store = tmp_path / "facts.db"
     upsert(
-        [_row("s1", "2026-07-16", "session-hygiene-v1", skill_costs=json.dumps({"/x": 10.0}))],
+        [
+            _row(
+                "s1",
+                "2026-07-16",
+                "session-hygiene-v1",
+                skill_costs=json.dumps({"workflow-execute": 10.0}),
+            )
+        ],
         store,
     )
-    html_out = _render_skill_economics(store)
+    html_out = render_skill_economics_card(store)
 
     assert 'class="sparkline"' not in html_out
     assert "no trend (n=1)" in html_out
@@ -2257,14 +1927,20 @@ def test_experiments_render_trend_only_for_store_backed_signals(tmp_path: Path) 
     store = tmp_path / "facts.db"
     upsert(
         [
-            _row(f"s{i}", f"2026-07-{16 + i:02d}", "session-hygiene-v1", skills_used="/x")
+            _row(
+                f"s{i}",
+                f"2026-07-{16 + i:02d}",
+                "session-hygiene-v1",
+                session_intent="execution",
+                skills_used="/x",
+            )
             for i in range(4)
         ],
         store,
     )
     mapped = Experiment(
         name="mapped",
-        metric="execution-sessions-with-skills ratio:0.5",
+        metric="ratio:execution-sessions-with-skills above 80%",
         status="trending",
         date="2026-07-16",
     )
@@ -2274,6 +1950,9 @@ def test_experiments_render_trend_only_for_store_backed_signals(tmp_path: Path) 
 
     html_out = _render_experiments([mapped, unmapped], store)
     assert "7-day trend" in html_out
+
+    mapped_cell = html_out[html_out.index("mapped") : html_out.index("unmapped")]
+    assert 'class="sparkline"' in mapped_cell, "a store-backed signal draws its trend"
 
     unmapped_cell = html_out[html_out.index("unmapped") :]
     assert 'class="sparkline"' not in unmapped_cell, "an unchartable signal draws nothing"
@@ -3131,7 +2810,7 @@ def test_plane_counts_regions_derive_every_count(tmp_path: Path) -> None:
         experiments=[Experiment("e1", "m", "hypothesis", "2026-08-01")],
         ledger_log_path=ledger_log,
         reflections_dir=reflections,
-        pass_log=pass_log,
+        hook_log=pass_log,
     )
 
     work = regions["PLANE-COUNTS-WORK"]
@@ -3146,7 +2825,7 @@ def test_plane_counts_regions_derive_every_count(tmp_path: Path) -> None:
     assert "<b>1</b> live hypotheses" in meta
 
     control = regions["PLANE-COUNTS-CONTROL"]
-    assert "<b>2</b> unique hooks" in control and "<b>3</b> pass events" in control
+    assert "<b>2</b> unique hooks" in control and "<b>3</b> hook events" in control
 
 
 def test_runway_region_positions_overdue_and_undated_rows(tmp_path: Path) -> None:
@@ -3517,3 +3196,78 @@ def test_pipeline_health_retro_picks_latest_not_last_in_file(tmp_path: Path) -> 
 
     assert "R11" in out, f"Expected most-recent retro 'R11' in output but got:\n{out[:500]}"
     assert "2026-08-18" in out, f"Expected date '2026-08-18' from R11 section but got:\n{out[:500]}"
+
+
+# --- Direct tests for helpers the live page uses ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("metric", "expected"),
+    [("turns_per_session_p50", 3.0), ("single_turn_pct", 33.33), ("interruptions_p50", 2.0)],
+)
+def test_turn_metrics_ignore_sessions_without_the_column(metric: str, expected: float) -> None:
+    bucket = [
+        {"human_turns": 1, "user_interruptions": 0},
+        {"human_turns": 3, "user_interruptions": 2},
+        {"human_turns": 9, "user_interruptions": 5},
+        {"human_turns": None, "user_interruptions": None},
+    ]
+    assert _metric_value(metric, bucket) == expected
+    assert _metric_value(metric, bucket[3:]) is None, "no data is None, not zero"
+
+
+def test_annotation_x_places_dates_on_between_and_outside_points() -> None:
+    points = [Point(date=d, value=1.0, regime="", n=1) for d in ("2026-07-16", "2026-07-20")]
+
+    def x_of(i: int) -> float:
+        return 10.0 + 20.0 * i
+
+    assert _annotation_x(points, "2026-07-20", x_of) == 30.0
+    assert _annotation_x(points, "2026-07-17", x_of) == 20.0, "midpoint of its neighbours"
+    assert _annotation_x(points, "2026-07-21", x_of) is None
+
+
+def test_skill_builders_skip_rows_without_usable_costs(tmp_path: Path) -> None:
+    store = tmp_path / "facts.db"
+    upsert(
+        [
+            _row("ok", "2026-07-20", "telemetry-v1", skill_costs='{"track": 4.0}'),
+            _row("none", "2026-07-20", "telemetry-v1", skill_costs=None),
+            _row("broken", "2026-07-20", "telemetry-v1", skill_costs="{not json"),
+            _row("old", "2026-07-16", "telemetry-v1", skill_costs='{"track": 8.0}'),
+        ],
+        store,
+    )
+
+    assert build_skill_economics(store) == {"track": {"cost": 12.0, "n": 2}}
+    assert build_skill_economics(store, since="2026-07-20") == {"track": {"cost": 4.0, "n": 1}}
+    daily = [(p.date, p.value, p.n) for p in build_skill_daily(store)["track"]]
+    assert daily == [("2026-07-16", 8.0, 1), ("2026-07-20", 4.0, 1)]
+
+
+def test_experiment_trend_matches_the_mapped_metric(tmp_path: Path) -> None:
+    store = tmp_path / "facts.db"
+    upsert(
+        [
+            _row(
+                f"s{i}",
+                f"2026-07-{16 + i:02d}",
+                "session-hygiene-v1",
+                session_intent="execution",
+                skills_used="/x" if i % 2 else None,
+            )
+            for i in range(4)
+        ],
+        store,
+    )
+    signal = "execution-sessions-with-skills"
+    mapped = Experiment(
+        name="m", metric=f"ratio:{signal} above 80%", status="pending", date="2026-07-16"
+    )
+    unmapped = Experiment(name="u", metric="vibes-improved", status="pending", date="2026-07-16")
+
+    trend = _experiment_trend(mapped, store)
+    assert "<svg" in trend
+    assert trend == trend_7d(LEDGER_METRIC_MAPPING[signal], store)
+    assert _experiment_trend(mapped, None) == ""
+    assert _experiment_trend(unmapped, store) == ""

@@ -68,7 +68,7 @@ after the rename shows the old findings as resolved and the new ones as newly ap
 - `schemas/models.py` — Pydantic models: `ReviewFinding`, `ReviewReport`, `SweepRecord`, reporter/severity/category enums, ID-prefix validation
 - `validation.py` — finding/report validators (evidence-state vs merge-impact consistency, dispatch coverage)
 - `signals.py` — regex file-signal detection → which dimensions activate (no LLM call)
-- `deduplication.py` — union-find clustering of overlapping findings across dimensions
+- `deduplication.py` — groups findings that make the same claim about the same place; in doubt, keeps both
 - `fingerprint.py` — stable finding fingerprints + sweep persistence (`.claude/docs/reviews/`)
 - `trends.py` — sweep-over-sweep diff: new / resolved / recurring findings per dimension
 - `render.py` — deterministic Markdown report from merged findings
@@ -87,11 +87,31 @@ files/diff
       │   └─ StaticAnalysisResult      # separate type; never enters all_findings or dedup
       ├─ sdk_scan × N dimensions       # Stage 2: Claude Agent SDK, concurrent, output_format json_schema
       │   └─ validate_finding          # Pydantic gate; one repair round-trip then hard fail
-      ├─ find_duplicate_clusters       # Stage 4: union-find dedup; deterministic cluster merge
+      ├─ find_duplicate_clusters       # Stage 4: merge same-claim duplicates; order-independent
       ├─ fingerprint + save_sweep      # Stage 5: SweepRecord → .claude/docs/reviews/
       ├─ build_trend_report            # Stage 6: diff vs previous sweep
       └─ render_report                 # Stage 7: deterministic Markdown output → stdout
 ```
+
+**What gets reviewed.** With `--files`, those files. Without it, everything that differs
+from the remote's default branch, committed or not, including new files. If there is
+nothing to review the run fails; it never approves.
+
+**Exit codes**
+
+| Code | Meaning |
+|------|---------|
+| 0 | Reviewed; nothing blocking |
+| 1 | The review did not complete: a dimension failed, or there was nothing to review |
+| 2 | Bad command line |
+| 3 | Reviewed, and the verdict is `request_changes` |
+
+**What reviewers can do.** Each dimension gets Read, Grep and Glob, with no shell, and the
+reviewed repo's own hooks, settings and MCP servers are not loaded. A query stops at
+`--max-budget-usd` or `--timeout`, and the dimension then counts as failed.
+
+**Findings that cite code that isn't there** are listed under "Set Aside" in the report.
+They never block, but they do turn an approve into a comment.
 
 ### Stage 1b — Static Analysis (Layer 1)
 

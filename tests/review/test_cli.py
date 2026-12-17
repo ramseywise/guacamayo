@@ -79,6 +79,8 @@ class TestRunReportJson:
     def test_report_json_written(self, tmp_path: Path, monkeypatch) -> None:
         """run --report-json writes a validated ReviewReport with the merge decision."""
         findings_by_dim = {"correctness": [finding_dict()]}
+        (tmp_path / "review").mkdir()
+        (tmp_path / "review/driver.py").write_text("x = 1\n")
 
         async def fake_scan(dimension: str, files, config):
             return findings_by_dim.get(dimension, [])

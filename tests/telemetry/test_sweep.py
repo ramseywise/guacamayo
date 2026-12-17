@@ -43,7 +43,7 @@ def clone(tmp_path: Path) -> Path:
     _git(work, "config", "user.email", "t@t")
     _git(work, "config", "user.name", "t")
     _git(work, "checkout", "-qb", "main")
-    _commit(work, "src/a.py")
+    _commit(work, "src/a.py", "x\n" * 5)
     _git(work, "push", "-qu", "origin", "main")
     _git(work, "remote", "set-head", "origin", "main")
     return work
@@ -120,9 +120,9 @@ def test_select_files_since_sha_skips_deleted_and_lockfiles(clone: Path) -> None
     _commit(clone, "gone.py")
     _git(clone, "rm", "-q", "gone.py")
     _git(clone, "commit", "-qm", "rm")
-    files, dropped = select_files(clone, "HEAD", base, days=30)
+    files, waiting = select_files(clone, "HEAD", base, days=30)
     assert files == ["src/b.py"]
-    assert dropped == 0
+    assert waiting == []
 
 
 def test_select_files_unknown_sha_falls_back_to_days(clone: Path) -> None:

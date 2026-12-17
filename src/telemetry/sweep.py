@@ -34,10 +34,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from telemetry.atomic import write_text_atomic
 from telemetry.repos import Repo, load_repos
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from review.driver import ScanFn
     from review.schemas.models import SweepFinding
@@ -47,7 +48,7 @@ SWEEPS_DIR = REPO_ROOT / ".sounding" / "sweeps"
 BOARD_PATH = REPO_ROOT / ".sounding" / "telemetry" / "board.json"
 
 # A first run over 30 days of a busy repo is hundreds of files; past this the review
-# takes the most recently changed and the digest says how many it left out.
+# takes the most recently changed and the rest wait for the next sweep.
 MAX_REVIEW_FILES = 40
 
 _SKIP_NAMES = frozenset(
@@ -252,11 +253,14 @@ def _reviewable(path: str) -> bool:
     return p.name not in _SKIP_NAMES and p.suffix.lower() not in _SKIP_SUFFIXES
 
 
-def select_files(repo: Path, ref: str, last_sha: str | None, days: int) -> tuple[list[str], int]:
-    """Files changed on `ref` since `last_sha` (or in the last `days`), newest first.
+def select_files(
+    repo: Path, ref: str, last_sha: str | None, days: int, waiting: Sequence[str] = ()
+) -> tuple[list[str], list[str]]:
+    """Files to review now, and files to leave for the next sweep.
 
-    Returns (files to review, count dropped by MAX_REVIEW_FILES). Deleted files,
-    lockfiles and binaries are excluded.
+    `waiting` is what the last sweep left; it goes first. Then come files changed on `ref`
+    since `last_sha` (or in the last `days`), newest first. Anything past MAX_REVIEW_FILES
+    waits. Deleted files, lockfiles and binaries are excluded.
     """
     if last_sha and _git_out(repo, "cat-file", "-e", f"{last_sha}^{{commit}}") is not None:
         log_args = [f"{last_sha}..{ref}"]
@@ -265,16 +269,16 @@ def select_files(repo: Path, ref: str, last_sha: str | None, days: int) -> tuple
     out = _git_out(repo, "log", "--name-only", "--format=", "--diff-filter=d", *log_args) or ""
     present = set((_git_out(repo, "ls-tree", "-r", "--name-only", ref) or "").splitlines())
     files: list[str] = []
-    for f in out.splitlines():
+    for f in [*waiting, *out.splitlines()]:
         if f and f not in files and f in present and _reviewable(f):
             files.append(f)
-    return files[:MAX_REVIEW_FILES], max(0, len(files) - MAX_REVIEW_FILES)
+    return files[:MAX_REVIEW_FILES], files[MAX_REVIEW_FILES:]
 
 
 @dataclass
 class ReviewOutcome:
     files: list[str] = field(default_factory=list)
-    dropped: int = 0
+    waiting: list[str] = field(default_factory=list)
     findings: list[dict[str, Any]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     completed: bool = False
@@ -299,6 +303,7 @@ def review_repo(
     *,
     days: int,
     sweeps_dir: Path,
+    waiting: Sequence[str] = (),
     scan_fn: ScanFn | None = None,
 ) -> ReviewOutcome:
     """Review what changed on origin/<default> in a throwaway detached worktree.
@@ -312,12 +317,12 @@ def review_repo(
     if state.default_sha is None or state.default_branch is None:
         outcome.skipped_reason = "no default branch to review"
         return outcome
-    if last_sha == state.default_sha:
+    if last_sha == state.default_sha and not waiting:
         outcome.skipped_reason = "no new commits since last review"
         outcome.completed = True
         return outcome
     ref = f"origin/{state.default_branch}"
-    outcome.files, outcome.dropped = select_files(repo.path, ref, last_sha, days)
+    outcome.files, outcome.waiting = select_files(repo.path, ref, last_sha, days, waiting)
     if not outcome.files:
         outcome.skipped_reason = "no reviewable files changed"
         outcome.completed = True
@@ -523,10 +528,10 @@ def render_digest(
                 lines += [f"Review: skipped — {outcome.skipped_reason}.", ""]
             else:
                 note = f"Review: {len(outcome.files)} files"
-                if outcome.dropped:
+                if outcome.waiting:
                     note += (
-                        f" — {outcome.dropped} more changed files were over the {MAX_REVIEW_FILES}-file cap"
-                        " and are not reviewed (the cursor moves past them; review them by hand)"
+                        f" — {len(outcome.waiting)} more changed files are over the"
+                        f" {MAX_REVIEW_FILES}-file cap and wait for the next sweep"
                     )
                 lines += [note + ("." if outcome.completed else " — **incomplete**."), ""]
         new = [(k, f) for k, f in live if f["last_seen"] == today]
@@ -585,21 +590,32 @@ def run_sweep(
         print(f"[sweep] {repo.name}: review", file=sys.stderr)
         cursor = ledger["cursors"].get(repo.name, {})
         outcome = review_repo(
-            repo, st, cursor.get("sha"), days=days, sweeps_dir=sweeps_dir, scan_fn=scan_fn
+            repo,
+            st,
+            cursor.get("sha"),
+            days=days,
+            sweeps_dir=sweeps_dir,
+            waiting=cursor.get("waiting", []),
+            scan_fn=scan_fn,
         )
         outcomes[repo.name] = outcome
         update_ledger(ledger, repo.name, outcome, today)
         # Advance only past a clean review: an errored dimension may have missed things,
         # and the next sweep should look at the same commits again.
         if outcome.completed:
-            ledger["cursors"][repo.name] = {"sha": st.default_sha, "reviewed_on": today}
+            ledger["cursors"][repo.name] = {
+                "sha": st.default_sha,
+                "reviewed_on": today,
+                "waiting": outcome.waiting,
+            }
 
-    (sweeps_dir / f"{today}.state.json").write_text(
-        json.dumps({"date": today, "repos": [asdict(s) for s in states.values()]}, indent=2) + "\n"
+    write_text_atomic(
+        sweeps_dir / f"{today}.state.json",
+        json.dumps({"date": today, "repos": [asdict(s) for s in states.values()]}, indent=2) + "\n",
     )
-    ledger_path.write_text(json.dumps(ledger, indent=2, sort_keys=True) + "\n")
+    write_text_atomic(ledger_path, json.dumps(ledger, indent=2, sort_keys=True) + "\n")
     digest = sweeps_dir / f"{today}.md"
-    digest.write_text(render_digest(today, repos, states, outcomes, ledger))
+    write_text_atomic(digest, render_digest(today, repos, states, outcomes, ledger))
     return digest
 
 

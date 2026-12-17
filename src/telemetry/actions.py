@@ -73,9 +73,17 @@ OUTCOME_ACCEPTED = "accepted"
 OUTCOME_DECLINED = "declined"
 OUTCOME_REJECTED = "rejected"
 OUTCOME_REVERTED = "reverted"
+OUTCOME_FAILED = "failed"  # written by scripts/telemetry-cron.sh when a spawn breaks
 
 OUTCOMES = frozenset(
-    {OUTCOME_ACTED, OUTCOME_ACCEPTED, OUTCOME_DECLINED, OUTCOME_REJECTED, OUTCOME_REVERTED}
+    {
+        OUTCOME_ACTED,
+        OUTCOME_ACCEPTED,
+        OUTCOME_DECLINED,
+        OUTCOME_REJECTED,
+        OUTCOME_REVERTED,
+        OUTCOME_FAILED,
+    }
 )
 
 # Action-kind → plane. Board mutations are work-plane; anything the metacognition

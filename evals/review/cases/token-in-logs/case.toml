@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "The failure log line includes the request headers, which carry the bearer token."
+[[labels]]
+file = "src/billing/client.py"
+anchor = "log.warning("
+span = 6
+dimensions = ["safety"]
+keywords = ['token|secret|credential|authoriz|bearer']

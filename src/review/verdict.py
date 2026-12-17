@@ -15,13 +15,15 @@ _COMMENT_IMPACTS = frozenset({MergeImpact.IMPORTANT, MergeImpact.QUESTION, Merge
 
 
 def derive_merge_decision(
-    findings: list[ReviewFinding], *, dispatch_failed: bool = False
+    findings: list[ReviewFinding], *, dispatch_failed: bool = False, has_rejected: bool = False
 ) -> MergeDecision:
+    """``has_rejected``: a finding was set aside for citing code that doesn't exist. It can't
+    block, but the problem behind it may be real, so the result is never a clean approve."""
     if dispatch_failed:
         return MergeDecision.INSUFFICIENT_CONTEXT
     impacts = {f.severity.merge_impact for f in findings}
     if MergeImpact.BLOCKER in impacts:
         return MergeDecision.REQUEST_CHANGES
-    if impacts & _COMMENT_IMPACTS:
+    if has_rejected or impacts & _COMMENT_IMPACTS:
         return MergeDecision.COMMENT
     return MergeDecision.APPROVE

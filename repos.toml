@@ -1,7 +1,7 @@
 # The repos guacamayo governs — the one list. Read by `src/telemetry/repos.py`;
 # bash reads it through `uv run telemetry --list-repos` so nothing parses TOML twice.
 #
-#   role        platform | product | job-search | retiring
+#   role        platform | product | retiring
 #   visibility  public | private — a private repo's findings stay in .sounding/
 #   path        local clone; a missing clone is reported as `not cloned`, never skipped
 #   review      include in the portfolio sweep's code-review pass
@@ -44,16 +44,10 @@ visibility = "public"
 path = "~/workspace/listen-wiseer"
 review = true
 
-[repos.lebanese-blonde]
+[repos.transparency-international]
 role = "product"
-visibility = "private"
-path = "~/workspace/lebanese-blonde"
-review = true
-
-[repos.sisyphus]
-role = "job-search"
-visibility = "private"
-path = "~/workspace/sisyphus"
+visibility = "public"
+path = "~/workspace/transparency-international"
 review = true
 
 # Subsumed by galactus; deleted once galactus no longer reads from it.
@@ -61,11 +55,4 @@ review = true
 role = "retiring"
 visibility = "public"
 path = "~/workspace/ai-project-template"
-review = false
-
-# Being absorbed into librarian.
-[repos.learn-ai-engineering]
-role = "retiring"
-visibility = "public"
-path = "~/workspace/learn-ai-engineering"
 review = false

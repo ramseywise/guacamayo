@@ -12,6 +12,7 @@ from telemetry.verdicts import (
     VERDICT_TRENDING,
     MetricClause,
     Verdict,
+    direction_errors,
     parse_metric,
     score_clause,
     score_metric,
@@ -34,6 +35,13 @@ def _row(**overrides: object) -> dict[str, Any]:
 
 
 # --- parse_metric -----------------------------------------------------------
+
+
+def test_direction_errors_flags_only_an_inverted_count_drop() -> None:
+    assert direction_errors("count-drop:x above 0")
+    assert direction_errors("ratio:y above 3 + count-drop:x above 0")
+    assert direction_errors("count-drop:x below 1") == []
+    assert direction_errors("ratio:x above 3") == []
 
 
 def test_parse_metric_empty_returns_no_clauses() -> None:
@@ -88,6 +96,14 @@ def test_parse_metric_multi_clause_joined_by_plus() -> None:
     assert clauses[0].metric_type == "absence"
     assert clauses[1].metric_type == "ratio"
     assert clauses[1].threshold == 80.0
+
+
+def test_parse_metric_splits_backticked_clauses() -> None:
+    """The ledger writes each clause in its own code span; both must be read."""
+    clauses = parse_metric("`presence:a` + `count-drop:b below 5`")
+    assert [c.signal.strip("`") for c in clauses] == ["a", "b"]
+    assert clauses[0].threshold is None
+    assert clauses[1].threshold == 5.0
 
 
 def test_parse_metric_unregistered_signal_still_parses() -> None:
@@ -260,6 +276,13 @@ def test_multi_clause_pessimistic_combination_worst_wins() -> None:
     assert v.verdict == VERDICT_FAILED
     assert "bash-antipatterns" in v.evidence
     assert "p90-output-tokens" in v.evidence
+
+
+def test_backticked_second_clause_can_fail_the_row() -> None:
+    """A failing second half must not be hidden by a first half that passes."""
+    rows = [_row(bash_antipatterns=3, output_tokens=1000) for _ in range(5)]
+    v = score_metric("`presence:p90-output-tokens` + `absence:bash-antipatterns`", rows)
+    assert v.verdict == VERDICT_FAILED
 
 
 # --- score_metric top-level fallbacks -------------------------------------

@@ -19,6 +19,8 @@ packages = ["src/review", "src/telemetry"]
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+# Eval fixtures contain planted defects on purpose.
+extend-exclude = ["evals/review/cases"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["PLW1510"]

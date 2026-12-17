@@ -304,6 +304,11 @@ class SweepRecord(BaseModel):
     repo: str
     sweep_date: str  # ISO date YYYY-MM-DD
     findings: list[SweepFinding] = Field(default_factory=list)
+    # What produced this sweep, so a change in findings can be traced to the code, the
+    # prompts or the model. None on records written before these were kept.
+    model: str | None = None
+    prompt_version: str | None = None
+    commit: str | None = None
 
 
 class TrendReport(BaseModel):

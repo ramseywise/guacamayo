@@ -467,7 +467,11 @@ def test_live_corpus_directions_discriminate() -> None:
     that it *distinguishes*. Under the old run-date bucketing every promotable group read
     the same way, which is what made `rising` unusable as a `/workflow-retro` trigger.
     """
-    groups = compute_recurrence(_live_rows())
+    rows = _live_rows()
+    # Judge the corpus as of its own last finding. Against the real date, any corpus that
+    # stops growing for a few weeks reads flat everywhere and fails for staleness instead.
+    as_of = max(str(row.get("occurred") or row.get("date") or "") for row in rows)
+    groups = compute_recurrence(rows, today=as_of)
     assert groups, "live corpus produced no groups"
     directions = {g.direction for g in groups}
     assert len(directions) > 1, (

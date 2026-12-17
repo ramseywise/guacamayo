@@ -1,0 +1,8 @@
+kind = "defect"
+origin = "seeded"
+summary = "The end date becomes midnight at the start of that day, so a window documented as inclusive loses its last day."
+[[labels]]
+file = "src/reports/window.py"
+anchor = "end = datetime.combine(end_date, time.min, tzinfo=UTC)"
+dimensions = ["correctness", "intent"]
+keywords = ['inclusive|last day|final day|midnight|exclud|entire (end|last) d']

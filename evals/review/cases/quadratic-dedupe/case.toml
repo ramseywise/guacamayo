@@ -1,0 +1,9 @@
+kind = "defect"
+origin = "seeded"
+summary = "Membership is tested against a growing list, so deduplicating the documented millions of events is quadratic."
+[[labels]]
+file = "src/events/dedupe.py"
+anchor = "if event[\"id\"] not in seen:"
+span = 3
+dimensions = ["performance"]
+keywords = ['quadratic|o\(n', 'linear (scan|search|time)', '(list|seen).{0,60}\bset\b']

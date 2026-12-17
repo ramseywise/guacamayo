@@ -27,9 +27,8 @@ The four states
 The registry has two parts: ``_ENTRIES`` (Signal objects with REGISTERED /
 NEEDS_COLLECTION / UNOBSERVABLE states) and ``_UNOBSERVABLE`` (names that have
 no conceivable event stream). Together they cover every slug an author might
-write. Run ``python -m telemetry.signals`` for the live count; as of 2026-08-19:
-28 ``_ENTRIES`` (21 REGISTERED) + 36 ``_UNOBSERVABLE`` names = 64 declared; 21
-scorable.
+write. Run ``python -m telemetry.signals`` for the live count; as of 2026-12-17:
+32 ``_ENTRIES`` (30 REGISTERED) + 37 ``_UNOBSERVABLE`` names = 69 declared.
 
 Source bundle
 -------------
@@ -45,7 +44,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC
 from datetime import date as _date
 from datetime import datetime as _datetime
@@ -91,6 +90,31 @@ class SignalSources:
     branches: list[dict[str, Any]] = field(default_factory=list)
     workspace: Path | None = None
 
+    def since(self, start: str) -> SignalSources:
+        """Only the rows dated after `start` (YYYY-MM-DD).
+
+        The start day itself is left out: a row dated that day may have come before
+        the change. Undated rows are left out too, since nothing places them after it.
+        `branches` and repo files describe the present and have no history to cut.
+        """
+
+        def after(rows: list[dict[str, Any]], *columns: str) -> list[dict[str, Any]]:
+            return [
+                r for r in rows if str(next((r[c] for c in columns if r.get(c)), ""))[:10] > start
+            ]
+
+        return replace(
+            self,
+            sessions=after(self.sessions, "date"),
+            git_activity=after(self.git_activity, "date"),
+            prs=after(self.prs, "created_date"),
+            issues=after(self.issues, "created_date"),
+            # `date` is when the review ran; `occurred` is when the code was written.
+            findings=after(self.findings, "occurred", "date"),
+            hook_log=after(self.hook_log, "ts"),
+            hook_pass_log=after(self.hook_pass_log, "ts"),
+        )
+
 
 @dataclass(frozen=True)
 class Signal:
@@ -108,6 +132,8 @@ class Signal:
     resolver: Callable[[SignalSources], float | None] | None = None
     description: str = ""
     remedy: str = ""
+    snapshot: bool = False
+    """True when the value describes the present, so a start date does not apply."""
 
 
 # ---------------------------------------------------------------------------
@@ -225,15 +251,68 @@ def _file_not_found_errors(src: SignalSources) -> float | None:
     return total if seen else None
 
 
+def _file_not_found_per_100_sessions(src: SignalSources) -> float | None:
+    """`file_not_found` tool errors per 100 scored sessions (retro R14, F3).
+
+    The absolute count (`file-not-found-errors`) cannot be compared across
+    windows of different length -- a 3-day target of "<120" scored FAILED against
+    a 50-day window of 337. Normalising by session count makes the target
+    window-independent. Baseline 2026-11-20: 63.5 (dry-run), 72.9 (factstore).
+    """
+    sessions = [r for r in src.sessions if r.get("tool_errors")]
+    if not sessions:
+        return None
+    total = _file_not_found_errors(src)
+    if total is None:
+        return None
+    return round(100.0 * total / len(sessions), 1)
+
+
+def _agent_calls_model_set_pct(src: SignalSources) -> float | None:
+    """Percent of `Agent` tool calls that set `model:` explicitly (retro R14, F1).
+
+    Reads the per-session `agent_calls` / `agent_calls_model_set` columns, written
+    by both this repo's parser and librarian's. Sessions whose transcript rotated
+    away before the columns existed carry NULL and are skipped. Returns None until
+    at least one session with an Agent call has them. Baseline at registration:
+    2.6% (feedback-log 2026-11-20, C2).
+    """
+    calls = 0
+    with_model = 0
+    for r in src.sessions:
+        n = r.get("agent_calls")
+        if n is None:
+            continue
+        calls += int(n or 0)
+        with_model += int(r.get("agent_calls_model_set") or 0)
+    if calls == 0:
+        return None
+    return round(100.0 * with_model / calls, 1)
+
+
 def _unique_hooks_in_pass_log(src: SignalSources) -> float | None:
     """Distinct hooks that ever call `log_pass` (measured: 2).
 
     The ledger hypothesis is that the pass-log logger exists but hooks do not
     call it. This counts the distinct callers, which is the claim's own metric.
+    DEAD LOGGER since 2026-09-01 -- no hook has written to the pass log; use
+    `_unique_hooks_in_hook_log` for breadth (retro R14, F2).
     """
     if not src.hook_pass_log:
         return None
     return float(len({d.get("hook") for d in src.hook_pass_log if d.get("hook")}))
+
+
+def _unique_hooks_in_hook_log(src: SignalSources) -> float | None:
+    """Distinct hooks writing to `.hook-log.jsonl` via `log_event` (retro R14, F2).
+
+    This is the live stream: 2,424 rows / 10 hooks between 2026-10-02 and
+    2026-11-20, while the pass log received 0. Measures hook breadth where the
+    hooks actually log.
+    """
+    if not src.hook_log:
+        return None
+    return float(len({d.get("hook") for d in src.hook_log if d.get("hook")}))
 
 
 def _co_authored_by_in_drafted_commits(src: SignalSources) -> float | None:
@@ -269,14 +348,17 @@ def _silent_swallow_findings(src: SignalSources) -> float | None:
 
 
 def _hook_blocks(hook_name: str) -> Callable[[SignalSources], float | None]:
-    """Build a resolver counting exit_code=2 (block) events for one hook."""
+    """Build a resolver counting exit_code=2 (block) events for one hook.
+
+    Returns None when this hook wrote no rows, even if others did: a hook that is
+    unregistered or crashing is silent in the same way as one with nothing to block.
+    """
 
     def _resolve(src: SignalSources) -> float | None:
-        if not src.hook_log:
+        rows = [d for d in src.hook_log if d.get("hook") == hook_name]
+        if not rows:
             return None
-        return float(
-            sum(1 for d in src.hook_log if d.get("hook") == hook_name and d.get("exit_code") == 2)
-        )
+        return float(sum(1 for d in rows if d.get("exit_code") == 2))
 
     return _resolve
 
@@ -300,8 +382,9 @@ class FileClaim:
 def _repofile_resolver(claim: FileClaim) -> Callable[[SignalSources], float | None]:
     """Count files under `repo`/`glob` whose text matches `pattern`.
 
-    Returns None (no data) when the workspace or repo is absent -- a missing
-    checkout must never read as a confirmed absence.
+    Returns None (no data) when the workspace or repo is absent, or when no file
+    matches the glob -- a missing checkout or a moved file must never read as a
+    confirmed absence.
     """
     regex = re.compile(claim.pattern, re.IGNORECASE | re.MULTILINE)
 
@@ -312,6 +395,7 @@ def _repofile_resolver(claim: FileClaim) -> Callable[[SignalSources], float | No
         if not repo_root.is_dir():
             return None
         matches = 0
+        read = 0
         for path in repo_root.glob(claim.glob):
             if not path.is_file():
                 continue
@@ -319,9 +403,10 @@ def _repofile_resolver(claim: FileClaim) -> Callable[[SignalSources], float | No
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
+            read += 1
             if regex.search(text):
                 matches += 1
-        return float(matches)
+        return float(matches) if read else None
 
     return _resolve
 
@@ -464,6 +549,14 @@ def _merged_prs_without_closing_links(src: SignalSources) -> float | None:
     return float(sum(1 for p in merged if not _CLOSING_LINK_RE.search(p.get("body") or "")))
 
 
+def _human_merged_prs_without_closing_links(src: SignalSources) -> float | None:
+    """The same count over human-authored PRs; bot PRs never carry a link."""
+    merged = [p for p in src.prs if p.get("merged") == 1 and not p.get("is_bot")]
+    if not merged:
+        return None
+    return float(sum(1 for p in merged if not _CLOSING_LINK_RE.search(p.get("body") or "")))
+
+
 # Repo-name → expected branch prefix. Defined inline per plan refinement note
 # (no REPO_PREFIX_MAP exists in this module). Add repos as needed.
 _REPO_PREFIX_MAP: dict[str, str] = {
@@ -560,14 +653,41 @@ _ENTRIES: list[Signal] = [
         REGISTERED,
         KIND_SESSION,
         _file_not_found_errors,
-        "Total file_not_found tool errors (192 of 1356 at registration).",
+        "Total file_not_found tool errors (192 of 1356 at registration). Absolute "
+        "over the window — prefer file-not-found-per-100-sessions for targets.",
+    ),
+    Signal(
+        "file-not-found-per-100-sessions",
+        REGISTERED,
+        KIND_SESSION,
+        _file_not_found_per_100_sessions,
+        "file_not_found tool errors per 100 scored sessions (63.5 at registration, "
+        "2026-11-20). Window-independent successor to file-not-found-errors.",
+    ),
+    Signal(
+        "agent-calls-model-set",
+        REGISTERED,
+        KIND_SESSION,
+        _agent_calls_model_set_pct,
+        "Percent of Agent tool calls with model: set (2.6% at registration, "
+        "2026-11-20). Reads agent_calls / agent_calls_model_set columns; None until "
+        "--facts has re-parsed at least one session that made an Agent call.",
     ),
     Signal(
         "unique-hooks-in-pass-log",
         REGISTERED,
         KIND_HOOKLOG,
         _unique_hooks_in_pass_log,
-        "Distinct hooks calling log_pass (2 at registration).",
+        "Distinct hooks calling log_pass (2 at registration). DEAD LOGGER since "
+        "2026-09-01 — the pass log receives no rows; see unique-hooks-in-hook-log.",
+    ),
+    Signal(
+        "unique-hooks-in-hook-log",
+        REGISTERED,
+        KIND_HOOKLOG,
+        _unique_hooks_in_hook_log,
+        "Distinct hooks writing .hook-log.jsonl via log_event (10 at registration, "
+        "2026-11-20). The live hook-breadth signal.",
     ),
     Signal(
         "co-authored-by-in-drafted-commits",
@@ -604,6 +724,7 @@ _ENTRIES: list[Signal] = [
         KIND_REPOFILE,
         _repofile_resolver(FileClaim("", "*/CLAUDE.md", r"Co-Authored-By")),
         "CLAUDE.md files stating the co-author rule.",
+        snapshot=True,
     ),
     Signal(
         "re-derive-clause-in-retro-step-0",
@@ -613,6 +734,7 @@ _ENTRIES: list[Signal] = [
             FileClaim("guacamayo", ".claude/skills/meta-retro/SKILL.md", r"re-derive")
         ),
         "meta-retro Step 0 carrying the re-derive clause.",
+        snapshot=True,
     ),
     Signal(
         "update-ref-coverage-in-risky_git_guard",
@@ -620,6 +742,7 @@ _ENTRIES: list[Signal] = [
         KIND_REPOFILE,
         _repofile_resolver(FileClaim("", ".claude/hooks/*.sh", r"update-ref")),
         "risky_git_guard covering update-ref.",
+        snapshot=True,
     ),
     Signal(
         "prose-gate-instructions-in-skills",
@@ -629,6 +752,7 @@ _ENTRIES: list[Signal] = [
             FileClaim("guacamayo", ".claude/skills/*/SKILL.md", r"gate|unskippable")
         ),
         "Skills still carrying prose gate instructions.",
+        snapshot=True,
     ),
     Signal(
         "daily-telemetry-capture-in-guacamayo",
@@ -636,6 +760,7 @@ _ENTRIES: list[Signal] = [
         KIND_REPOFILE,
         _repofile_resolver(FileClaim("guacamayo", "logs/telemetry-facts.log", r".")),
         "Presence of the daily telemetry capture log.",
+        snapshot=True,
     ),
     # --- registered by the 2026-08-19 backlog audit ---
     Signal(
@@ -644,6 +769,7 @@ _ENTRIES: list[Signal] = [
         KIND_REPOFILE,
         _duplicate_ledger_signals,
         "Signals claimed by more than one active ledger row (0 after the audit).",
+        snapshot=True,
     ),
     Signal(
         "todowrite-in-heavy-sessions",
@@ -661,6 +787,7 @@ _ENTRIES: list[Signal] = [
         _feedback_run_age_days,
         "Days since the last /meta-feedback run (None when never run — the gate is "
         "manual, so absence means unfired, never fresh).",
+        snapshot=True,
     ),
     # --- added in GUA-164 (skill auto-extraction) ---
     Signal(
@@ -672,7 +799,7 @@ _ENTRIES: list[Signal] = [
         "threshold (≥3 execution sessions, no skill invocation). "
         "Zero = no candidates; positive = retro finding warranted. "
         "None = pre-migration (all tool_sequence rows NULL — not a genuine zero). "
-        "Reads tool_sequence written by the LIB-125 cartographer migration.",
+        "Reads the tool_sequence column.",
     ),
     # --- needs-collection: observable, but the field is not captured ---
     Signal(
@@ -683,11 +810,20 @@ _ENTRIES: list[Signal] = [
         "Merged PRs whose body carries no Closes #N or Fixes #N link.",
     ),
     Signal(
+        "human-merged-prs-without-closing-links",
+        REGISTERED,
+        KIND_GIT,
+        _human_merged_prs_without_closing_links,
+        "Merged PRs by a human author whose body carries no Closes #N or Fixes #N link. "
+        "Prefer this over the all-authors count, which dependency bots dominate.",
+    ),
+    Signal(
         "cross-repo-prefix-mismatch-branches",
         REGISTERED,
         KIND_GIT,
         _cross_repo_prefix_mismatch_branches,
         "Branches whose prefix (e.g. GUA-) does not match their repo.",
+        snapshot=True,
     ),
     Signal(
         "stale-merged-branches",
@@ -695,6 +831,7 @@ _ENTRIES: list[Signal] = [
         KIND_GIT,
         _stale_merged_branches,
         "Merged branches (PR merged) whose remote ref still exists.",
+        snapshot=True,
     ),
     Signal(
         "slug-derived-pr-titles",
