@@ -2,8 +2,12 @@
 
 Reads ``tool_sequence`` rows from ``sessions.db`` (written by ``--facts`` here and
 by librarian's cartographer) and counts how often each ordered sub-
-sequence of tool names appears across execution-intent sessions with no skill
-invocation.
+sequence of steps appears across execution-intent sessions with no skill
+invocation.  Bash steps carry the command (``Bash:git add``).
+
+Reading, searching and unnamed shell calls are in nearly every session, so they are
+dropped before counting: on 2026-12-17 bare tool names gave 874 patterns, led by
+Bash→Bash→Bash.  ``top_candidates`` keeps the report short enough to act on.
 
 The column is NULL for sessions parsed before it existed.  All such
 rows are silently excluded — a resolver that returns ``None`` when the entire
@@ -23,7 +27,15 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from itertools import groupby
 from typing import Any
+
+# Steps that say nothing about which procedure a session was following.
+GENERIC_STEPS = frozenset(
+    {"Bash", "Read", "Grep", "Glob", "ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate"}
+)
+MIN_DISTINCT_STEPS = 3
+MAX_CANDIDATES = 10
 
 
 def detect_skill_candidates(
@@ -33,6 +45,10 @@ def detect_skill_candidates(
     max_n: int = 5,
 ) -> dict[tuple[str, ...], list[str]]:
     """Return N-gram patterns appearing in at least *threshold* qualifying sessions.
+
+    Generic steps are dropped and immediate repeats collapsed first; a pattern needs
+    ``MIN_DISTINCT_STEPS`` different steps.  This is the full set: report
+    ``top_candidates`` of it.
 
     Parameters
     ----------
@@ -48,7 +64,7 @@ def detect_skill_candidates(
 
     Returns
     -------
-    dict mapping (tool_name, ...) tuples to sorted lists of session_id strings.
+    dict mapping (step, ...) tuples to sorted lists of session_id strings.
     Empty dict when no pattern crosses the threshold.  The caller should check
     whether *all* sessions had ``tool_sequence=NULL`` and return ``None`` from a
     signal resolver in that case (see ``_skill_candidate_count`` in signals.py).
@@ -83,12 +99,34 @@ def detect_skill_candidates(
             continue
         if not isinstance(seq, list):
             continue
+        # Rows written before 2026-12-17 may hold bare tool names; little of those survives.
+        seq = [step for step, _ in groupby(t for t in seq if t not in GENERIC_STEPS)]
         sid = s.get("session_id", "")
         for n in range(min_n, max_n + 1):
             for i in range(len(seq) - n + 1):
                 gram = tuple(seq[i : i + n])
-                ngram_sessions[gram].add(sid)
+                if len(set(gram)) >= MIN_DISTINCT_STEPS:
+                    ngram_sessions[gram].add(sid)
 
     # Return only patterns crossing the threshold, with sorted session lists for
     # deterministic output.
     return {gram: sorted(sids) for gram, sids in ngram_sessions.items() if len(sids) >= threshold}
+
+
+def top_candidates(
+    patterns: dict[tuple[str, ...], list[str]], limit: int = MAX_CANDIDATES
+) -> list[tuple[tuple[str, ...], list[str]]]:
+    """The *limit* most widespread patterns, one per procedure, most sessions first.
+
+    Overlapping N-grams describe one procedure (add→status→diff, status→diff→add), so a
+    pattern whose steps contain, or are contained in, those of a higher-ranked one is skipped.
+    """
+    ranked = sorted(patterns.items(), key=lambda kv: (-len(kv[1]), -len(kv[0]), kv[0]))
+    chosen: list[tuple[tuple[str, ...], list[str]]] = []
+    for gram, sids in ranked:
+        if len(chosen) >= limit:
+            break
+        steps = set(gram)
+        if not any(steps <= set(g) or steps >= set(g) for g, _ in chosen):
+            chosen.append((gram, sids))
+    return chosen

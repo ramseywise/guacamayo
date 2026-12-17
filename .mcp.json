@@ -6,8 +6,8 @@
         "run",
         "--directory",
         "${HOME}/workspace/librarian",
-        "python",
-        "app/mcp_server/server.py"
+        "librarian",
+        "mcp"
       ]
     }
   }

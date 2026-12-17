@@ -51,7 +51,7 @@ from datetime import datetime as _datetime
 from pathlib import Path
 from typing import Any
 
-from telemetry.skill_candidates import detect_skill_candidates
+from telemetry.skill_candidates import detect_skill_candidates, top_candidates
 
 # ---------------------------------------------------------------------------
 # Registry states
@@ -440,14 +440,14 @@ def _todowrite_in_heavy_sessions(src: SignalSources) -> float | None:
 
 
 def _skill_candidate_count(src: SignalSources) -> float | None:
-    """Count of distinct N-gram patterns crossing the detection threshold.
+    """Count of skill candidates reported: ranked, overlaps merged, at most 10.
 
     Reads ``tool_sequence`` from ``SignalSources.sessions``.  Returns ``None``
     when every session has a NULL ``tool_sequence`` (pre-migration state) —
     distinguishes "no data yet" from a genuine zero (no candidates found).
 
     Detection parameters match the insights-log section: threshold=3 sessions,
-    N-gram length 3–5 tool names, execution-intent only, zero Skill invocations.
+    N-gram length 3–5 steps, execution-intent only, zero Skill invocations.
     See ``telemetry/skill_candidates.py`` for the full logic and design notes.
     """
     if not src.sessions:
@@ -459,7 +459,7 @@ def _skill_candidate_count(src: SignalSources) -> float | None:
     if not has_sequence_data:
         return None
     patterns = detect_skill_candidates(src.sessions)
-    return float(len(patterns))
+    return float(len(top_candidates(patterns)))
 
 
 _ACTIVE_LEDGER = Path(".sounding/tooling-ledger.md")
@@ -795,8 +795,8 @@ _ENTRIES: list[Signal] = [
         REGISTERED,
         KIND_SESSION,
         _skill_candidate_count,
-        "Count of tool-sequence N-gram patterns (length 3–5) crossing the detection "
-        "threshold (≥3 execution sessions, no skill invocation). "
+        "Count of reported skill candidates, at most 10: step sequences (length 3–5) over the "
+        "detection threshold (≥3 execution sessions, no skill invocation). "
         "Zero = no candidates; positive = retro finding warranted. "
         "None = pre-migration (all tool_sequence rows NULL — not a genuine zero). "
         "Reads the tool_sequence column.",

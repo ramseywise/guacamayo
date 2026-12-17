@@ -104,8 +104,9 @@ Read what exists; skip gracefully what doesn't. Note which sources you actually 
      **Step 1.5 — Skill candidate patterns (structured input)**
 
      Read `## Skill Candidate Patterns` from `insights-log.md`. Each `### Candidate:`
-     entry that crossed the detection threshold is a retro finding automatically — no
-     additional judgment needed to decide whether it qualifies. For each candidate:
+     entry (at most 10) crossed the detection threshold. It is a retro finding unless an
+     existing skill already covers the steps: then name that skill and skip the finding and
+     ledger row. For each remaining candidate:
 
      1. Read the `Sessions:` list. Sample 1–2 session IDs from `~/.claude/projects/`
         (glob the JSONL path) to confirm the shape is real execution work, not a meta
@@ -114,7 +115,7 @@ Read what exists; skip gracefully what doesn't. Note which sources you actually 
 
         ```
         ### F<N>: Repeated <shape> pattern not covered by a skill
-        - Friction: <count> execution sessions with tool sequence [A→B→C→...] and no skill invocation
+        - Friction: <count> execution sessions with step sequence [A→B→C→...] and no skill invocation
         - Evidence: pattern detected by insights N-gram analysis; sessions: [id1, id2, id3]
         - Proposed diff: invoke skill-creator with name=<pattern-slug>, scaffold from session <id1>
         - Promotion target: skill

@@ -27,7 +27,7 @@ from typing import Any
 
 from telemetry import signals
 from telemetry.signals import SignalSources
-from telemetry.skill_candidates import detect_skill_candidates
+from telemetry.skill_candidates import MAX_CANDIDATES, detect_skill_candidates, top_candidates
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -52,7 +52,7 @@ def _session(
     }
 
 
-_BASE_SEQ = ["Read", "Glob", "Bash"]  # a 3-gram used across multiple tests
+_BASE_SEQ = ["Edit", "Bash:pytest", "Bash:git add"]  # a 3-gram used across multiple tests
 
 
 # ---------------------------------------------------------------------------
@@ -228,11 +228,7 @@ def test_resolver_returns_none_when_column_absent() -> None:
     fresh machine (GUA-164 close-out). It must read as pre-migration, not raise.
     """
     no_column = [
-        {
-            k: v
-            for k, v in _session(f"old{i}", seq=["Read", "Edit", "Bash"]).items()
-            if k != "tool_sequence"
-        }
+        {k: v for k, v in _session(f"old{i}", seq=_BASE_SEQ).items() if k != "tool_sequence"}
         for i in range(3)
     ]
     assert detect_skill_candidates(no_column) == {}
@@ -306,3 +302,48 @@ def test_skill_candidate_patterns_uses_kind_session() -> None:
         "adding KIND_SEQUENCE would imply a separate store that does not exist "
         "(plan refinement note §2)"
     )
+
+
+# ---------------------------------------------------------------------------
+# Noise control — generic steps, and the cap on what is reported
+# ---------------------------------------------------------------------------
+
+
+def test_generic_steps_never_form_a_pattern() -> None:
+    """Reading and unnamed shell calls are in every session, so they say nothing."""
+    rows = [_session(f"s{i}", seq=["Bash", "Read", "Bash", "Grep", "Bash"]) for i in range(5)]
+    assert detect_skill_candidates(rows) == {}
+
+
+def test_repeats_of_two_steps_are_not_a_procedure() -> None:
+    rows = [_session(f"s{i}", seq=["Edit", "Edit", "Bash:pytest"] * 4) for i in range(5)]
+    assert detect_skill_candidates(rows) == {}
+
+
+def test_pattern_survives_generic_steps_in_between() -> None:
+    noisy = ["Edit", "Read", "Edit", "Bash:pytest", "Bash", "Bash:git add"]
+    rows = [_session("s0", seq=noisy), _session("s1", seq=_BASE_SEQ), _session("s2", seq=_BASE_SEQ)]
+    assert detect_skill_candidates(rows) == {tuple(_BASE_SEQ): ["s0", "s1", "s2"]}
+
+
+def test_top_candidates_ranks_by_sessions_and_caps() -> None:
+    patterns = {
+        (f"a{i}", f"b{i}", f"c{i}"): [f"s{n}" for n in range(3 + i)]
+        for i in range(MAX_CANDIDATES + 5)
+    }
+    top = top_candidates(patterns)
+    assert len(top) == MAX_CANDIDATES
+    assert top[0][0] == ("a14", "b14", "c14")
+
+
+def test_top_candidates_reports_one_procedure_once() -> None:
+    patterns = {
+        ("add", "status", "diff"): ["1", "2", "3", "4"],
+        ("status", "diff", "add"): ["1", "2", "3"],
+        ("add", "status", "diff", "commit"): ["1", "2", "3"],
+        ("edit", "test", "lint"): ["1", "2", "3"],
+    }
+    assert [g for g, _ in top_candidates(patterns)] == [
+        ("add", "status", "diff"),
+        ("edit", "test", "lint"),
+    ]
