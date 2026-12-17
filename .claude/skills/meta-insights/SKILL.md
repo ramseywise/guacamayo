@@ -331,13 +331,15 @@ those dead paths; if the command below fails, check `librarian/pyproject.toml`
     named-column select: a store librarian has not written since LIB-125 has no
     `tool_sequence` column, and naming it raises instead of reaching the skip line below):
     ```python
-    from telemetry.skill_candidates import detect_skill_candidates
+    from telemetry.skill_candidates import detect_skill_candidates, top_candidates
     patterns = detect_skill_candidates(sessions)
+    top = top_candidates(patterns)  # ranked, overlaps merged, at most 10
     ```
 
-    For each pattern crossing the threshold, emit:
+    State `[Patterns over threshold: len(patterns); reported: len(top)]`, then for each
+    entry of `top` only, emit:
 
-    ### Candidate: [tool1→tool2→...→toolN] (n=N)
+    ### Candidate: [step1→step2→...→stepN] (n=N)
     - Count: K sessions
     - Sessions: [id1, id2, ...]
 

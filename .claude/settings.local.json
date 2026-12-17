@@ -97,7 +97,7 @@
     "type": "command",
     "command": "node .claude/statusline.js"
   },
-  "disabledMcpjsonServers": [
+  "enabledMcpjsonServers": [
     "librarian"
   ]
 }

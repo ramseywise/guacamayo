@@ -125,7 +125,7 @@ NULLABLE_COLUMNS: dict[str, type] = {
     # store with INSERT OR REPLACE, so a copy that lacked them would blank them.
     "agent_calls": int,
     "agent_calls_model_set": int,  # of those, calls passing an explicit `model`
-    "tool_sequence": str,  # JSON list of tool names in call order
+    "tool_sequence": str,  # JSON list of steps in call order; Bash as `Bash:git add`
 }
 
 # `attributionAgent` (the subagent-type name) is emitted only by CLI 2.1.201+.
