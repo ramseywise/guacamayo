@@ -899,10 +899,6 @@ def _facts_parser(repo_root: Path) -> argparse.ArgumentParser:
             "content are left untouched."
         ),
     )
-    p.add_argument(
-        "--growth-md",
-        default=str(repo_root / ".sounding" / "growth" / "growth.md"),
-    )
     p.add_argument("--stale-days", type=int, default=3)
     p.add_argument(
         "--no-inject", action="store_true", help="Skip region injection into dashboard.html"
@@ -1164,8 +1160,14 @@ def _run_facts() -> None:
     local JSONL rotates out in roughly five days, and anything not captured before
     then is gone for good.
     """
-    repo_root = Path(__file__).resolve().parents[2]
-    args = _facts_parser(repo_root).parse_args()
+    _facts_pipeline(Path(__file__).resolve().parents[2], None)
+
+
+def _facts_pipeline(repo_root: Path, argv: list[str] | None) -> None:
+    """The facts run against a given root. Every default path hangs off `repo_root`,
+    so `scripts/make_demo.py` can run the whole pipeline inside a sandbox folder.
+    `argv` of None means the process command line."""
+    args = _facts_parser(repo_root).parse_args(argv)
 
     store = Path(args.store).expanduser()
     store.parent.mkdir(parents=True, exist_ok=True)

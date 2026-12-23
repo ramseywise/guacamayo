@@ -4,7 +4,9 @@ This is the contract behind `docs/architecture/ownership.md`. Every file or dire
 the pipeline reads or writes is declared once here with an owner, a single writer and a
 classification. `tests/telemetry/test_datasets.py` checks the declarations against git:
 a non-public dataset must be ignored and untracked, and a tracked dataset built from
-non-public data must name the gate that makes it safe to publish.
+non-public data must say, per source, what it takes from it. `test_publication_boundary.py`
+then builds a page from sources holding planted markers and holds those statements to
+what the pipeline does.
 
 The registry describes; it does not move or guard data at runtime.
 """
@@ -20,8 +22,8 @@ class Classification(StrEnum):
 
     PUBLIC    committed to this public repo.
     PRIVATE   local only: work state and telemetry about the user's own repos.
-    SENSITIVE local only, and never summarised into anything public: transcripts,
-              identity files, reflections.
+    SENSITIVE local only: transcripts, identity files, reflections. A public dataset
+              may take a count or a measure from one, never its text.
     """
 
     PUBLIC = "public"
@@ -29,14 +31,42 @@ class Classification(StrEnum):
     SENSITIVE = "sensitive"
 
 
+class Release(StrEnum):
+    """What a public dataset takes from one non-public source.
+
+    COUNT    how many files or rows, or the newest date. No text.
+    MEASURES numbers computed over rows, with the names of tools, skills, hooks, models
+             and repos. No free text.
+    TEXT     text from the source is shown as it was written.
+    """
+
+    COUNT = "count"
+    MEASURES = "measures"
+    TEXT = "text"
+
+
+@dataclass(frozen=True)
+class Source:
+    """One non-public source of a public dataset, and what crosses from it.
+
+    `repo_gate` names the code that drops rows about a repo registered private. It does
+    nothing else: it does not look for personal text. `takes` says in words what is shown.
+    """
+
+    name: str
+    release: Release
+    takes: str
+    repo_gate: str | None = None
+
+
 @dataclass(frozen=True)
 class Dataset:
     """One store.
 
     `path` is relative to the repo root, or starts with `~` when it lives outside it.
-    `derived_from` names the datasets this one is computed from. `gate` names the code
-    that strips non-public content before a PUBLIC dataset is written. `known_gap`
-    records a missing or partial gate, so the hole is stated and not implied closed.
+    `derived_from` names the datasets this one is computed from. A PUBLIC dataset built
+    from non-public data lists each of them in `sources` instead, with what it takes.
+    `known_gap` records a hole in that boundary, so it is stated and not implied closed.
     """
 
     name: str
@@ -45,7 +75,7 @@ class Dataset:
     writer: str
     classification: Classification
     derived_from: tuple[str, ...] = ()
-    gate: str | None = None
+    sources: tuple[Source, ...] = ()
     known_gap: str | None = None
 
     @property
@@ -54,6 +84,7 @@ class Dataset:
 
 
 _PUB, _PRIV, _SENS = Classification.PUBLIC, Classification.PRIVATE, Classification.SENSITIVE
+_REPO_GATE = "telemetry.dashboard.sources._private_repos"
 
 DATASETS: tuple[Dataset, ...] = (
     # Raw capture: owned outside this repo.
@@ -120,16 +151,37 @@ DATASETS: tuple[Dataset, ...] = (
         "guacamayo",
         "telemetry --facts",
         _PUB,
-        derived_from=(
-            "sessions-store",
-            "telemetry-state",
-            "tooling-ledger",
-            "eval-results",
-            "sweeps",
-            "review-findings",
-            "growth",
+        sources=(
+            Source(
+                "sessions-store",
+                Release.MEASURES,
+                "Sums, rates and distributions over sessions, findings, verdicts and git "
+                "activity. Names of tools, skills, models, agents and repos. No prompt, "
+                "reply, command, file path or finding title.",
+                repo_gate=_REPO_GATE,
+            ),
+            Source(
+                "telemetry-state",
+                Release.TEXT,
+                "Loop decisions from actions.jsonl with their reason text, and scope "
+                "decisions. From the hook logs only hook names and counts; from the "
+                "feedback log only the date of the last run.",
+                repo_gate=_REPO_GATE,
+            ),
+            Source(
+                "tooling-ledger",
+                Release.TEXT,
+                "Experiment names, metrics and statuses as written in the ledger.",
+            ),
+            Source("insights-log", Release.COUNT, "The date of the newest insights run."),
+            Source("reflections", Release.COUNT, "How many reflection files exist."),
+            Source("logs", Release.COUNT, "When the scheduled jobs last ran."),
         ),
-        gate="telemetry.repos.publishable",
+        known_gap=(
+            "Text from actions.jsonl and the tooling ledger is published as written; "
+            "nothing checks it for personal detail. Regions retired from injection "
+            "still hold the text they had when they were retired."
+        ),
     ),
 )
 
@@ -144,7 +196,7 @@ def get(name: str) -> Dataset:
 def non_public_sources(dataset: Dataset) -> list[Dataset]:
     """Every non-public dataset `dataset` is computed from, directly or through others."""
     found: dict[str, Dataset] = {}
-    pending = list(dataset.derived_from)
+    pending = [*dataset.derived_from, *(s.name for s in dataset.sources)]
     seen: set[str] = set()
     while pending:
         name = pending.pop()

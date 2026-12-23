@@ -22,8 +22,10 @@ follow it.
 | # | Invariant | Enforced by |
 |---|-----------|-------------|
 | P1 | Private and sensitive datasets are git-ignored and have no tracked files. | `tests/telemetry/test_datasets.py::test_non_public_dataset_is_ignored_and_untracked` |
-| P2 | A tracked file built from non-public data names a gate that exists. | `test_datasets.py::test_public_dataset_built_from_non_public_data_names_a_real_gate` |
-| P3 | Rows about a private repo do not reach a tracked file. | `tests/telemetry/test_repos.py::test_publishable_drops_private_repos_only`, the three privacy tests in `tests/telemetry/test_repo_economics.py`, and `test_datasets.py::test_tracked_dashboard_has_no_private_repo_rows` on the committed page. A new per-repo renderer is not covered until it gets its own test. |
+| P2 | A tracked file built from non-public data says, per source, what it takes: a count, measures or text. No sensitive source is declared as text. | `test_datasets.py::test_public_dataset_declares_what_it_takes_from_each_source`, `test_publication_boundary.py::test_no_sensitive_dataset_is_declared_as_text` |
+| P3 | Rows about a private repo do not reach a tracked file. | `tests/telemetry/test_repos.py::test_publishable_drops_private_repos_only`, the three privacy tests in `tests/telemetry/test_repo_economics.py`, and `test_datasets.py::test_tracked_dashboard_does_not_name_a_private_repo` on the committed page. A new per-repo renderer is not covered until it gets its own test. |
+| P5 | Text from transcripts, identity files, reflections, growth entries, handover notes, plan docs, logs and hook-log context does not reach the page. Only sources declared as text show text. | `tests/telemetry/test_publication_boundary.py`: planted markers, real pipeline, sandbox page. |
+| P6 | Text from a source declared as text (`actions.jsonl` reasons, ledger rows) holds no personal detail. | **Convention.** Nothing reads that text before it is published. |
 | P4 | The portfolio sweep reviews in a throwaway worktree, removes it, and leaves the user's clone with no extra worktree. | `tests/telemetry/test_sweep.py` |
 
 ## Control

@@ -109,8 +109,8 @@ loop: a figure is a claim until you can see what it was computed over.
 | `consistency.py` | Cross-checks derived values against the store |
 | `periods.py` | Date-window helpers (era boundaries, rolling windows) |
 | `gitstore.py` | Git history facts |
-| `repos.py` | `repos.toml` loader + `publishable()` privacy gate |
-| `datasets.py` | Dataset registry: owner, writer, classification (see `docs/architecture/ownership.md`) |
+| `repos.py` | `repos.toml` loader + `publishable()`, which drops rows about private repos |
+| `datasets.py` | Dataset registry: owner, writer, classification, and what the public page takes from each source (see `docs/architecture/ownership.md`) |
 | `sweep.py` | Weekly portfolio sweep: repo state + review of default-branch changes |
 | `sightings.py` | Counts the distinct days each proposal is seen (`proposal-sightings.jsonl`) |
 | `skill_candidates.py` | Repeated tool sequences that could become a skill |

@@ -6,7 +6,7 @@
     <key>Label</key>
     <string>com.wiseer.guacamayo.board</string>
 
-    <!-- Board snapshot every 600s (GUA-118). Runs `uv run telemetry --board` via
+    <!-- Board snapshot every 600s (GUA-118). Runs the telemetry board command via
          telemetry-cron.sh: open issues + PRs + branch facts -> board.json.
          RunAtLoad=true so a reboot repopulates the board immediately rather than
          leaving a 10-minute hole where /wake reads stale (or missing) state.

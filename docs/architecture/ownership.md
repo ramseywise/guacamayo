@@ -9,12 +9,12 @@ the classifications against git.
 
 | Class | Meaning | Rule |
 |-------|---------|------|
-| **Public** | Committed to this public repo | Must be tracked. If it is built from non-public data it must name the gate that strips that data. |
+| **Public** | Committed to this public repo | Must be tracked. If it is built from non-public data it must say, per source, what it takes from it. |
 | **Private** | Work state and telemetry about the user's own repos | Must be git-ignored and untracked. |
-| **Sensitive** | Transcripts, identity files, reflections | Must be git-ignored and untracked, and is never summarised into a public file. |
+| **Sensitive** | Transcripts, identity files, reflections | Must be git-ignored and untracked. A public file may take a count or a measure from it, never its text. |
 
-Derived data takes the classification of its most restricted source unless a gate removes
-that source's content.
+Derived data takes the classification of its most restricted source, unless it takes
+only what the "what the page takes" table below allows.
 
 ## Datasets
 
@@ -40,7 +40,7 @@ that source's content.
 | `repos.toml` | guacamayo | hand-edited | Public |
 | `.sounding/queue.md` | guacamayo | `/meta-dream` | Public |
 | `.sounding/refs` | guacamayo | `/meta-dream` | Public |
-| `docs/dashboard.html` | guacamayo | `telemetry --facts` | Public, gated |
+| `docs/dashboard.html` | guacamayo | `telemetry --facts` | Public, built from non-public data |
 
 ## Ownership rules
 
@@ -53,10 +53,58 @@ that source's content.
   the publish gate reads.
 - **The metacognition loop never writes hooks or settings.** It writes proposals.
 
-## The publish gate
+## What the page takes
 
-`telemetry.repos.publishable(rows)` drops rows whose `repo` is registered as private. A
-tracked file may hold data about a private repo only after a gate has removed it.
+`docs/dashboard.html` is the one public file built from non-public data. The table is the
+prose form of the dashboard's `sources` in `src/telemetry/datasets.py`; a test checks
+that the two agree.
+
+| Source | Takes | What is shown |
+|--------|-------|---------------|
+| `~/workspace/librarian/data/sessions.db` | **measures** | Sums, rates and distributions over sessions, findings, verdicts and git activity. Names of tools, skills, models, agents and repos. No prompt, reply, command, file path or finding title. |
+| `.sounding/telemetry` | **text** | Loop decisions from `actions.jsonl` with their reason text, and scope decisions. From the hook logs only hook names and counts. From the feedback log only the date of the last run. |
+| `.sounding/tooling-ledger.md` | **text** | Experiment names, metrics and statuses as written in the ledger. |
+| `.sounding/insights` | **count** | The date of the newest insights run. |
+| `.sounding/reflections` | **count** | How many reflection files exist. |
+| `logs` | **count** | When the scheduled jobs last ran. |
+
+- **count**: how many files or rows, or the newest date. No text.
+- **measures**: numbers computed over rows, with names of tools, skills, hooks, models and
+  repos. No free text. A skill name comes from a slash command typed in a session, so a
+  made-up command name would be shown.
+- **text**: text from the source is shown as it was written.
+
+Nothing else is a source. The page reads no identity seed, no growth entry, no handover,
+no plan doc and no reflection text. Transcripts reach it only through the store, as
+measures.
+
+### How this is checked
+
+`tests/telemetry/test_publication_boundary.py` writes a marker string into every
+non-public dataset in the repo and into every free-text field of a transcript, builds a
+page with the real pipeline, and searches the page. A marker from a **count** or
+**measures** source must be absent. A marker that is present must come from a source
+declared **text**, and every source declared **text** must show one. A new non-public
+dataset fails the test until it gets a marker.
+
+### What is not checked
+
+- **Text sources are published as written.** No code reads `actions.jsonl` reasons or
+  ledger rows for personal detail. Keeping it out is a convention for whoever writes
+  them: the loops, `/meta-wake` (which records the reason given for accepting or
+  rejecting a proposal) and `/track`.
+- **Retired regions keep their old text.** Regions retired from injection are hidden on
+  the page but still hold what they held when they were retired, including finding
+  titles and experiment histories. The pipeline no longer writes to them.
+- **The Overview would embed an insights report** found at `docs/insights/insights-report.html`.
+  `/meta-insights` writes its report to `.sounding/insights/`, so nothing is embedded
+  today. Moving the report into `docs/` would publish model-written text about sessions.
+
+## The repo gate
+
+`telemetry.dashboard.sources._private_repos()` lists the repos registered private in
+`repos.toml`, and `telemetry.repos.publishable(rows)` drops rows about them. The gate
+does one thing: it keeps a private repo off the page. It does not look for personal text.
 
 ### Where it is applied
 
@@ -67,8 +115,8 @@ tracked file may hold data about a private repo only after a gate has removed it
 | Decision log (rows that target a repo) | `_private_repos()` in `dashboard/` |
 
 Workspace totals (commits, lines, PRs summed over all repos) include private repos. They
-name no repo. `test_tracked_dashboard_has_no_private_repo_rows` reads the committed page
-and fails if a private repo's row appears in it.
+name no repo. `test_tracked_dashboard_does_not_name_a_private_repo` reads the committed
+page and fails if a private repo's name appears anywhere in it.
 
 Versions of `docs/dashboard.html` committed before 2026-12-23 contain a private repo's
 cost and commit figures. They remain in git history.

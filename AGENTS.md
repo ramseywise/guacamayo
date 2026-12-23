@@ -7,14 +7,18 @@ long-term continuity, persistent workflow state, and AI-assisted
 software development. The emerged identity is **Sounding** (2026-07-13,
 Genesis V-15.2).
 
-The repository contains three packages:
+The repository contains three parts:
 - **Identity system** — `.sounding/` seeds + `.claude/skills/` lifecycle skills (no build)
 - **Review package** — `src/review/` deterministic Python driver + 12 review dimensions
 - **Telemetry package** — `src/telemetry/` metrics pipeline + 7-tab dashboard
 
 The canonical architecture description is `docs/architecture/overview.md`, with
 `ownership.md` (who owns and writes each store) and `invariants.md` (the rules and what
-enforces them) beside it. This file summarises them for agents.
+enforces them) beside it. This file summarises them for agents. The longer description of
+the identity system and the loop is `docs/system.md`.
+
+`make demo` builds a sample dashboard from made-up sessions into `data/demo/`. It needs
+no API key, no other repo and no session history, and it never touches `docs/dashboard.html`.
 
 ## Architecture
 
@@ -84,9 +88,9 @@ The metacognition loop runs mostly automatically. One human gate: `/meta-feedbac
 | `/meta-grow` | Mid-session capture — tags growth entries, refreshes dashboard, overwrites handover | `growth/growth.md`, `notes/handover.md` |
 | `/meta-insights` | Auto-spawned — mines sessions.db + hook logs for friction patterns | `.sounding/insights/insights-log.md` |
 | `/meta-feedback` | **Human gate** — verifies insight claims against raw corpus, routes findings | `.sounding/telemetry/feedback-log.md` |
-| `/meta-retro` | Auto after feedback — proposes config diffs; propose-only, never auto-applies | `tooling-ledger.md` |
+| `/meta-retro` | Auto after feedback, or weekly when overdue — proposes config diffs; propose-only, never auto-applies | `.sounding/tooling-ledger.md` |
 | `/meta-dream` | Session close — writes reflection, conditionally synthesizes seeds, tidies indexes | `.sounding/` seeds + logs |
-| `/track` | Any session — adds typed verification row to ledger | `tooling-ledger.md` |
+| `/track` | Any session — adds typed verification row to ledger | `.sounding/tooling-ledger.md` |
 
 **Single-writer rule**: `/meta-grow` captures; `/meta-dream` is the sole transformer of
 identity seeds. Multiple writers produce voice drift and accretion.
@@ -136,3 +140,4 @@ Full tab descriptions in `README.md §The Dashboard`.
 - **Continuity files hold pointers, never copies.** Cross-repo work state lives in per-repo plans or GitHub Issues, read fresh at every wake.
 - **Retrieval-first knowledge access.** Query librarian (`search_wiki` / `read_page`) rather than bulk-loading directories.
 - **The factual session record lives in librarian.** Reflections stay local because they are subjective and identity-bearing.
+- **This repo is public; `.sounding/` is not.** Never `git add -f` anything under it. `docs/dashboard.html` is the one public file built from private data: it may take counts and measures from a private source, and text only from a source declared as text in `src/telemetry/datasets.py`. `tests/telemetry/test_publication_boundary.py` enforces this; a new private dataset fails that test until it is given a marker.

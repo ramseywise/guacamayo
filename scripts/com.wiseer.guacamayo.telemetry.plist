@@ -6,7 +6,7 @@
     <key>Label</key>
     <string>com.wiseer.guacamayo.telemetry</string>
 
-    <!-- Daily telemetry capture (GUA-93). Runs `uv run telemetry --facts` via
+    <!-- Daily telemetry capture (GUA-93). Runs the telemetry facts command via
          telemetry-cron.sh: session JSONL -> data/sessions.db. Daily because local
          JSONL rotates out in ~5 days — a missed window is history lost for good.
          09:00 — before eval-runner (Mon 10:00) so logs don't collide. -->

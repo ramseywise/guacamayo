@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from telemetry.datasets import DATASETS, Classification, non_public_sources
+from telemetry.datasets import DATASETS, Classification, get, non_public_sources
 from telemetry.repos import load_repos
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -51,13 +51,34 @@ def test_public_dataset_is_tracked(dataset) -> None:
 
 
 @pytest.mark.parametrize("dataset", _PUBLIC, ids=lambda d: d.name)
-def test_public_dataset_built_from_non_public_data_names_a_real_gate(dataset) -> None:
+def test_public_dataset_declares_what_it_takes_from_each_source(dataset) -> None:
+    # A source is declared in exactly one place, so the two lists cannot disagree.
+    assert not (dataset.sources and dataset.derived_from)
+    for source in dataset.sources:
+        assert source.takes.strip(), f"{dataset.name} <- {source.name}: say what is taken"
+        if source.repo_gate:
+            module_name, _, attr = source.repo_gate.rpartition(".")
+            assert callable(getattr(importlib.import_module(module_name), attr))
     if not non_public_sources(dataset):
-        assert dataset.gate is None
-        return
-    assert dataset.gate, f"{dataset.name} publishes non-public data with no gate"
-    module_name, _, attr = dataset.gate.rpartition(".")
-    assert callable(getattr(importlib.import_module(module_name), attr))
+        assert dataset.sources == ()
+
+
+def test_repo_gate_reads_visibility_from_the_registry() -> None:
+    # The gate named in the registry is the one the renderers call, and it returns
+    # exactly the repos registered private. What it does to a page is proved in
+    # test_repo_economics.py (per renderer) and test_publication_boundary.py (whole page).
+    from telemetry.dashboard.sources import _private_repos
+
+    assert _private_repos() == {r.name for r in load_repos() if r.visibility == "private"}
+
+
+def test_dashboard_sources_match_the_ownership_doc() -> None:
+    text = OWNERSHIP_DOC.read_text()
+    for source in get("dashboard").sources:
+        path = get(source.name).path
+        row = next((ln for ln in text.splitlines() if ln.startswith(f"| `{path}` | **")), None)
+        assert row is not None, f"no 'what the page takes' row for {path}"
+        assert f"**{source.release.value}**" in row, f"{path}: doc and registry disagree"
 
 
 def test_every_dataset_is_in_the_ownership_doc() -> None:
@@ -66,8 +87,10 @@ def test_every_dataset_is_in_the_ownership_doc() -> None:
     assert missing == []
 
 
-def test_tracked_dashboard_has_no_private_repo_rows() -> None:
+def test_tracked_dashboard_does_not_name_a_private_repo() -> None:
+    # Anywhere on the page: live regions, retired regions and hand-written text.
     html = (REPO_ROOT / "docs" / "dashboard.html").read_text()
     private = [r.name for r in load_repos() if r.visibility == "private"]
-    leaked = [name for name in private if re.search(rf"<td>{re.escape(name)}</td>", html)]
+    assert private, "repos.toml registers no private repo, so this test proves nothing"
+    leaked = [name for name in private if re.search(rf"\b{re.escape(name)}\b", html)]
     assert leaked == []

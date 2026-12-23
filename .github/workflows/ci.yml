@@ -45,3 +45,37 @@ jobs:
             uvx vulture src --min-confidence 60 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The one command the README gives a visitor. Runs from a clean checkout: no API key,
+  # no other repo, no session history.
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --group dev
+      - run: make demo
+      - name: The page was written and holds no failed region
+        run: |
+          test -s data/demo/docs/dashboard.html
+          ! grep -q "could not be computed" data/demo/docs/dashboard.html
+
+  # launchd only exists on macOS, and plutil accepts things a strict XML parser does not
+  # (and the reverse), so the job files are rendered and checked on a Mac as well.
+  launchd-jobs:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Render the job files without loading them
+        run: scripts/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
+      - name: Lint every rendered job file
+        run: |
+          count=0
+          for plist in "$RUNNER_TEMP"/agents/*.plist; do
+            plutil -lint "$plist"
+            count=$((count + 1))
+          done
+          test "$count" -eq 4

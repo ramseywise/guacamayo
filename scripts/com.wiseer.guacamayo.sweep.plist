@@ -6,7 +6,7 @@
     <key>Label</key>
     <string>com.wiseer.guacamayo.sweep</string>
 
-    <!-- Weekly portfolio sweep. Runs `uv run telemetry --sweep` via telemetry-cron.sh:
+    <!-- Weekly portfolio sweep. Runs the telemetry sweep command via telemetry-cron.sh:
          state + code review of every repo in repos.toml -> .sounding/sweeps/<date>.md.
          Mondays 08:00; launchd fires a missed slot on wake, and the script's
          once-per-day stamp stops a double run. No RunAtLoad — a reboot must not start

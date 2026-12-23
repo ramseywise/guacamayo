@@ -23,7 +23,7 @@ competing models.
 | View | Asks | Parts | Used in |
 |------|------|-------|---------|
 | **Layers** | Where does a skill write? | Identity, Process, Execution | `CLAUDE.md`, `AGENTS.md` |
-| **Planes** | Who observes whom? | Workflow, Metacognition, Control engine | `README.md`, `docs/three-planes.svg` |
+| **Planes** | Who observes whom? | Workflow, Metacognition, Control engine | `docs/system.md`, `docs/three-planes.svg` |
 | **Data flow** | Where does a number come from? | Capture, Observe, Understand, Improve | this page |
 
 How they line up:
