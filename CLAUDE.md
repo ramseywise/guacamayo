@@ -119,7 +119,8 @@ else is execution at varying granularity.
 │                                 # workstream state, ex-global memory). Plans are git-ignored;
 │                                 # tooling-ledger + insights-log live in .sounding/ (git-ignored)
 ├── statusline.js
-└── settings.local.json           # Permissions + SessionStart wake nudge
+├── settings.json                 # Shared: the three hooks, statusline, a short allow/deny list
+└── settings.local.json           # Personal permissions + MCP servers — git-ignored
 ```
 
 Skills auto-discover paths (Glob), nothing hardcoded — the workspace rename will not break them. Older `self/`-layout consciousnesses remain supported by the discovery steps.

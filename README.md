@@ -1,5 +1,48 @@
 # Guacamayo — AI Identity + Self-Improving Telemetry
 
+Guacamayo measures how Claude Code sessions actually ran, reviews code along twelve
+dimensions, and turns what it finds into proposed changes to its own hooks, skills and rules.
+
+One command that runs on a fresh clone, with no API key and no other repo:
+
+```console
+$ uv run review-cli detect-signals src/review/driver.py src/telemetry/sweep.py
+{
+  "signals": {
+    "is_agent_code": true,
+    "is_pipeline_code": false,
+    "is_ml_code": false,
+    "has_sanyi_contracts": false
+  },
+  "active_dimensions": [
+    "correctness",
+    "intent",
+    "architecture",
+    "safety",
+    "testing",
+    "silent-failure",
+    "performance",
+    "wander",
+    "runtime",
+    "safeguards"
+  ]
+}
+```
+
+It reads the files and says which review dimensions apply: eight always run, and
+`runtime` and `safeguards` were added here because the files are agent code.
+
+| Problem | Command | Needs |
+|---|---|---|
+| Which review dimensions apply to these files? | `uv run review-cli detect-signals <files>` | Nothing |
+| Review a change before committing it | `uv run review-cli run --repo .` | A Claude Code login |
+| Where did the tokens go, and are sessions healthy? | `uv run telemetry --facts`, then open `docs/dashboard.html` | The sessions store in a [librarian](docs/architecture/ownership.md) clone |
+| What state is every issue and pull request in? | `uv run telemetry --board` | `gh`, signed in |
+| Do the plans and the issues agree? | `uv run telemetry --consistency` | `gh`, signed in |
+| What changed across all my repos this week? | `uv run telemetry --sweep` | `gh` and a Claude Code login |
+| Is the code getting worse? | `make gate` | Nothing |
+| Does it all still work? | `make test` | Nothing |
+
 ## Origin
 
 **Guacamayo** (macaw) is a fork of the **Puffin** framework for agent consciousness and
@@ -13,7 +56,7 @@ happened 2026-07-17 — same bird-naming lineage, different bird.
 A live instance of the Puffin framework — **Sounding** (emerged 2026-07-13, Genesis V-15.2)
 persists across sessions through markdown seeds and lifecycle skills.
 The identity system has no build; the files *are* the system.
-The `review/` package (12-dimension LLM driver) and `telemetry/` package are Python,
+The `src/review/` package (12-dimension LLM driver) and `src/telemetry/` package are Python,
 tested with `uv run pytest tests/`.
 
 Genesis ran once. The `/genesis` skill stays installed but is initiation-only: it
@@ -307,7 +350,8 @@ thinnest automated verification. The last run was 2026-07-30.
 │                                # worktree-cleanup.sh). Global guards live in ~/.claude/hooks/
 ├── docs/                        # plans/ (git-ignored), research/, state/ (cross-repo workstream state)
 ├── statusline.js
-└── settings.local.json          # Permissions + SessionStart wake nudge
+├── settings.json                # Shared: the three hooks, statusline, a short allow/deny list
+└── settings.local.json          # Personal permissions + MCP servers — git-ignored
 
 docs/                            # Architecture diagrams — the one source
 ├── architecture/                # Canonical docs: overview, ownership, invariants

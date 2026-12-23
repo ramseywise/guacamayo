@@ -14,7 +14,9 @@ concurrency:
 
 jobs:
   ci:
-    uses: ramseywise/galactus/.github/workflows/python-ci.yml@main
+    # Pinned to a commit, not @main, so a change in galactus cannot change this build
+    # unreviewed. To update: gh api repos/ramseywise/galactus/commits/main --jq .sha
+    uses: ramseywise/galactus/.github/workflows/python-ci.yml@fa55d913a6b7b8bc78a54ca6fba81547ebce9243  # main, 2026-11-05
     with:
       lint-paths: "src/review src/telemetry tests scripts"
       test-command: "uv run pytest tests/ -q"
