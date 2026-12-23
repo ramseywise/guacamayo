@@ -115,7 +115,7 @@ propose/mutate boundary moves only on logged acceptance-rate evidence.
 `src/telemetry/signals.py` — signal registry (69 declared, 30 with resolvers). Signals feed
 dashboard tiles and the insights engine.
 
-`src/telemetry/dashboard.py` — renders the 7-tab HTML dashboard:
+`src/telemetry/dashboard/` — renders the 7-tab HTML dashboard:
 - **Overview**: system architecture, three-layer diagram
 - **Cost & Efficiency**: cost trends, cache hit rate, repo effort vs outcome
 - **Session Health**: token economics, session frequency, compaction rate

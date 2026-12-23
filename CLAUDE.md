@@ -207,7 +207,7 @@ the cron mode unsets `ANTHROPIC_API_KEY`.
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.
 
-**Signal registry.** `src/telemetry/signals.py` declares 69 signal names (32 `Signal()` entries + 37 `_UNOBSERVABLE`), 30 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard.py`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
+**Signal registry.** `src/telemetry/signals.py` declares 69 signal names (32 `Signal()` entries + 37 `_UNOBSERVABLE`), 30 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
 
 ---
 

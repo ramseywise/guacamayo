@@ -63,8 +63,8 @@ tracked file may hold data about a private repo only after a gate has removed it
 | Rendered content | Gate |
 |------------------|------|
 | Review findings | `publishable()` in `__main__.py` |
-| Repo effort table (cost and commits per repo) | `_private_repos()` in `dashboard.py` |
-| Decision log (rows that target a repo) | `_private_repos()` in `dashboard.py` |
+| Repo effort table (cost and commits per repo) | `_private_repos()` in `dashboard/` |
+| Decision log (rows that target a repo) | `_private_repos()` in `dashboard/` |
 
 Workspace totals (commits, lines, PRs summed over all repos) include private repos. They
 name no repo. `test_tracked_dashboard_has_no_private_repo_rows` reads the committed page

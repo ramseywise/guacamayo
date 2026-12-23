@@ -76,7 +76,7 @@ signals.all_signals()  # every declared signal, sorted — the authoring surface
 signals.resolve("name")  # → Signal or None
 ```
 
-## Metric fences — `dashboard.py`
+## Metric fences — `dashboard/`
 
 A signal whose input column is sparsely populated must declare its frame rather than
 silently averaging over rows where the column is null. Two fences exist:
@@ -98,7 +98,7 @@ loop: a figure is a claim until you can see what it was computed over.
 | `factstore.py` | SQLite read/write for the session fact store (upsert on `session_id`) |
 | `sessions.py` | Transcript parsing → session facts |
 | `signals.py` | Signal registry: declarations, states, resolvers |
-| `dashboard.py` | 7-tab HTML renderer + metric fences + marker-region injection |
+| `dashboard/` | 7-tab HTML renderer + metric fences. `inject.py` holds the markers and the safe write; `registry.py` is the one table of regions |
 | `board.py` | GitHub issue state → `board.json` (atomic write) |
 | `evaluator.py` | Autonomous-dispatch proposals (GUA-119) → `proposed_actions[]` |
 | `actions.py` | Accept/reject decisions → `actions.jsonl` |

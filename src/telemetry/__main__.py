@@ -12,15 +12,12 @@ Ported from ramseywise/librarian tools/cartographer/__main__.py:147-458 (`_run_f
 
 from __future__ import annotations
 
-import functools
 import json
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from telemetry.signals import SignalSources
 
 from telemetry.log_config import configure_logging
@@ -92,43 +89,6 @@ def _list_repos() -> None:
     """Print `name<TAB>path` per governed repo, for bash callers (hygiene.sh)."""
     for repo in load_repos():
         print(f"{repo.name}\t{repo.path}")
-
-
-# Regions the v2 board declares but no longer displays. Context Health ends at tool
-# failures there, and the windowed COST-EFFICIENCY region absorbed the token/KPI cards.
-# v1 still renders all six, so the renderers stay wired; only the v2 injection skips
-# them. The markers stay declared on v2 (parked in the hidden block) so the
-# board-completeness test still passes, but nothing is ever written into them.
-_V2_RETIRED_REGIONS: frozenset[str] = frozenset(
-    {
-        "CONTEXT-ORCHESTRATION",
-        "SUBAGENT-WINDOWS",
-        "INSIGHTS-CONTEXT",
-        "INPUT-TOKENS",
-        "TOKEN-GRID",
-        "INSIGHTS-KPI",
-        "INSIGHTS-COST",
-    }
-)
-
-# Hidden-region audit (GUA-154, 2026-08-19): the eight display:none attic regions,
-# each labeled dup/superseded/moved by its own data-hidden attribute, are retired
-# from injection on the canonical dashboard. Their bodies were blanked once; the
-# markers stay declared so the completeness test holds. Verdict trajectories are
-# preserved as a JSON sink (verdict-trajectories.json) instead of a 225KB hidden
-# table. Un-retiring = remove from this set; the next run re-fills the region.
-RETIRED_REGIONS: frozenset[str] = frozenset(
-    {
-        "VERDICT-TRAJECTORIES",
-        "FRICTION-REGROUP",
-        "EXPERIMENTS-LIFECYCLE",
-        "REVIEW-FINDINGS",
-        "SKILL-EVALS",
-        "LOOP",
-        "RETRO",
-        "AUTOMATED-ACTIONS",
-    }
-)
 
 
 # Every governed repo, from repos.toml — the one list (see telemetry/repos.py). A repo
@@ -1229,50 +1189,16 @@ def _run_facts() -> None:
     render_errors: dict[str, str] = {}
     if not args.no_inject:
         _assert_store_fresh(store)
-        from telemetry.actions import read_actions
         from telemetry.dashboard import (
             inject_regions,
             parse_actions_log,
             parse_eval_results,
             parse_findings,
             parse_ledger,
-            render_automated_actions_region,
-            render_cadence_region,
-            render_context_health_kpi_region,
-            render_context_orchestration_card,
-            render_cost_efficiency_region,
-            render_data_block_region,
-            render_decision_log_region,
-            render_eval_results_region,
-            render_experiments_region,
-            render_failure_kinds_region,
-            render_friction_regroup_card,
-            render_harness_region,
-            render_input_tokens_card,
-            render_insights_kpi_region,
-            render_insights_region,
-            render_insights_tab_region,
-            render_loop_closure_card,
-            render_loop_region,
-            render_measurement_gap_region,
-            render_pipeline_health_region,
-            render_plane_counts_regions,
             render_regions,
-            render_retro_region,
-            render_review_findings_region,
-            render_runway_region,
-            render_scope_decisions_region,
-            render_session_context_region,
-            render_session_health_region,
-            render_skill_economics_card,
-            render_subagent_windows_card,
-            render_token_grid_region,
-            render_tool_trends_card,
-            render_verdict_trajectories_region,
         )
+        from telemetry.dashboard.registry import RegionInputs, build_renderers
         from telemetry.factstore import read_verdicts
-        from telemetry.gitstore import read_issues
-        from telemetry.loop import collect_plan_docs
 
         ctx_path = Path(args.context_dashboard).expanduser()
         if ctx_path.exists():
@@ -1295,98 +1221,23 @@ def _run_facts() -> None:
                 parse_actions_log(actions_log_path) if actions_log_path.exists() else None
             )
 
-            @functools.cache
-            def plane_counts() -> dict[str, str]:
-                return render_plane_counts_regions(
-                    store,
-                    consistency_path=Path(args.actions_log).expanduser().parent
-                    / "consistency.json",
-                    experiments=experiments or None,
-                    ledger_log_path=Path(args.ledger_log).expanduser()
-                    if args.ledger_log
-                    else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md",
-                    reflections_dir=repo_root / ".sounding" / "reflections",
-                    hook_log=Path(args.hook_log).expanduser(),
-                )
-
-            renderers: dict[str, Callable[[], str]] = {
-                "REVIEW-FINDINGS": lambda: render_review_findings_region(review_findings),
-                "EXPERIMENTS-LIFECYCLE": lambda: render_experiments_region(
-                    experiments or None, store
-                ),
-                "LOOP-CLOSURE": lambda: render_loop_closure_card(
-                    Path(args.ledger_log).expanduser()
-                    if args.ledger_log
-                    else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md"
-                ),
-                "PIPELINE-HEALTH": lambda: render_pipeline_health_region(
-                    store,
-                    sounding_root=Path(args.ledger).expanduser().parent,
-                ),
-                "SCOPE-DECISIONS": lambda: render_scope_decisions_region(
-                    Path(args.actions_log).expanduser().parent / "scope-decisions.jsonl"
-                ),
-                "INPUT-TOKENS": lambda: render_input_tokens_card(store),
-                "SKILL-ECONOMICS": lambda: render_skill_economics_card(store),
-                "TOOL-TRENDS": lambda: render_tool_trends_card(store),
-                "FAILURE-KINDS": lambda: render_failure_kinds_region(store),
-                "FRICTION-REGROUP": lambda: render_friction_regroup_card(store),
-                "SKILL-EVALS": lambda: render_eval_results_region(eval_results),
-                "LOOP": lambda: render_loop_region(
-                    collect_plan_docs(Path(args.plans_root).expanduser()),
-                    read_issues(store),
-                ),
-                "AUTOMATED-ACTIONS": lambda: render_automated_actions_region(action_records),
-                "SUBAGENT-WINDOWS": lambda: render_subagent_windows_card(store),
-                "INSIGHTS-KPI": lambda: render_insights_kpi_region(store),
-                "SESSION-HEALTH": lambda: render_session_health_region(store),
-                "SESSION-CONTEXT": lambda: render_session_context_region(store),
-                "COST-EFFICIENCY": lambda: render_cost_efficiency_region(store),
-                "CONTEXT-HEALTH-KPI": lambda: render_context_health_kpi_region(store),
-                "TOKEN-GRID": lambda: render_token_grid_region(store),
-                "INSIGHTS-COST": lambda: render_insights_tab_region(
-                    ctx_path.parent / "insights" / "insights-report.html", "cost"
-                ),
-                "INSIGHTS-CONTEXT": lambda: render_insights_tab_region(
-                    ctx_path.parent / "insights" / "insights-report.html", "context"
-                ),
-                "CONTEXT-ORCHESTRATION": lambda: render_context_orchestration_card(store),
-                "RETRO": lambda: render_retro_region(
-                    findings=review_findings,
-                    experiments=experiments or None,
-                    verdict_rows=read_verdicts(store),
-                    store=store,
-                ),
-                "OVERVIEW": lambda: render_insights_region(
-                    ctx_path.parent / "insights" / "insights-report.html",
-                    today=datetime.now(UTC).date().isoformat(),
-                ),
-                "VERDICT-TRAJECTORIES": lambda: render_verdict_trajectories_region(
-                    read_verdicts(store)
-                ),
-                "MEASUREMENT-GAP": lambda: render_measurement_gap_region(read_verdicts(store)),
-                "HARNESS": lambda: render_harness_region(
-                    repo_root / "logs", Path(args.hook_log).expanduser(), store
-                ),
-                "RUNWAY": lambda: render_runway_region(experiments or None, store),
-                "DECISION-LOG": lambda: render_decision_log_region(read_actions(actions_log_path)),
-                "CADENCE": lambda: render_cadence_region(
-                    Path(args.ledger_log).expanduser()
-                    if args.ledger_log
-                    else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md",
-                    experiments or None,
-                ),
-                "PLANE-COUNTS-WORK": lambda: plane_counts()["PLANE-COUNTS-WORK"],
-                "PLANE-COUNTS-META": lambda: plane_counts()["PLANE-COUNTS-META"],
-                "PLANE-COUNTS-CONTROL": lambda: plane_counts()["PLANE-COUNTS-CONTROL"],
-                "DATA-BLOCK": lambda: render_data_block_region(store),
-            }
-            # V2 retired regions are always stripped — dashboard.html is the v2 board.
-            renderers = {k: v for k, v in renderers.items() if k not in _V2_RETIRED_REGIONS}
-            # GUA-154: retired attic regions are never injected; trajectories go to
-            # the JSON sink below instead of a hidden 225KB table.
-            renderers = {k: v for k, v in renderers.items() if k not in RETIRED_REGIONS}
-            regions, render_errors = render_regions(renderers)
+            inputs = RegionInputs(
+                store=store,
+                page=ctx_path,
+                repo_root=repo_root,
+                ledger=ledger_path,
+                ledger_log=ledger_log_path,
+                actions_log=actions_log_path,
+                hook_log=Path(args.hook_log).expanduser(),
+                plans_root=Path(args.plans_root).expanduser(),
+                today=datetime.now(UTC).date().isoformat(),
+                experiments=experiments,
+                review_findings=review_findings,
+                eval_results=eval_results,
+                action_records=action_records,
+            )
+            # Retired regions are left out by the registry, so nothing is injected into them.
+            regions, render_errors = render_regions(build_renderers(inputs))
             injected = inject_regions(ctx_path, regions)
             print(f"Region injection: {injected}")
 
