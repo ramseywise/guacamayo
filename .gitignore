@@ -2,6 +2,8 @@
 claude-companion/
 .claude/worktrees/
 .claude/docs/
+# Personal Claude Code settings stay local. The shared ones are .claude/settings.json.
+.claude/settings.local.json
 __pycache__/
 *.pyc
 *.egg-info/

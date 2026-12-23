@@ -337,68 +337,6 @@ def read_branches(store: Path, repo: str | None = None) -> list[dict[str, Any]]:
         conn.close()
 
 
-def collect_branches(
-    repo_path: Path, repo_name: str, store: Path | None = None
-) -> list[dict[str, Any]]:
-    """Branch facts for one repo derived from remote refs + stored PR data.
-
-    Runs `git fetch --prune` first because remote refs may be stale (no prior
-    fetch in the collection pipeline — confirmed in plan refinement notes).
-    `store` is used only to load existing PR rows for the head_ref join; pass
-    None when the caller has already loaded them separately.
-    """
-    # Fetch so remote refs are current before reading them.
-    _run(["git", "-C", str(repo_path), "fetch", "--prune", "--quiet"], repo_path)
-
-    raw = _run(
-        [
-            "git",
-            "-C",
-            str(repo_path),
-            "branch",
-            "-r",
-            "--format=%(refname:short)|%(objectname:short)",
-        ],
-        repo_path,
-    )
-    if not raw.strip():
-        return []
-
-    # Build a lookup from head_ref (branch name) → PR row using stored PR data.
-    pr_by_head_ref: dict[str, dict[str, Any]] = {}
-    if store is not None:
-        for pr in read_prs(store):
-            hr = pr.get("head_ref") or ""
-            if hr:
-                pr_by_head_ref[hr] = pr
-
-    rows = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or "|" not in line:
-            continue
-        ref, sha = line.split("|", 1)
-        # ref is like "origin/main" or "origin/HEAD -> origin/main"
-        if "HEAD" in ref:
-            continue
-        # Strip the "origin/" prefix.
-        if ref.startswith("origin/"):
-            name = ref[len("origin/") :]
-        else:
-            name = ref
-        matched_pr = pr_by_head_ref.get(name)
-        rows.append(
-            {
-                "repo": repo_name,
-                "name": name,
-                "merged": int(matched_pr["merged"]) if matched_pr else 0,
-                "pr_number": matched_pr["number"] if matched_pr else None,
-                "head_sha": sha,
-            }
-        )
-    return rows
-
-
 def upsert_branches(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> int:
     """INSERT OR REPLACE branch rows using an already-open connection."""
     if not rows:
@@ -438,7 +376,7 @@ def refresh(workspace: Path, store: Path, since: str = "2026-04-01") -> tuple[in
         repo_pr_rows = collect_prs(repo.name)
         pr_rows.extend(repo_pr_rows)
         issue_rows.extend(collect_issues(repo.name))
-        # collect_branches must run after collect_prs so the head_ref join uses
+        # Branch collection must run after collect_prs so the head_ref join uses
         # fresh PR data. We pass the in-memory rows directly rather than re-reading
         # the store to avoid a round-trip between upsert and the branch join.
         # Build a temporary head_ref lookup from the just-collected rows.
@@ -460,7 +398,7 @@ def refresh(workspace: Path, store: Path, since: str = "2026-04-01") -> tuple[in
 def _collect_branches_with_prs(
     repo_path: Path, repo_name: str, pr_by_head_ref: dict[str, dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Internal helper: collect_branches without a store round-trip."""
+    """Branch facts for one repo, joined to already-loaded PR rows by head ref."""
     _run(["git", "-C", str(repo_path), "fetch", "--prune", "--quiet"], repo_path)
     raw = _run(
         [

@@ -6,7 +6,7 @@
     <key>Label</key>
     <string>com.wiseer.guacamayo.board</string>
 
-    <!-- Board snapshot every 600s (GUA-118). Runs `uv run telemetry --board` via
+    <!-- Board snapshot every 600s (GUA-118). Runs the telemetry board command via
          telemetry-cron.sh: open issues + PRs + branch facts -> board.json.
          RunAtLoad=true so a reboot repopulates the board immediately rather than
          leaving a 10-minute hole where /wake reads stale (or missing) state.
@@ -14,12 +14,12 @@
          facts loss is irreversible (JSONL rotates in ~5 days); board loss is not. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/ramsey-wise/workspace/guacamayo/scripts/telemetry-cron.sh</string>
+        <string>__REPO__/scripts/telemetry-cron.sh</string>
         <string>board</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo</string>
+    <string>__REPO__</string>
 
     <key>EnvironmentVariables</key>
     <dict>
@@ -31,10 +31,10 @@
     <integer>600</integer>
 
     <key>StandardOutPath</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo/logs/board-launchd.log</string>
+    <string>__REPO__/logs/board-launchd.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo/logs/board-launchd.err</string>
+    <string>__REPO__/logs/board-launchd.err</string>
 
     <key>RunAtLoad</key>
     <true/>
@@ -42,8 +42,7 @@
 </plist>
 <!-- INSTALL (Ramsey's step — not done by the agent):
      mkdir -p ~/workspace/guacamayo/logs
-     cp scripts/com.wiseer.guacamayo.board.plist ~/Library/LaunchAgents/
-     launchctl load ~/Library/LaunchAgents/com.wiseer.guacamayo.board.plist
+     scripts/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
 
      To run immediately after install (forces first board.json write):
      launchctl start com.wiseer.guacamayo.board

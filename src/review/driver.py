@@ -859,6 +859,192 @@ def _failed_result(result: DriverResult) -> DriverResult:
     return result
 
 
+_LINT_SKIPS = {
+    "not_detected": "no static analysis tool detected",
+    "tool_unavailable": "tool configured but not installed",
+}
+
+
+def _lint_dispatch_entry(sa_result: StaticAnalysisResult) -> ReporterDispatchEntry:
+    """The LINT row of the dispatch table. Its status never feeds exit_code (OQ2)."""
+    if sa_result.status in _LINT_SKIPS:
+        return ReporterDispatchEntry(
+            reporter=Reporter.LINT, status="skipped", skip_reason=_LINT_SKIPS[sa_result.status]
+        )
+    if sa_result.status == "failed":
+        return ReporterDispatchEntry(
+            reporter=Reporter.LINT,
+            status="failed",
+            skip_reason=sa_result.detail or "static analysis failed",
+        )
+    return ReporterDispatchEntry(reporter=Reporter.LINT, status="completed")
+
+
+async def _settle_dimension(
+    dim: str,
+    raw: list[dict] | ScanError,
+    files: list[str],
+    config: DriverConfig,
+) -> tuple[list[ReviewFinding], ScanError | None, ReporterDispatchEntry]:
+    """Validate one dimension's scan output, with one repair round-trip.
+
+    Returns the findings to keep, the error if the dimension failed, and its dispatch row.
+    """
+    # Indexed, not .get(): an unmapped dimension is a wiring bug, and a None here
+    # surfaces as a confusing Pydantic error on the non-optional reporter field.
+    reporter = _DIMENSION_TO_REPORTER[dim]
+
+    def failed(reason: str) -> ReporterDispatchEntry:
+        return ReporterDispatchEntry(reporter=reporter, status="failed", skip_reason=reason)
+
+    if isinstance(raw, ScanError):
+        raw.dimension = dim
+        kept = _validate_findings(raw.findings, reporter)[0]
+        return kept, raw, failed(f"{raw.subtype}: {raw.detail[:120]}")
+
+    findings, dim_errors = _validate_findings(raw, reporter)
+    if dim_errors:
+        # One repair round-trip
+        print(
+            f"[driver] {dim}: {len(dim_errors)} validation error(s), attempting repair",
+            file=sys.stderr,
+        )
+        repaired_raw = await _repair_scan(dim, files, config, "\n".join(dim_errors[:5]))
+        if isinstance(repaired_raw, ScanError):
+            repaired_raw.dimension = dim
+            return [], repaired_raw, failed(f"repair failed: {repaired_raw.subtype}")
+
+        # Re-validate repaired findings. The repair re-scans the same files in full,
+        # so its output replaces pass 1 rather than adding to it — appending would
+        # double every finding that was already valid before the repair.
+        findings, repair_errors = _validate_findings(repaired_raw, reporter)
+        if repair_errors:
+            scan_err = ScanError(
+                dimension=dim,
+                subtype="validation_error",
+                detail="\n".join(repair_errors[:5]),
+            )
+            return [], scan_err, failed("validation failed after repair")
+
+    return findings, None, ReporterDispatchEntry(reporter=reporter, status="completed")
+
+
+def _persist_sweep(
+    config: DriverConfig, findings: list[ReviewFinding], dimensions: list[str]
+) -> Path:
+    """Write this run's sweep record beside earlier ones, never overwriting a same-day file."""
+    repo_name = config.repo.name
+    date_str = datetime.datetime.now(tz=datetime.UTC).date().isoformat()
+    record = SweepRecord(
+        repo=repo_name,
+        sweep_date=date_str,
+        findings=[finding_to_sweep_finding(f) for f in findings],
+        model=config.model,
+        prompt_version=_prompt_version(config, dimensions),
+        commit=_reviewed_commit(config.repo),
+    )
+    target = config.reviews_dir / f"{repo_name}-{date_str}.json"
+    counter = 1
+    while target.exists():
+        target = config.reviews_dir / f"{repo_name}-{date_str}-{counter}.json"
+        counter += 1
+    save_sweep(record, target)
+    print(f"[driver] sweep saved: {target}", file=sys.stderr)
+    return target
+
+
+def _trend_markdown(config: DriverConfig) -> str:
+    """Trend against the previous sweep (the one before the one just written), or ""."""
+    candidates = sorted(
+        config.reviews_dir.glob(f"{config.repo.name}-*.json"),
+        key=lambda p: p.stat().st_mtime,
+    )
+    if len(candidates) < 2:
+        return ""
+    prev_sweep = load_sweep(candidates[-2])
+    curr_sweep = load_sweep(candidates[-1])
+    if not (prev_sweep and curr_sweep):
+        return ""
+    return render_trend_report(build_trend_report(prev_sweep, curr_sweep))
+
+
+def _build_report(
+    result: DriverResult,
+    merged_findings: list[ReviewFinding],
+    n_files: int,
+    n_dimensions: int,
+) -> ReviewReport:
+    """Derive the verdict and assemble the report model from the merged findings."""
+    # Verdict: single implementation in review/verdict.py. Two exclusions:
+    # 1. Wander — questions by construction, counting them makes approve unreachable.
+    # 2. Pre-existing — file not touched by this branch; never blocks merge.
+    #    adjacent and unknown findings ARE counted: adjacent means the file was touched
+    #    (the branch may have context around a real problem), and unknown means
+    #    attribution could not be determined — an undeterminable finding must not
+    #    silently stop blocking (tri-state rule from telemetry/consistency.py).
+    verdict_findings = [
+        f
+        for f in merged_findings
+        if f.reporter != Reporter.WANDER and f.attribution != Attribution.PRE_EXISTING
+    ]
+    merge_decision = derive_merge_decision(
+        verdict_findings,
+        dispatch_failed=bool(result.errors),
+        has_rejected=bool(result.rejected),
+    )
+    # Findings included in the main report (non-pre-existing). Pre-existing are
+    # rendered under their own heading and never contribute to the verdict.
+    report_findings = [f for f in merged_findings if f.attribution != Attribution.PRE_EXISTING]
+    n_pre_existing = len(merged_findings) - len(report_findings)
+    return ReviewReport(
+        findings=report_findings,
+        merge_decision=merge_decision,
+        reporter_dispatch=result.dispatch,
+        overall_understanding=(
+            f"Driver run over {n_files} file(s), "
+            f"{n_dimensions} dimension(s). "
+            f"{len(merged_findings)} finding(s) after dedup "
+            f"({n_pre_existing} pre-existing, not in verdict)."
+        ),
+        dod_assessment=(
+            "All validation gates passed."
+            if not result.errors
+            else f"{len(result.errors)} dimension(s) failed validation."
+        ),
+    )
+
+
+def _report_data(
+    config: DriverConfig,
+    result: DriverResult,
+    report: ReviewReport,
+    merged_findings: list[ReviewFinding],
+    n_files: int,
+) -> dict[str, Any]:
+    """Everything the renderer needs: the report plus the sections outside the verdict."""
+    data: dict[str, Any] = {
+        **report.model_dump(),
+        "wander_questions": [
+            f.claim.observation for f in merged_findings if f.reporter == Reporter.WANDER
+        ],
+        "repo": str(config.repo),
+        "diff_scope": f"{n_files} file(s)",
+        "pre_existing_findings": [
+            f.model_dump() for f in merged_findings if f.attribution == Attribution.PRE_EXISTING
+        ],
+        "rejected_findings": [
+            f"{f.id} {f.claim.title} (cites "
+            + ", ".join(f"{c.path}:{c.start_line or '-'}" for c in f.location.files)
+            + ")"
+            for f in result.rejected
+        ],
+    }
+    # Static analysis result — passed separately from findings so it never enters dedup
+    if result.static_analysis is not None:
+        data["static_analysis"] = result.static_analysis.model_dump()
+    return data
+
+
 async def _run_review_async(
     config: DriverConfig,
     scan_fn: ScanFn,
@@ -878,39 +1064,9 @@ async def _run_review_async(
     dimensions = active_dimensions(signals)
 
     # --- Stage 1b: static analysis (Layer 1) — deterministic, never blocks dispatch ---
-    sa_result: StaticAnalysisResult | None = None
     if config.static_analysis:
-        sa_result = run_static_analysis(config.repo, files)
-        result.static_analysis = sa_result
-        # Append LINT dispatch entry; status never feeds exit_code (OQ2)
-        if sa_result.status == "not_detected":
-            result.dispatch.append(
-                ReporterDispatchEntry(
-                    reporter=Reporter.LINT,
-                    status="skipped",
-                    skip_reason="no static analysis tool detected",
-                )
-            )
-        elif sa_result.status == "tool_unavailable":
-            result.dispatch.append(
-                ReporterDispatchEntry(
-                    reporter=Reporter.LINT,
-                    status="skipped",
-                    skip_reason="tool configured but not installed",
-                )
-            )
-        elif sa_result.status == "failed":
-            result.dispatch.append(
-                ReporterDispatchEntry(
-                    reporter=Reporter.LINT,
-                    status="failed",
-                    skip_reason=sa_result.detail or "static analysis failed",
-                )
-            )
-        else:
-            result.dispatch.append(
-                ReporterDispatchEntry(reporter=Reporter.LINT, status="completed")
-            )
+        result.static_analysis = run_static_analysis(config.repo, files)
+        result.dispatch.append(_lint_dispatch_entry(result.static_analysis))
 
     # --- Stage 2: concurrent dimension scans ---
     print(
@@ -923,73 +1079,12 @@ async def _run_review_async(
     # --- Stage 3: validate + repair ---
     all_findings: list[ReviewFinding] = []
     errors: list[ScanError] = []
-
     for dim, raw in zip(dimensions, scan_results, strict=True):
-        # Indexed, not .get(): an unmapped dimension is a wiring bug, and a None here
-        # surfaces as a confusing Pydantic error on the non-optional reporter field.
-        reporter = _DIMENSION_TO_REPORTER[dim]
-
-        if isinstance(raw, ScanError):
-            raw.dimension = dim
-            errors.append(raw)
-            result.dispatch.append(
-                ReporterDispatchEntry(
-                    reporter=reporter,
-                    status="failed",
-                    skip_reason=f"{raw.subtype}: {raw.detail[:120]}",
-                )
-            )
-            all_findings.extend(_validate_findings(raw.findings, reporter)[0])
-            continue
-
-        dim_findings, dim_errors = _validate_findings(raw, reporter)
-
-        if dim_errors:
-            # One repair round-trip
-            error_summary = "\n".join(dim_errors[:5])
-            print(
-                f"[driver] {dim}: {len(dim_errors)} validation error(s), attempting repair",
-                file=sys.stderr,
-            )
-            repaired_raw = await _repair_scan(dim, files, config, error_summary)
-
-            if isinstance(repaired_raw, ScanError):
-                repaired_raw.dimension = dim
-                errors.append(repaired_raw)
-                result.dispatch.append(
-                    ReporterDispatchEntry(
-                        reporter=reporter,
-                        status="failed",
-                        skip_reason=f"repair failed: {repaired_raw.subtype}",
-                    )
-                )
-                continue
-
-            # Re-validate repaired findings. The repair re-scans the same files in full,
-            # so its output replaces pass 1 rather than adding to it — appending would
-            # double every finding that was already valid before the repair.
-            repaired_findings, repair_errors = _validate_findings(repaired_raw, reporter)
-
-            if repair_errors:
-                scan_err = ScanError(
-                    dimension=dim,
-                    subtype="validation_error",
-                    detail="\n".join(repair_errors[:5]),
-                )
-                errors.append(scan_err)
-                result.dispatch.append(
-                    ReporterDispatchEntry(
-                        reporter=reporter,
-                        status="failed",
-                        skip_reason="validation failed after repair",
-                    )
-                )
-                continue
-
-            dim_findings = repaired_findings
-
-        all_findings.extend(dim_findings)
-        result.dispatch.append(ReporterDispatchEntry(reporter=reporter, status="completed"))
+        kept, error, entry = await _settle_dimension(dim, raw, files, config)
+        all_findings.extend(kept)
+        result.dispatch.append(entry)
+        if error is not None:
+            errors.append(error)
 
     result.errors = errors
     all_findings, result.rejected = split_by_location(all_findings, config.repo)
@@ -1011,118 +1106,28 @@ async def _run_review_async(
     merged_findings = attribute_findings(merged_findings, config.repo)
 
     # --- Stage 5: fingerprint + sweep persistence ---
-    sweep_path: Path | None = None
-    date_str = datetime.datetime.now(tz=datetime.UTC).date().isoformat()
-    repo_name = config.repo.name
     if config.save_sweep:
-        record = SweepRecord(
-            repo=repo_name,
-            sweep_date=date_str,
-            findings=[finding_to_sweep_finding(f) for f in merged_findings],
-            model=config.model,
-            prompt_version=_prompt_version(config, dimensions),
-            commit=_reviewed_commit(config.repo),
-        )
-        base = config.reviews_dir / f"{repo_name}-{date_str}.json"
-        target = base
-        counter = 1
-        while target.exists():
-            target = config.reviews_dir / f"{repo_name}-{date_str}-{counter}.json"
-            counter += 1
-        save_sweep(record, target)
-        sweep_path = target
-        result.sweep_path = sweep_path
-        print(f"[driver] sweep saved: {sweep_path}", file=sys.stderr)
+        result.sweep_path = _persist_sweep(config, merged_findings, dimensions)
 
     # --- Stage 5b: emit findings to JSONL (beside sweep, always runs when findings exist) ---
     emit_findings_jsonl(
         merged_findings,
-        repo=repo_name,
+        repo=config.repo.name,
         session_id=config.session_id,
         jsonl_path=config.findings_path or _FINDINGS_JSONL_PATH,
         repo_path=config.repo,
     )
 
     # --- Stage 6: trends ---
-    trend_md = ""
-    if config.save_sweep:
-        # Look for the previous sweep (the one before the one we just wrote)
-        candidates = sorted(
-            config.reviews_dir.glob(f"{repo_name}-*.json"),
-            key=lambda p: p.stat().st_mtime,
-        )
-        if len(candidates) >= 2:
-            prev_sweep = load_sweep(candidates[-2])
-            curr_sweep = load_sweep(candidates[-1])
-            if prev_sweep and curr_sweep:
-                trend_report = build_trend_report(prev_sweep, curr_sweep)
-                trend_md = render_trend_report(trend_report)
-    result.trend_md = trend_md
+    result.trend_md = _trend_markdown(config) if config.save_sweep else ""
 
     # --- Stage 7: render report ---
-    wander_questions = [
-        f.claim.observation for f in merged_findings if f.reporter == Reporter.WANDER
-    ]
-    # Verdict: single implementation in review/verdict.py. Two exclusions:
-    # 1. Wander — questions by construction, counting them makes approve unreachable.
-    # 2. Pre-existing — file not touched by this branch; never blocks merge.
-    #    adjacent and unknown findings ARE counted: adjacent means the file was touched
-    #    (the branch may have context around a real problem), and unknown means
-    #    attribution could not be determined — an undeterminable finding must not
-    #    silently stop blocking (tri-state rule from telemetry/consistency.py).
-    verdict_findings = [
-        f
-        for f in merged_findings
-        if f.reporter != Reporter.WANDER and f.attribution != Attribution.PRE_EXISTING
-    ]
-    merge_decision = derive_merge_decision(
-        verdict_findings,
-        dispatch_failed=bool(errors),
-        has_rejected=bool(result.rejected),
-    )
-    # Findings included in the main report (non-pre-existing). Pre-existing are
-    # rendered under their own heading and never contribute to the verdict.
-    pre_existing_findings = [
-        f for f in merged_findings if f.attribution == Attribution.PRE_EXISTING
-    ]
-    report_findings = [f for f in merged_findings if f.attribution != Attribution.PRE_EXISTING]
-    n_pre_existing = len(pre_existing_findings)
-    report = ReviewReport(
-        findings=report_findings,
-        merge_decision=merge_decision,
-        reporter_dispatch=result.dispatch,
-        overall_understanding=(
-            f"Driver run over {len(files)} file(s), "
-            f"{len(dimensions)} dimension(s). "
-            f"{len(merged_findings)} finding(s) after dedup "
-            f"({n_pre_existing} pre-existing, not in verdict)."
-        ),
-        dod_assessment=(
-            "All validation gates passed."
-            if not errors
-            else f"{len(errors)} dimension(s) failed validation."
-        ),
-    )
+    report = _build_report(result, merged_findings, len(files), len(dimensions))
     result.report = report
-    result.merge_decision = merge_decision
-
-    report_data: dict[str, Any] = {
-        **report.model_dump(),
-        "wander_questions": wander_questions,
-        "repo": str(config.repo),
-        "diff_scope": f"{len(files)} file(s)",
-        "pre_existing_findings": [f.model_dump() for f in pre_existing_findings],
-        "rejected_findings": [
-            f"{f.id} {f.claim.title} (cites "
-            + ", ".join(f"{c.path}:{c.start_line or '-'}" for c in f.location.files)
-            + ")"
-            for f in result.rejected
-        ],
-    }
-    # Static analysis result — passed separately from findings so it never enters dedup
-    if sa_result is not None:
-        report_data["static_analysis"] = sa_result.model_dump()
-    result.report_md = render_report(report_data)
+    result.merge_decision = report.merge_decision
+    result.report_md = render_report(
+        _report_data(config, result, report, merged_findings, len(files))
+    )
     result.findings = merged_findings
 
     return result

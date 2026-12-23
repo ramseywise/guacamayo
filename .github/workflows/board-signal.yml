@@ -11,9 +11,9 @@ name: board-signal
 # over a weekend would silently lose events, which is the exact failure class
 # this issue exists to prevent (see GUA-118 plan, OQ 3).
 #
-# Guard against dependabot: dependabot PRs already have their own workflow and
-# would otherwise write a signal commit per dependency bump. The board tracks
-# Ramsey's work, not bot churn.
+# Owner only: the job can write to the repo, so it runs only for issues and pull
+# requests the repo owner opened. Anyone can open an issue on a public repo; those,
+# and dependabot's pull requests, write no signal. The board tracks the owner's work.
 
 on:
   pull_request:
@@ -30,7 +30,9 @@ permissions:
 
 jobs:
   signal:
-    if: github.actor != 'dependabot[bot]'
+    if: >-
+      (github.event.issue.user.login || github.event.pull_request.user.login)
+      == github.repository_owner
     runs-on: ubuntu-latest
     steps:
       # Checkout the default branch, then switch to telemetry-state — creating it

@@ -56,7 +56,7 @@ Report findings in Stage 7 under a "Workspace Hygiene" subsection.
 
 ## Stage 1: Context Brief
 
-Produce a context brief (per `review-shared/references/context-brief.md`). Gather:
+Produce a context brief. Gather:
 
 1. **PR metadata** (if PR mode): `gh pr view <number> --json title,body,headRefName,baseRefName,labels,reviewRequests`
 2. **Diff**: `gh pr diff <number>` (PR mode) or `git diff main...HEAD` (plan mode)

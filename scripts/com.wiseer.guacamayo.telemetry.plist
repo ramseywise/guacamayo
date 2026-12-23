@@ -6,18 +6,18 @@
     <key>Label</key>
     <string>com.wiseer.guacamayo.telemetry</string>
 
-    <!-- Daily telemetry capture (GUA-93). Runs `uv run telemetry --facts` via
+    <!-- Daily telemetry capture (GUA-93). Runs the telemetry facts command via
          telemetry-cron.sh: session JSONL -> data/sessions.db. Daily because local
          JSONL rotates out in ~5 days — a missed window is history lost for good.
          09:00 — before eval-runner (Mon 10:00) so logs don't collide. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/ramsey-wise/workspace/guacamayo/scripts/telemetry-cron.sh</string>
+        <string>__REPO__/scripts/telemetry-cron.sh</string>
         <string>facts</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo</string>
+    <string>__REPO__</string>
 
     <key>EnvironmentVariables</key>
     <dict>
@@ -34,10 +34,10 @@
     </dict>
 
     <key>StandardOutPath</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo/logs/telemetry-launchd.log</string>
+    <string>__REPO__/logs/telemetry-launchd.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo/logs/telemetry-launchd.err</string>
+    <string>__REPO__/logs/telemetry-launchd.err</string>
 
     <key>RunAtLoad</key>
     <false/>
@@ -45,8 +45,7 @@
 </plist>
 <!-- INSTALL (Ramsey's step — not done by the agent):
      mkdir -p ~/workspace/guacamayo/logs
-     cp scripts/com.wiseer.guacamayo.telemetry.plist ~/Library/LaunchAgents/
-     launchctl load ~/Library/LaunchAgents/com.wiseer.guacamayo.telemetry.plist
+     scripts/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
 
      To run immediately after install:
      launchctl start com.wiseer.guacamayo.telemetry

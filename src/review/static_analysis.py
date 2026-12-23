@@ -266,7 +266,7 @@ def run_static_analysis(repo: Path, files: list[str]) -> StaticAnalysisResult:
 
     return StaticAnalysisResult(
         tool=spec.name,
-        status=status,  # type: ignore[arg-type]
+        status=status,  # type: ignore[arg-type]  # a str here, checked by the model's Literal
         command=argv,
         exit_code=proc.returncode,
         violation_count=violation_count,

@@ -22,9 +22,12 @@ import pytest
 from telemetry import sessions
 from telemetry.dashboard import (
     JULY_BOUNDARY,
+    _repo_effort_card,
+    render_decision_log_region,
     weekly_commits_by_repo,
     weekly_cost_by_repo,
 )
+from telemetry.dashboard.tabs import cost_efficiency, loop_health
 from telemetry.factstore import ALL_COLUMNS, upsert
 from telemetry.gitstore import upsert_commits
 from telemetry.sessions import _session_repos
@@ -233,3 +236,72 @@ def test_repo_with_cost_and_no_commits_is_a_finding_not_a_join_failure(store: Pa
 def test_both_series_share_the_july_boundary(store: Path) -> None:
     """The two panels sit on one x-axis; a mismatched window would misalign them."""
     assert JULY_BOUNDARY == "2026-07-15"
+
+
+# --- privacy: a private repo never reaches the committed page -----------------
+
+
+@pytest.fixture
+def _closed_is_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop_health, "_private_repos", lambda: frozenset({"closed"}))
+    monkeypatch.setattr(cost_efficiency, "_private_repos", lambda: frozenset({"closed"}))
+
+
+@pytest.mark.usefixtures("_closed_is_private")
+def test_effort_card_omits_private_repos(store: Path) -> None:
+    upsert(
+        [
+            _session("a", "2026-07-16", 300.0, {"open": 1}),
+            _session("b", "2026-07-16", 900.0, {"closed": 1}),
+        ],
+        store,
+    )
+    upsert_commits(
+        [_git_row("open", "2026-07-16", 20), _git_row("closed", "2026-07-16", 40)], store
+    )
+
+    card = _repo_effort_card(store, None)
+
+    assert "<td>open</td>" in card
+    assert "closed" not in card
+    # The bar is scaled to the largest *shown* repo, so the hidden one cannot be inferred.
+    assert "width:100%" in card
+
+
+@pytest.mark.usefixtures("_closed_is_private")
+def test_effort_card_is_empty_when_only_private_repos_have_activity(store: Path) -> None:
+    upsert([_session("b", "2026-07-16", 900.0, {"closed": 1})], store)
+    upsert_commits([_git_row("closed", "2026-07-16", 40)], store)
+    assert _repo_effort_card(store, None) == ""
+
+
+@pytest.mark.usefixtures("_closed_is_private")
+def test_decision_log_omits_decisions_about_private_repos() -> None:
+    records = [
+        {
+            "ts": "2026-07-16T00:00:00Z",
+            "action": "triage",
+            "outcome": "accepted",
+            "target": {"repo": "open", "issue_num": 1},
+        },
+        {
+            "ts": "2026-07-16T00:00:00Z",
+            "action": "triage",
+            "outcome": "accepted",
+            "target": {"repo": "closed", "issue_num": 2},
+        },
+    ]
+    out = render_decision_log_region(records)
+    assert "open#1" in out
+    assert "closed" not in out
+
+
+def test_effort_card_orders_tied_repos_by_name(store: Path) -> None:
+    """Repos with equal cost came out in set-iteration order, which changes per process."""
+    names = ["zeta", "alpha", "mid", "beta", "omega", "gamma", "delta", "kappa"]
+    upsert_commits([_git_row(name, "2026-07-16", 20) for name in names], store)
+
+    card = _repo_effort_card(store, None)
+
+    positions = [card.index(f"<td>{name}</td>") for name in sorted(names)]
+    assert positions == sorted(positions)

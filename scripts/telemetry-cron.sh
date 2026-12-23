@@ -102,8 +102,13 @@ case "${MODE}" in
         elif ! mkdir "${SWEEP_LOCK}" 2>/dev/null; then
             log "sweep: lockfile held, skipping"
         else
-            touch "${SWEEP_STAMP}"
-            run_step sweep uv run telemetry --sweep || EXIT_CODE=$?
+            # Stamp only a sweep that finished: stamping first marked a failed sweep
+            # as done, and it could not be rerun until the next day.
+            if run_step sweep uv run telemetry --sweep; then
+                touch "${SWEEP_STAMP}"
+            else
+                EXIT_CODE=$?
+            fi
             rmdir "${SWEEP_LOCK}"
         fi
         ;;
@@ -146,9 +151,19 @@ resolve_claude() {
 }
 
 # record_spawn ACTION OUTCOME REASON EVIDENCE_JSON
+# jq encodes the row, so a quote or newline in REASON cannot break the line. Evidence
+# that is not JSON is kept as a string: a row with odd evidence beats a missing row.
 record_spawn() {
-    printf '{"ts":"%s","action":"%s","outcome":"%s","reason":"%s","evidence":%s}\n' \
-        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" "$2" "$3" "$4" >> "${TELEMETRY_DIR}/actions.jsonl"
+    local ts row
+    ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    row="$(jq -cn --arg ts "${ts}" --arg action "$1" --arg outcome "$2" --arg reason "$3" \
+        --argjson evidence "$4" \
+        '{ts: $ts, action: $action, outcome: $outcome, reason: $reason, evidence: $evidence}' \
+        2>/dev/null)" \
+        || row="$(jq -cn --arg ts "${ts}" --arg action "$1" --arg outcome "$2" --arg reason "$3" \
+            --arg evidence "$4" \
+            '{ts: $ts, action: $action, outcome: $outcome, reason: $reason, evidence: $evidence}')"
+    printf '%s\n' "${row}" >> "${TELEMETRY_DIR}/actions.jsonl"
 }
 
 # record_decline_once ACTION REASON EVIDENCE_JSON STAMP — one row per reason per day.

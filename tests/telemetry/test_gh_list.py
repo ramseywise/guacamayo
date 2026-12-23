@@ -1,0 +1,104 @@
+"""The one `gh ... list` helper behind the board and consistency fetchers."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from typing import Any
+
+import pytest
+
+from telemetry import __main__ as cli
+
+
+def _gh_returns(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int = 0
+) -> list[list[str]]:
+    """Stand in for `gh`; returns the list that collects each command line run."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr("subprocess.run", fake_run)
+    return calls
+
+
+def test_issue_rows_are_shaped_and_the_command_names_repo_state_and_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = [
+        {"number": 7, "title": "T", "state": "open", "labels": [{"name": "b"}, {"name": "a"}]}
+    ]
+    calls = _gh_returns(monkeypatch, json.dumps(payload))
+
+    rows = cli._fetch_issues_with_bodies("demo", owner="someone")
+
+    assert rows == [
+        {"repo": "demo", "number": 7, "title": "T", "state": "OPEN", "labels": "a,b", "body": ""}
+    ]
+    assert calls == [
+        [
+            "gh", "issue", "list", "-R", "someone/demo", "--state", "open",
+            "--limit", "100", "--json", "number,title,state,labels,body",
+        ]
+    ]  # fmt: skip
+
+
+def test_open_pr_and_board_pr_fetchers_ask_for_different_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = [{"number": 3, "title": "P", "state": "merged", "headRefName": "x", "mergedAt": "t"}]
+    calls = _gh_returns(monkeypatch, json.dumps(payload))
+
+    open_rows = cli._fetch_open_prs("demo")
+    board_rows = cli._fetch_prs_for_board("demo")
+
+    assert open_rows == [{"repo": "demo", "number": 3, "title": "P", "state": "MERGED", "body": ""}]
+    assert board_rows == [
+        {
+            "repo": "demo",
+            "number": 3,
+            "title": "P",
+            "state": "MERGED",
+            "head_ref": "x",
+            "body": "",
+            "merged_at": "t",
+        }
+    ]
+    assert [c[1] for c in calls] == ["pr", "pr"]
+    assert [c[c.index("--state") + 1] for c in calls] == ["open", "all"]
+    assert calls[1][-1] == "number,title,state,headRefName,body,mergedAt"
+
+
+@pytest.mark.parametrize(
+    ("stdout", "returncode"),
+    [("", 0), ("[]", 1), ("not json", 0)],
+    ids=["empty-output", "non-zero-exit", "not-json"],
+)
+def test_a_failed_call_gives_no_rows(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int
+) -> None:
+    _gh_returns(monkeypatch, stdout, returncode)
+    assert cli._gh_list("issue", "demo", "o", "open", "number") == []
+
+
+def test_missing_gh_gives_no_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    assert cli._gh_list("issue", "demo", "o", "open", "number") == []
+
+
+def test_a_result_at_the_limit_warns_and_a_shorter_one_does_not(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _gh_returns(monkeypatch, json.dumps([{"number": n} for n in range(3)]))
+
+    assert len(cli._gh_list("pr", "demo", "o", "all", "number", limit=3)) == 3
+    warned = capsys.readouterr()
+    assert "gh pr list for o/demo returned 3 rows" in warned.err
+    assert warned.out == ""
+
+    assert len(cli._gh_list("pr", "demo", "o", "all", "number", limit=4)) == 3
+    assert capsys.readouterr().err == ""

@@ -14,7 +14,68 @@ concurrency:
 
 jobs:
   ci:
-    uses: ramseywise/galactus/.github/workflows/python-ci.yml@main
+    # Pinned to a commit, not @main, so a change in galactus cannot change this build
+    # unreviewed. To update: gh api repos/ramseywise/galactus/commits/main --jq .sha
+    uses: ramseywise/galactus/.github/workflows/python-ci.yml@fa55d913a6b7b8bc78a54ca6fba81547ebce9243  # main, 2026-11-05
     with:
-      lint-paths: "src/review src/telemetry tests"
+      lint-paths: "src/review src/telemetry tests scripts"
       test-command: "uv run pytest tests/ -q"
+
+  # Keeps the code from getting worse without asking for it all to be fixed at once.
+  # scripts/lint_gate.py: complexity hits are compared with lint-baseline.json, keyed by
+  # file and function. New hits fail; so does a baseline entry that no longer matches.
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --group dev
+      - run: uv run python scripts/lint_gate.py
+      - run: uv run python scripts/check_md_links.py
+      - name: Possibly unused code (report only)
+        continue-on-error: true
+        run: |
+          {
+            echo '### vulture: possibly unused code'
+            echo 'A report, not a gate. Most entries are click commands and pydantic fields.'
+            echo '```'
+            uvx vulture src --min-confidence 60 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The one command the README gives a visitor. Runs from a clean checkout: no API key,
+  # no other repo, no session history.
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --group dev
+      - run: make demo
+      - name: The page was written and holds no failed region
+        run: |
+          test -s data/demo/docs/dashboard.html
+          ! grep -q "could not be computed" data/demo/docs/dashboard.html
+
+  # launchd only exists on macOS, and plutil accepts things a strict XML parser does not
+  # (and the reverse), so the job files are rendered and checked on a Mac as well.
+  launchd-jobs:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Render the job files without loading them
+        run: scripts/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
+      - name: Lint every rendered job file
+        run: |
+          count=0
+          for plist in "$RUNNER_TEMP"/agents/*.plist; do
+            plutil -lint "$plist"
+            count=$((count + 1))
+          done
+          test "$count" -eq 4

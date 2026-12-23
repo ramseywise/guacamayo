@@ -1,11 +1,21 @@
 #!/bin/bash
 # hygiene.sh — Cross-repo branch cleanup + staging verification.
-# Called by: make hygiene
-# Prunes stale remote refs, deletes merged/empty branches, reports staged changes.
+# Called by: make hygiene (preview) and make hygiene-apply (deletes).
+# Prunes stale remote refs, lists merged/empty branches, reports staged changes.
+# A preview by default: remote branches are deleted only with --apply.
 set -euo pipefail
 
 OWNER="ramseywise"
-DRY_RUN="${1:-}"
+APPLY=0
+case "${1:-}" in
+  "" | --dry-run) ;;  # --dry-run is the default; accepted so old invocations still work
+  --apply) APPLY=1 ;;
+  *)
+    echo "usage: hygiene.sh [--apply]   (no flag = preview, nothing deleted)" >&2
+    exit 2
+    ;;
+esac
+if [ "$APPLY" -eq 1 ]; then VERB="DELETE"; else VERB="WOULD DELETE"; fi
 GUACAMAYO="$(cd "$(dirname "$0")/.." && pwd)"
 
 # The repo list is repos.toml, read through the telemetry CLI so bash never parses TOML.
@@ -36,8 +46,8 @@ while IFS=$'\t' read -r repo dir <&3; do
     # Check if branch's PR was merged
     merged=$(gh pr list --repo "$OWNER/$repo" --state merged --head "$branch" --json number --jq '.[0].number' 2>/dev/null || true)
     if [ -n "$merged" ]; then
-      echo "  DELETE (merged PR #$merged): $branch"
-      [ "$DRY_RUN" != "--dry-run" ] && git push origin --delete "$branch" 2>/dev/null || true
+      echo "  $VERB (merged PR #$merged): $branch"
+      [ "$APPLY" -eq 1 ] && git push origin --delete "$branch" 2>/dev/null || true
       continue
     fi
 
@@ -46,8 +56,8 @@ while IFS=$'\t' read -r repo dir <&3; do
     date=$(git log "origin/$branch" -1 --format='%ci' 2>/dev/null | cut -d' ' -f1)
 
     if [ "$count" -eq 0 ]; then
-      echo "  DELETE (empty): $branch"
-      [ "$DRY_RUN" != "--dry-run" ] && git push origin --delete "$branch" 2>/dev/null || true
+      echo "  $VERB (empty): $branch"
+      [ "$APPLY" -eq 1 ] && git push origin --delete "$branch" 2>/dev/null || true
     else
       echo "  STALE ($count commits, last $date): $branch"
       stale="$stale $branch"
@@ -73,4 +83,8 @@ while IFS=$'\t' read -r repo dir <&3; do
   echo
 done 3<<< "$REGISTRY"
 
-echo "Done. Pass --dry-run to preview without deleting."
+if [ "$APPLY" -eq 1 ]; then
+  echo "Done."
+else
+  echo "Preview only: nothing was deleted. Pass --apply to delete the branches listed."
+fi

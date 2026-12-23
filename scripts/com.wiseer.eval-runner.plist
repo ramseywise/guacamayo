@@ -12,11 +12,11 @@
          Monday 10:00 — after cartographer.cron (09:30) so logs don't collide. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/ramsey-wise/workspace/guacamayo/scripts/eval-runner.sh</string>
+        <string>__REPO__/scripts/eval-runner.sh</string>
     </array>
 
     <key>WorkingDirectory</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo</string>
+    <string>__REPO__</string>
 
     <key>EnvironmentVariables</key>
     <dict>
@@ -35,10 +35,10 @@
     </dict>
 
     <key>StandardOutPath</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo/logs/eval-runner.log</string>
+    <string>__REPO__/logs/eval-runner.log</string>
 
     <key>StandardErrorPath</key>
-    <string>/Users/ramsey-wise/workspace/guacamayo/logs/eval-runner.err</string>
+    <string>__REPO__/logs/eval-runner.err</string>
 
     <key>RunAtLoad</key>
     <false/>
@@ -46,8 +46,7 @@
 </plist>
 <!-- INSTALL (Ramsey's step — not done by the agent):
      mkdir -p ~/workspace/guacamayo/logs
-     cp scripts/com.wiseer.eval-runner.plist ~/Library/LaunchAgents/
-     launchctl load ~/Library/LaunchAgents/com.wiseer.eval-runner.plist
+     scripts/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
 
      To run immediately after install:
      launchctl start com.wiseer.eval-runner

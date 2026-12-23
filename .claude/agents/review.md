@@ -20,8 +20,8 @@ The dispatch message gives you:
   before you read anything else. It is your entire remit.
 - **The changed-file list**, already derived. Do **not** run `git diff` to
   rediscover it; review the files you are handed.
-- **The context brief** — repo context and the diff itself, per
-  `review-shared/references/context-brief.md`.
+- **The context brief** — repo context and the diff itself, as assembled by
+  `/workflow-review` Stage 1 (`.claude/skills/workflow-review/SKILL.md`).
 
 If the dimension skill named in your dispatch does not exist or does not load,
 stop and say so plainly. Do not substitute a neighboring dimension, do not review
@@ -32,11 +32,11 @@ results, and the orchestrator must be able to tell them apart.
 ## What you produce
 
 A JSON array of findings in the canonical schema
-(`review-shared/references/finding-schema.md`). Every ID carries the prefix your
+(`src/review/docs/finding-schema.md`). Every ID carries the prefix your
 dimension skill declares in its `prefix:` frontmatter — `SF-001` for
 `review-safety`, `CR-001` for `review-correctness`, and so on. A finding whose
 prefix does not match the dimension you were dispatched with is rejected by
-`src/review/validate.py` as a skill-load failure, because that mismatch is the
+`src/review/schemas/models.py` as a skill-load failure, because that mismatch is the
 signature of a dispatch that loaded the wrong skill or none at all.
 
 **An empty array is a legitimate result.** If the diff raises nothing real in your

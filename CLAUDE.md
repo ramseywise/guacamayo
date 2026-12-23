@@ -119,7 +119,8 @@ else is execution at varying granularity.
 │                                 # workstream state, ex-global memory). Plans are git-ignored;
 │                                 # tooling-ledger + insights-log live in .sounding/ (git-ignored)
 ├── statusline.js
-└── settings.local.json           # Permissions + SessionStart wake nudge
+├── settings.json                 # Shared: the three hooks, statusline, a short allow/deny list
+└── settings.local.json           # Personal permissions + MCP servers — git-ignored
 ```
 
 Skills auto-discover paths (Glob), nothing hardcoded — the workspace rename will not break them. Older `self/`-layout consciousnesses remain supported by the discovery steps.
@@ -207,7 +208,7 @@ the cron mode unsets `ANTHROPIC_API_KEY`.
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.
 
-**Signal registry.** `src/telemetry/signals.py` declares 69 signal names (32 `Signal()` entries + 37 `_UNOBSERVABLE`), 30 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard.py`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
+**Signal registry.** `src/telemetry/signals.py` declares 69 signal names (32 `Signal()` entries + 37 `_UNOBSERVABLE`), 30 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
 
 ---
 

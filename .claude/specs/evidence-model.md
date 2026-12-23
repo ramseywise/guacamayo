@@ -2,7 +2,7 @@
 
 Every finding must be classified into exactly one evidence state before a reporter
 returns it. This is the `evidence.state` field in the canonical finding schema
-(`finding-schema.md`).
+(`src/review/docs/finding-schema.md`).
 
 ## States
 

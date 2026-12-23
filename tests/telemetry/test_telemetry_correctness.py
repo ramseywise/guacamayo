@@ -14,7 +14,14 @@ from telemetry.factstore import read_findings, upsert_findings
 from telemetry.recurrence import compute_recurrence
 from telemetry.signals import SignalSources, resolve
 from telemetry.verdicts import MIN_SESSIONS_SINCE_START, score_metric
-from tests.telemetry.test_sweep import _commit, _finding, _git, _no_gh, _repo, clone  # noqa: F401
+from tests.telemetry.test_sweep import (  # noqa: F401 — clone is a fixture, used by name
+    _commit,
+    _finding,
+    _git,
+    _no_gh,
+    _repo,
+    clone,
+)
 
 START = "2026-06-10"
 
@@ -122,7 +129,7 @@ def test_recurrence_counts_a_problem_once_however_often_it_is_reported() -> None
 
 
 def test_files_over_the_cap_are_reviewed_by_the_next_sweep(
-    clone: Path,  # noqa: F811
+    clone: Path,  # noqa: F811 — the imported fixture, requested by name
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

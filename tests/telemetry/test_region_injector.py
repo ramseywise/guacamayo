@@ -331,16 +331,15 @@ _LIVE_DASHBOARD = _REPO_ROOT / "docs" / "dashboard.html"
 
 
 def _injected_region_names() -> list[str]:
-    """Region names the injector call-site actually passes, read from source.
+    """Every region in the registry, retired ones included.
 
-    Parsed rather than hardcoded: a duplicated list would drift the first time
-    someone adds a region, and a contract test that drifts silently is the
-    thing this test exists to prevent.
+    Read from the table rather than hardcoded: a duplicated list would drift the
+    first time someone adds a region, and a contract test that drifts silently is
+    the thing this test exists to prevent.
     """
-    main_src = (_REPO_ROOT / "src" / "telemetry" / "__main__.py").read_text(encoding="utf-8")
-    start = main_src.index("renderers: dict[str, Callable[[], str]] = {")
-    end = main_src.index("injected = inject_regions(", start)
-    return re.findall(r'^\s*"([A-Z][A-Z-]+)":', main_src[start:end], re.MULTILINE)
+    from telemetry.dashboard.registry import REGIONS
+
+    return list(REGIONS)
 
 
 def test_every_injected_region_has_exactly_one_marker_pair() -> None:
@@ -467,3 +466,34 @@ def test_dashboard_declares_every_injected_region() -> None:
     missing = [n for n in _injected_region_names() if f"<!-- {n}:START" not in page]
 
     assert not missing, f"dashboard.html is missing injected regions: {missing}"
+
+
+def test_build_renderers_leaves_out_retired_regions(tmp_path: Path) -> None:
+    """A retired region keeps its marker and its table entry but is never rendered."""
+    from telemetry.dashboard.registry import (
+        _V2_RETIRED_REGIONS,
+        REGIONS,
+        RETIRED_REGIONS,
+        RegionInputs,
+        build_renderers,
+    )
+
+    retired = _V2_RETIRED_REGIONS | RETIRED_REGIONS
+    assert retired <= set(REGIONS)
+
+    inputs = RegionInputs(
+        store=tmp_path / "facts.db",
+        page=tmp_path / "dashboard.html",
+        repo_root=tmp_path,
+        ledger=tmp_path / "tooling-ledger.md",
+        ledger_log=None,
+        actions_log=tmp_path / "telemetry" / "actions.jsonl",
+        hook_log=tmp_path / "hooks.jsonl",
+        hook_pass_log=tmp_path / "hook-passes.jsonl",
+        plans_root=tmp_path,
+        today="2026-12-23",
+    )
+    live = build_renderers(inputs)
+
+    assert list(live) == [name for name in REGIONS if name not in retired]
+    assert inputs.ledger_log_or_default == tmp_path / "tooling-ledger-log.md"

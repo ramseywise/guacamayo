@@ -1,0 +1,109 @@
+{
+  "note": "Hits that existed when the gate was added. Shrinks only; see scripts/lint_gate.py.",
+  "rules": [
+    "C901",
+    "PLR0915",
+    "ARG",
+    "ERA"
+  ],
+  "entries": {
+    "src/review/commit_verification.py::_file_in_commits": {
+      "ARG001": 1
+    },
+    "src/review/commit_verification.py::_find_commits_for_files": {
+      "ARG001": 1
+    },
+    "src/review/driver.py::emit_findings_jsonl": {
+      "C901": 1
+    },
+    "src/review/driver.py::query_findings": {
+      "C901": 1
+    },
+    "src/review/render.py::_render_static_analysis": {
+      "ERA001": 1
+    },
+    "src/review/render.py::render_report": {
+      "C901": 1,
+      "PLR0915": 1
+    },
+    "src/review/signals.py::detect_signals": {
+      "C901": 1
+    },
+    "src/telemetry/__main__.py::_collect_branch_facts": {
+      "C901": 1
+    },
+    "src/telemetry/__main__.py::_run_board": {
+      "C901": 1,
+      "PLR0915": 1
+    },
+    "src/telemetry/actions.py::auto_close_merged": {
+      "C901": 1
+    },
+    "src/telemetry/board.py::_join_prs": {
+      "ARG001": 1
+    },
+    "src/telemetry/board.py::derive_column": {
+      "C901": 1
+    },
+    "src/telemetry/dashboard/charts.py::<module>": {
+      "ERA001": 1
+    },
+    "src/telemetry/dashboard/charts.py::_dual_chart_svg": {
+      "C901": 1
+    },
+    "src/telemetry/dashboard/series.py::build_tool_trends": {
+      "C901": 1
+    },
+    "src/telemetry/dashboard/sources.py::parse_ledger": {
+      "C901": 1
+    },
+    "src/telemetry/dashboard/tabs/cost_efficiency.py::_cost_efficiency_panel": {
+      "C901": 1,
+      "PLR0915": 1
+    },
+    "src/telemetry/dashboard/tabs/cost_efficiency.py::_repo_effort_card": {
+      "C901": 1
+    },
+    "src/telemetry/dashboard/tabs/loop_health.py::render_pipeline_health_region": {
+      "C901": 1,
+      "PLR0915": 1
+    },
+    "src/telemetry/dashboard/tabs/retro.py::render_insights_tab_region": {
+      "ARG001": 1
+    },
+    "src/telemetry/dashboard/tabs/session_health.py::_session_health_panel": {
+      "ARG001": 2
+    },
+    "src/telemetry/evaluator.py::<module>": {
+      "ERA001": 4
+    },
+    "src/telemetry/evaluator.py::evaluate": {
+      "ARG001": 1
+    },
+    "src/telemetry/factstore.py::<module>": {
+      "ERA001": 1
+    },
+    "src/telemetry/factstore.py::_scan_session_files": {
+      "C901": 1
+    },
+    "src/telemetry/factstore.py::_subagent_costs_by_parent": {
+      "C901": 1
+    },
+    "src/telemetry/factstore.py::validate_row": {
+      "C901": 1
+    },
+    "src/telemetry/gitstore.py::collect_commits": {
+      "C901": 1
+    },
+    "src/telemetry/skill_candidates.py::detect_skill_candidates": {
+      "C901": 1
+    },
+    "src/telemetry/sweep.py::_state_rows": {
+      "C901": 1
+    },
+    "src/telemetry/sweep.py::collect_state": {
+      "C901": 1,
+      "PLR0915": 1
+    }
+  }
+}

@@ -7,10 +7,18 @@ long-term continuity, persistent workflow state, and AI-assisted
 software development. The emerged identity is **Sounding** (2026-07-13,
 Genesis V-15.2).
 
-The repository contains three packages:
+The repository contains three parts:
 - **Identity system** — `.sounding/` seeds + `.claude/skills/` lifecycle skills (no build)
-- **Review package** — `review/` deterministic Python driver + 12 LLM dimension agents
-- **Telemetry package** — `telemetry/` metrics pipeline + 7-tab dashboard
+- **Review package** — `src/review/` deterministic Python driver + 12 review dimensions
+- **Telemetry package** — `src/telemetry/` metrics pipeline + 7-tab dashboard
+
+The canonical architecture description is `docs/architecture/overview.md`, with
+`ownership.md` (who owns and writes each store) and `invariants.md` (the rules and what
+enforces them) beside it. This file summarises them for agents. The longer description of
+the identity system and the loop is `docs/system.md`.
+
+`make demo` builds a sample dashboard from made-up sessions into `data/demo/`. It needs
+no API key, no other repo and no session history, and it never touches `docs/dashboard.html`.
 
 ## Architecture
 
@@ -29,8 +37,9 @@ Do not collapse these layers without explicit architectural justification.
 
 ## Review Dimension Agents (`.claude/agents/`)
 
-The `review/driver.py` dispatches one agent per active dimension. Agent system prompts
-live in `.claude/agents/<dimension>.md`. The vocabulary is reconciled with galactus's
+`src/review/driver.py` dispatches the generic `review` agent (`.claude/agents/review.md`)
+once per active dimension, with that dimension's checklist from
+`.claude/skills/review-<dimension>/SKILL.md`. Only `wander` keeps its own agent file. The vocabulary is reconciled with galactus's
 `review-*` skill family — both repos run the same 12-dimension registry.
 
 ### Always-on (8 dimensions)
@@ -79,9 +88,9 @@ The metacognition loop runs mostly automatically. One human gate: `/meta-feedbac
 | `/meta-grow` | Mid-session capture — tags growth entries, refreshes dashboard, overwrites handover | `growth/growth.md`, `notes/handover.md` |
 | `/meta-insights` | Auto-spawned — mines sessions.db + hook logs for friction patterns | `.sounding/insights/insights-log.md` |
 | `/meta-feedback` | **Human gate** — verifies insight claims against raw corpus, routes findings | `.sounding/telemetry/feedback-log.md` |
-| `/meta-retro` | Auto after feedback — proposes config diffs; propose-only, never auto-applies | `tooling-ledger.md` |
+| `/meta-retro` | Auto after feedback, or weekly when overdue — proposes config diffs; propose-only, never auto-applies | `.sounding/tooling-ledger.md` |
 | `/meta-dream` | Session close — writes reflection, conditionally synthesizes seeds, tidies indexes | `.sounding/` seeds + logs |
-| `/track` | Any session — adds typed verification row to ledger | `tooling-ledger.md` |
+| `/track` | Any session — adds typed verification row to ledger | `.sounding/tooling-ledger.md` |
 
 **Single-writer rule**: `/meta-grow` captures; `/meta-dream` is the sole transformer of
 identity seeds. Multiple writers produce voice drift and accretion.
@@ -93,7 +102,7 @@ identity seeds. Multiple writers produce voice drift and accretion.
 Each board tick (every 10 min via launchd) runs the **autonomous-dispatch evaluator**:
 
 1. `uv run telemetry --board` reads GitHub issue state via `gh` CLI
-2. `telemetry/evaluator.py` computes `proposed_actions[]` — triage, close, label-fix,
+2. `src/telemetry/evaluator.py` computes `proposed_actions[]` — triage, close, label-fix,
    review-dispatch proposals with reason + evidence
 3. Actions write to `.sounding/telemetry/board.json`
 4. `/meta-wake` renders proposed actions as one accept/reject batch
@@ -107,10 +116,10 @@ propose/mutate boundary moves only on logged acceptance-rate evidence.
 
 ## Telemetry Package
 
-`telemetry/signals.py` — signal registry (64 declared, 21 with resolvers). Signals feed
+`src/telemetry/signals.py` — signal registry (69 declared, 30 with resolvers). Signals feed
 dashboard tiles and the insights engine.
 
-`telemetry/dashboard.py` — renders the 7-tab HTML dashboard:
+`src/telemetry/dashboard/` — renders the 7-tab HTML dashboard:
 - **Overview**: system architecture, three-layer diagram
 - **Cost & Efficiency**: cost trends, cache hit rate, repo effort vs outcome
 - **Session Health**: token economics, session frequency, compaction rate
@@ -121,7 +130,7 @@ dashboard tiles and the insights engine.
 
 Full tab descriptions in `README.md §The Dashboard`.
 
-`telemetry/__main__.py` entry points: `--facts` (sync sessions.db), `--board` (update board.json + run evaluator), `--dashboard` (re-render HTML).
+`src/telemetry/__main__.py` entry points: `--facts` (sync sessions.db and re-render `docs/dashboard.html`), `--board` (update board.json + run evaluator), `--consistency`, `--sweep`, `--list-repos`.
 
 ---
 
@@ -131,3 +140,4 @@ Full tab descriptions in `README.md §The Dashboard`.
 - **Continuity files hold pointers, never copies.** Cross-repo work state lives in per-repo plans or GitHub Issues, read fresh at every wake.
 - **Retrieval-first knowledge access.** Query librarian (`search_wiki` / `read_page`) rather than bulk-loading directories.
 - **The factual session record lives in librarian.** Reflections stay local because they are subjective and identity-bearing.
+- **This repo is public; `.sounding/` is not.** Never `git add -f` anything under it. `docs/dashboard.html` is the one public file built from private data: it may take counts and measures from a private source, and text only from a source declared as text in `src/telemetry/datasets.py`. `tests/telemetry/test_publication_boundary.py` enforces this; a new private dataset fails that test until it is given a marker.

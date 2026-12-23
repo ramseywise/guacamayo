@@ -198,7 +198,7 @@ def test_sdk_exception_is_a_scan_error_with_its_cost(tmp_path, monkeypatch, sent
     async def query(prompt, options):
         for change in sent:
             yield result_message(**change)
-        raise Exception("Claude Code returned an error result")  # noqa: TRY002
+        raise Exception("Claude Code returned an error result")  # noqa: TRY002 — the SDK raises bare Exception
 
     got, config = run_query(tmp_path, monkeypatch, query)
     assert isinstance(got, ScanError)

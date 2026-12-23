@@ -112,6 +112,37 @@ check "unreviewed proposals block a new retro" proposals_pending "$(last reason)
 check "unreviewed proposals: CLI not called again" 1 "$(calls)"
 rm -rf "${TMP}"
 
+# A counter that is not a number used to be pasted into the row unquoted, leaving a line
+# no reader could parse. Every row must be JSON whatever the inputs were.
+setup
+printf '{"retro_due":"x\\"y","retro_acked":1}\n' > "${REPO}/.sounding/telemetry/cascade-state.json"
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'"
+tick
+check "bad evidence: a row is still written" 1 "$(wc -l < "${ACTIONS}" 2>/dev/null | tr -d ' ')"
+check "bad evidence: the row is valid JSON" acted "$(last outcome)"
+check "bad evidence: kept as text, not dropped" string "$(last 'evidence | type')"
+rm -rf "${TMP}"
+
+# The weekly sweep used to write its once-a-day stamp before running, so a failed sweep
+# could not be rerun that day.
+sweep() { env -i HOME="${TMP}/home" PATH="${TMP}/bin:/usr/bin:/bin" \
+    TELEMETRY_CRON_REPO_DIR="${REPO}" bash "${SCRIPT}" sweep 2>/dev/null; }
+SWEEP_STAMP_REL=".sounding/telemetry/stamps/sweep-${TODAY}"
+
+setup
+printf '#!/bin/sh\nexit 1\n' > "${TMP}/bin/uv"
+sweep; code=$?
+check "failed sweep: exit code passed on" 1 "${code}"
+check "failed sweep: no stamp" no "$(exists "${REPO}/${SWEEP_STAMP_REL}")"
+check "failed sweep: lock released" no "$(exists "${REPO}/.sounding/telemetry/sweep.lock")"
+printf '#!/bin/sh\necho ran >> "%s"\nexit 0\n' "${CALLS}" > "${TMP}/bin/uv"
+sweep
+check "failed sweep: can be rerun the same day" 1 "$(calls)"
+check "good sweep: stamp written" yes "$(exists "${REPO}/${SWEEP_STAMP_REL}")"
+sweep
+check "good sweep: not run twice in a day" 1 "$(calls)"
+rm -rf "${TMP}"
+
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]
