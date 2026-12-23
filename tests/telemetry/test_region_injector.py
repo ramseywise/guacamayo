@@ -489,6 +489,7 @@ def test_build_renderers_leaves_out_retired_regions(tmp_path: Path) -> None:
         ledger_log=None,
         actions_log=tmp_path / "telemetry" / "actions.jsonl",
         hook_log=tmp_path / "hooks.jsonl",
+        hook_pass_log=tmp_path / "hook-passes.jsonl",
         plans_root=tmp_path,
         today="2026-12-23",
     )

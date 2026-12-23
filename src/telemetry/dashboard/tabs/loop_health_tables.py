@@ -8,18 +8,10 @@ from typing import Any
 
 import structlog
 
-from telemetry.atomic import write_text_atomic
 from telemetry.dashboard.charts import (
     _period_sparkline,
     _sparkline_svg,
     _svg_line,
-)
-from telemetry.dashboard.inject import (
-    FRICTION_REGROUP_CARD_END,
-    FRICTION_REGROUP_CARD_START,
-    REVIEW_CARD_END,
-    REVIEW_CARD_START,
-    _patch_marker_region,
 )
 from telemetry.dashboard.series import (
     build_series,
@@ -445,28 +437,6 @@ def render_review_card(findings: list[dict]) -> str:
     )
 
 
-def patch_review_findings(dashboard: Path, findings: list[dict]) -> bool:
-    """Regenerate the review card between REVIEW-FINDINGS markers, in place.
-
-    The canonical dashboard is hand-maintained; only the marked region is
-    cartographer-owned. Returns False without writing when the file or either
-    marker is missing, so a moved marker never silently truncates the page.
-    """
-    if not dashboard.exists():
-        log.warning("dashboard.review_patch_missing_file", path=str(dashboard))
-        return False
-    text = dashboard.read_text(encoding="utf-8")
-    start = text.find(REVIEW_CARD_START)
-    open_end = text.find("-->", start) if start != -1 else -1
-    end = text.find(REVIEW_CARD_END, open_end + 3) if open_end != -1 else -1
-    if end == -1:
-        log.warning("dashboard.review_patch_missing_markers", path=str(dashboard))
-        return False
-    patched = text[: open_end + 3] + "\n    " + render_review_card(findings) + "\n    " + text[end:]
-    write_text_atomic(dashboard, patched)
-    return True
-
-
 def render_friction_regroup_card(store: Path) -> str:
     """Render the friction three-group regroup card for the canonical guacamayo dashboard.
 
@@ -544,16 +514,6 @@ def render_friction_regroup_card(store: Path) -> str:
         "        </div>\n"
         "      </div>\n"
         "    </div>"
-    )
-
-
-def patch_friction_regroup_card(dashboard: Path, store: Path) -> bool:
-    """Regenerate the friction regroup card between FRICTION-REGROUP markers, in place."""
-    return _patch_marker_region(
-        dashboard,
-        FRICTION_REGROUP_CARD_START,
-        FRICTION_REGROUP_CARD_END,
-        render_friction_regroup_card(store),
     )
 
 

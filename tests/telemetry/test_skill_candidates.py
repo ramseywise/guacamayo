@@ -138,7 +138,7 @@ def test_unlabelled_sessions_excluded_none_intent() -> None:
     rows = [
         _session("exec1", intent="execution", seq=_BASE_SEQ),
         _session("exec2", intent="execution", seq=_BASE_SEQ),
-        _session("unlabelled2", intent=None, seq=_BASE_SEQ),  # type: ignore[arg-type]
+        _session("unlabelled2", intent=None, seq=_BASE_SEQ),  # type: ignore[arg-type]  # None is the case under test
     ]
     result = detect_skill_candidates(rows, threshold=3)
     assert result == {}, (

@@ -12,11 +12,6 @@ from telemetry.dashboard.charts import (
     _sparkline_svg,
     _svg_line,
 )
-from telemetry.dashboard.inject import (
-    INPUT_TOKENS_CARD_END,
-    INPUT_TOKENS_CARD_START,
-    _patch_marker_region,
-)
 from telemetry.dashboard.series import (
     _INSIGHTS_DEFAULT_WINDOW,
     INSIGHTS_WINDOWS,
@@ -31,8 +26,16 @@ from telemetry.dashboard.style import (
     _bucket_bars,
     _fmt_duration,
     _fmt_value,
-    _hbar,
     _kpi,
+)
+from telemetry.dashboard.subagents import (
+    _agent_type_bars,
+    _attribution_bars,
+    _count,
+    _pct,
+    _subagent_summary,
+    _SubagentSummary,
+    _total,
 )
 from telemetry.factstore import (
     SUBAGENT_ATTRIBUTION_CLI,
@@ -189,13 +192,6 @@ def render_input_tokens_card(store: Path) -> str:
     )
 
 
-def patch_input_tokens_card(dashboard: Path, store: Path) -> bool:
-    """Regenerate the input-tokens card between INPUT-TOKENS markers, in place."""
-    return _patch_marker_region(
-        dashboard, INPUT_TOKENS_CARD_START, INPUT_TOKENS_CARD_END, render_input_tokens_card(store)
-    )
-
-
 # ---------------------------------------------------------------------------
 # Context & orchestration visuals (GUA-137)
 # ---------------------------------------------------------------------------
@@ -306,51 +302,21 @@ _SPAWN_BUCKETS: tuple[tuple[str, float, float], ...] = (
 )
 
 
-def _insights_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None) -> str:
-    """One window's worth of the insights read."""
-    if not rows:
-        return '<p class="empty">No sessions in this window.</p>'
-
+def _insights_headline(rows: list[dict[str, Any]]) -> str:
+    """Headline KPI row: cost and efficiency levers."""
     n = len(rows)
-    total_cost = sum(float(r.get("cost_units") or 0) for r in rows)
     dates = {str(r["date"]) for r in rows}
-    turns_total = sum(int(r.get("human_turns") or 0) for r in rows)
-
-    durations = [float(r["duration_min"]) for r in rows if r.get("duration_min") is not None]
-    med_dur = _percentile(durations, 50) if durations else 0.0
-    avg_dur = sum(durations) / len(durations) if durations else 0.0
-
-    reads = sum(float(r.get("cache_read_tokens") or 0) for r in rows)
-    writes = sum(float(r.get("cache_write_tokens") or 0) for r in rows)
-    fresh = sum(float(r.get("input_tokens") or 0) for r in rows)
-    total_in = reads + writes + fresh
-    hit = reads / total_in * 100 if total_in else 0.0
-    saved = (reads * _CACHE_READ_DISCOUNT) / total_in * 100 if total_in else 0.0
-
+    turns_total = _count(rows, "human_turns")
     compacted = sum(1 for r in rows if r.get("compacted"))
-    compact_pct = compacted / n * 100 if n else 0.0
-
-    by_agent, _bm, spawns = _subagent_totals(store, since=cutoff)
-    sub_n = sum(int(s["n"]) for s in by_agent.values())
-    sub_cost = sum(s["cost"] for s in by_agent.values())
-    sub_share = sub_cost / total_cost * 100 if total_cost else 0.0
-    heavy = sum(1 for r in rows if (r.get("max_context") or 0) > 150_000)
-    heavy_cost = sum(
-        float(r.get("cost_units") or 0) for r in rows if (r.get("max_context") or 0) > 150_000
-    )
-    heavy_share = heavy_cost / total_cost * 100 if total_cost else 0.0
-
-    ba_rows = [r for r in rows if r.get("bash_antipatterns") is not None]
-    ba_total = sum(int(r["bash_antipatterns"]) for r in ba_rows)
-    ba_avg = ba_total / len(ba_rows) if ba_rows else 0.0
-    interruptions = sum(int(r.get("user_interruptions") or 0) for r in rows)
-    hook_blocks = sum(int(r.get("hook_blocks") or 0) for r in rows)
-
-    # --- headline row: cost and efficiency levers ---------------------------
-    headline = "".join(
+    compact_pct = _pct(compacted, n)
+    managed = compact_pct >= 40
+    return "".join(
         [
             _kpi(
-                "Total cost units", f"{total_cost / 1e9:,.2f}B", "usage_cost_units", "accent-left"
+                "Total cost units",
+                f"{_total(rows, 'cost_units') / 1e9:,.2f}B",
+                "usage_cost_units",
+                "accent-left",
             ),
             _kpi("Sessions", f"{n:,}", f"{len(dates)} active days", "accent-teal"),
             _kpi(
@@ -365,89 +331,40 @@ def _insights_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None)
                 f"{compacted:,} of {n:,} sessions",
                 "accent-green",
                 "&#10003; Active context management"
-                if compact_pct >= 40
+                if managed
                 else "&#9888; Low — context runs long",
-                "good" if compact_pct >= 40 else "warn",
+                "good" if managed else "warn",
             ),
         ]
     )
 
-    # --- context + cache ----------------------------------------------------
-    ctx_bars, ctx_n = _bucket_bars(rows, "max_context", _CONTEXT_BUCKETS, highlight_last=True)
-    heavy_pct = heavy / ctx_n * 100 if ctx_n else 0.0
-    ctx_flag = (
-        f'<p class="dist-flag bad"><b>{heavy_pct:.0f}%</b> of sessions exceed 150k context '
-        f"— high risk of cost degradation</p>"
-        if heavy_pct >= 10
-        else ""
-    )
 
-    # --- subagent concurrency + activity + attribution ----------------------
-    spawn_counts = [float(len(_spawn_records(r))) for r in rows]
-    conc_bars, _conc_n = _bucket_bars(
-        [{"spawns": c} for c in spawn_counts], "spawns", _SPAWN_BUCKETS
-    )
-    type_counts: dict[str, int] = {}
-    for r in rows:
-        for rec in _spawn_records(r):
-            key = str(rec.get("type") or "unknown")
-            type_counts[key] = type_counts.get(key, 0) + 1
+def _insights_secondary(rows: list[dict[str, Any]], sub: _SubagentSummary) -> str:
+    """Secondary KPI row: quality signals, shown below the graphs."""
+    ba_rows = [r for r in rows if r.get("bash_antipatterns") is not None]
+    ba_total = sum(int(r["bash_antipatterns"]) for r in ba_rows)
+    ba_avg = ba_total / len(ba_rows) if ba_rows else 0.0
+    ba_high = ba_avg > 10
 
-    palette = [
-        "var(--ac-violet)",
-        "var(--ac-teal)",
-        "var(--ac-blue)",
-        "var(--ac-orange)",
-        "var(--ac-rose)",
-        "var(--ac-green)",
-    ]
-    type_total = sum(type_counts.values()) or 1
-    type_bars = (
-        "".join(
-            _hbar(
-                name,
-                f"{cnt / type_total * 100:.0f}%",
-                cnt / max(type_counts.values()) * 100,
-                palette[i % len(palette)],
-            )
-            for i, (name, cnt) in enumerate(sorted(type_counts.items(), key=lambda kv: -kv[1])[:6])
-        )
-        or '<p class="empty">No agent spawns recorded in this window.</p>'
-    )
+    durations = [float(r["duration_min"]) for r in rows if r.get("duration_min") is not None]
+    med_dur = _percentile(durations, 50) if durations else 0.0
+    avg_dur = sum(durations) / len(durations) if durations else 0.0
 
-    attr_bars = ""
-    if by_agent:
-        top = sorted(by_agent.items(), key=lambda kv: -kv[1]["cost"])[:6]
-        peak = top[0][1]["cost"] or 1
-        attr_bars = "".join(
-            _hbar(
-                name,
-                f"{st['cost'] / sub_cost * 100:.0f}%" if sub_cost else "0%",
-                st["cost"] / peak * 100,
-                palette[i % len(palette)],
-            )
-            for i, (name, st) in enumerate(top)
-        )
-
-    out_tokens = [float(r["output_tokens"]) for r in rows if r.get("output_tokens")]
-    o50 = _percentile(out_tokens, 50) if out_tokens else 0.0
-    o75 = _percentile(out_tokens, 75) if out_tokens else 0.0
-    o90 = _percentile(out_tokens, 90) if out_tokens else 0.0
-    dur_bars, dur_n = _bucket_bars(rows, "duration_min", _RESPONSE_BUCKETS)
-
-    # --- secondary row: quality signals, below the graphs -------------------
-    secondary = "".join(
+    return "".join(
         [
             _kpi(
                 "Bash antipatterns",
                 f"{ba_total:,}",
                 f"{ba_avg:.1f} per session avg",
                 "accent-orange",
-                "&#9888; High — needs attention" if ba_avg > 10 else "&#10003; Within range",
-                "bad" if ba_avg > 10 else "good",
+                "&#9888; High — needs attention" if ba_high else "&#10003; Within range",
+                "bad" if ba_high else "good",
             ),
             _kpi(
-                "Interruptions", f"{interruptions:,}", f"Hook blocks: {hook_blocks:,}", "accent-red"
+                "Interruptions",
+                f"{_count(rows, 'user_interruptions'):,}",
+                f"Hook blocks: {_count(rows, 'hook_blocks'):,}",
+                "accent-red",
             ),
             _kpi(
                 "Median session",
@@ -457,23 +374,41 @@ def _insights_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None)
             ),
             _kpi(
                 "Subagent sessions",
-                f"{sub_n:,}",
-                f"{sub_share:.0f}% of usage · {heavy} heavy",
+                f"{sub.transcripts:,}",
+                f"{sub.share:.0f}% of usage · {sub.heavy} heavy",
                 "accent-left",
-                f"&#9889; {heavy_share:.0f}% usage in heavy sessions",
-                "warn" if heavy_share > 40 else "",
+                f"&#9889; {sub.heavy_share:.0f}% usage in heavy sessions",
+                "warn" if sub.heavy_share > 40 else "",
             ),
         ]
     )
 
+
+def _context_usage_card(rows: list[dict[str, Any]], heavy: int) -> str:
+    ctx_bars, ctx_n = _bucket_bars(rows, "max_context", _CONTEXT_BUCKETS, highlight_last=True)
+    heavy_pct = _pct(heavy, ctx_n)
+    ctx_flag = (
+        f'<p class="dist-flag bad"><b>{heavy_pct:.0f}%</b> of sessions exceed 150k context '
+        f"— high risk of cost degradation</p>"
+        if heavy_pct >= 10
+        else ""
+    )
     return (
-        f'<div class="ikpi-grid four">{headline}</div>\n'
-        '<div class="card-row">'
         '<div class="card" style="flex:1">'
         '<div class="card-title">Context usage distribution</div>'
         f'<p class="card-note">Peak context per session, over {ctx_n:,} sessions carrying a '
         f"reading. Above 150k the overflow cannot be cached.</p>"
         f'<div class="dist">{ctx_bars}</div>{ctx_flag}</div>'
+    )
+
+
+def _cache_efficiency_card(rows: list[dict[str, Any]]) -> str:
+    reads = _total(rows, "cache_read_tokens")
+    writes = _total(rows, "cache_write_tokens")
+    total_in = reads + writes + _total(rows, "input_tokens")
+    hit = _pct(reads, total_in)
+    saved = _pct(reads * _CACHE_READ_DISCOUNT, total_in)
+    return (
         '<div class="card" style="flex:1">'
         '<div class="card-title">Cache efficiency</div>'
         f'<div class="mini-stats">'
@@ -490,32 +425,59 @@ def _insights_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None)
         f'<div class="meter-fill" style="width:{saved:.1f}%;background:var(--ac-teal)">'
         f"</div></div></div>"
         f'<p class="dist-note">{reads / max(writes, 1):.1f}&times; more cache reads than writes — '
-        f"prefix caching is working across sessions.</p></div></div>\n"
-        '<div class="card-row">'
+        f"prefix caching is working across sessions.</p></div>"
+    )
+
+
+def _subagent_concurrency_card(rows: list[dict[str, Any]]) -> str:
+    conc_bars, _conc_n = _bucket_bars(
+        [{"spawns": float(len(_spawn_records(r)))} for r in rows], "spawns", _SPAWN_BUCKETS
+    )
+    return (
         '<div class="card" style="flex:1">'
         '<div class="card-title">Subagent concurrency</div>'
         '<p class="card-note">Agents spawned per session. Session <em>overlap</em> needs '
         "start/end timestamps the fact store does not capture — this is agents-per-session, "
         "not concurrent sessions.</p>"
         f'<div class="dist">{conc_bars}</div></div>'
+    )
+
+
+def _subagent_activity_card(rows: list[dict[str, Any]], sub: _SubagentSummary) -> str:
+    type_bars = _agent_type_bars(
+        rows, '<p class="empty">No agent spawns recorded in this window.</p>'
+    )
+    return (
         '<div class="card" style="flex:1">'
         '<div class="card-title">Subagent activity</div>'
         f'<div class="mini-stats">'
-        f"<div><b>{sub_n:,}</b><span>Transcripts</span></div>"
-        f'<div><b style="color:var(--ac-teal)">{sub_share:.0f}%</b><span>Share of usage</span></div>'
-        f'<div><b style="color:var(--ac-orange)">{heavy}</b><span>Heavy sessions</span></div>'
-        f'<div><b style="color:var(--ac-rose)">{heavy_share:.0f}%</b>'
+        f"<div><b>{sub.transcripts:,}</b><span>Transcripts</span></div>"
+        f'<div><b style="color:var(--ac-teal)">{sub.share:.0f}%</b><span>Share of usage</span></div>'
+        f'<div><b style="color:var(--ac-orange)">{sub.heavy}</b><span>Heavy sessions</span></div>'
+        f'<div><b style="color:var(--ac-rose)">{sub.heavy_share:.0f}%</b>'
         f"<span>Heavy usage</span></div></div>"
         f'<p class="card-note" style="margin-top:8px">Agents by type</p>'
-        f'<div class="hbars">{type_bars}</div></div></div>\n'
-        '<div class="card-row">'
+        f'<div class="hbars">{type_bars}</div></div>'
+    )
+
+
+def _subagent_attribution_card(sub: _SubagentSummary) -> str:
+    attr_bars = _attribution_bars(sub)
+    return (
         '<div class="card" style="flex:1">'
         '<div class="card-title">Subagent attribution</div>'
         '<p class="card-note">Share of subagent spend by agent type. <em>unattributed</em> is a '
         "coverage gap, not an agent.</p>"
         f'<div class="hbars">{attr_bars or "<p class='empty'>No subagent spend.</p>"}</div>'
-        f'<p class="dist-note">{sub_n:,} transcripts · {sum(spawns.values()):,} agents spawned · '
-        f"{sub_share:.0f}% of all usage</p></div>"
+        f'<p class="dist-note">{sub.transcripts:,} transcripts · {sub.spawned:,} agents spawned · '
+        f"{sub.share:.0f}% of all usage</p></div>"
+    )
+
+
+def _output_tokens_card(rows: list[dict[str, Any]]) -> str:
+    out_tokens = [float(r["output_tokens"]) for r in rows if r.get("output_tokens")]
+    o50, o75, o90 = (_percentile(out_tokens, p) if out_tokens else 0.0 for p in (50, 75, 90))
+    return (
         '<div class="card" style="flex:1">'
         '<div class="card-title">Output tokens per session</div>'
         '<p class="card-note">Output bills ~5&times; input — the primary cost lever.</p>'
@@ -523,13 +485,37 @@ def _insights_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None)
         f"<div><b>{o50 / 1000:,.0f}k</b><span>Median</span></div>"
         f'<div><b style="color:var(--ac-blue)">{o75 / 1000:,.0f}k</b><span>p75</span></div>'
         f'<div><b style="color:var(--ac-orange)">{o90 / 1000:,.0f}k</b><span>p90</span></div>'
-        f"</div></div></div>\n"
+        f"</div></div>"
+    )
+
+
+def _session_duration_card(rows: list[dict[str, Any]]) -> str:
+    dur_bars, dur_n = _bucket_bars(rows, "duration_min", _RESPONSE_BUCKETS)
+    return (
         '<div class="card">'
         '<div class="card-title">Session duration</div>'
         f'<p class="card-note">Wall-clock per session, over {dur_n:,} timed sessions. '
         f"Per-request response time needs timestamps the fact store does not capture.</p>"
-        f'<div class="dist">{dur_bars}</div></div>\n'
-        f'<div class="ikpi-grid four" style="margin-top:12px">{secondary}</div>'
+        f'<div class="dist">{dur_bars}</div></div>'
+    )
+
+
+def _insights_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None) -> str:
+    """One window's worth of the insights read."""
+    if not rows:
+        return '<p class="empty">No sessions in this window.</p>'
+
+    sub = _subagent_summary(rows, store, cutoff)
+    return (
+        f'<div class="ikpi-grid four">{_insights_headline(rows)}</div>\n'
+        f'<div class="card-row">{_context_usage_card(rows, sub.heavy)}'
+        f"{_cache_efficiency_card(rows)}</div>\n"
+        f'<div class="card-row">{_subagent_concurrency_card(rows)}'
+        f"{_subagent_activity_card(rows, sub)}</div>\n"
+        f'<div class="card-row">{_subagent_attribution_card(sub)}'
+        f"{_output_tokens_card(rows)}</div>\n"
+        f"{_session_duration_card(rows)}\n"
+        f'<div class="ikpi-grid four" style="margin-top:12px">{_insights_secondary(rows, sub)}</div>'
     )
 
 

@@ -15,11 +15,6 @@ from typing import Any
 from telemetry.dashboard.charts import (
     _experiment_trend,
 )
-from telemetry.dashboard.inject import (
-    EXPERIMENTS_CARD_END,
-    EXPERIMENTS_CARD_START,
-    _patch_marker_region,
-)
 from telemetry.dashboard.sources import (
     CONFIRMED_STATUSES,
     FAILED_STATUSES,
@@ -142,17 +137,6 @@ def render_experiments_card(
         f"      </div>{cap}\n"
         "    </div>"
     )
-
-
-def patch_experiments_card(
-    dashboard: Path,
-    experiments: list[Experiment] | None = None,
-    ledger_path: Path | None = None,
-    ledger_log_path: Path | None = None,
-) -> bool:
-    """Regenerate the experiments card between EXPERIMENTS-LIFECYCLE markers, in place."""
-    content = render_experiments_card(experiments, ledger_path, ledger_log_path)
-    return _patch_marker_region(dashboard, EXPERIMENTS_CARD_START, EXPERIMENTS_CARD_END, content)
 
 
 _GRAD_ROW = re.compile(r"^\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|", re.MULTILINE)

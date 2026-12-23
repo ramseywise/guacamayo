@@ -25,7 +25,6 @@ from telemetry.dashboard import (
     _cost_efficiency_panel,
     _dual_chart_svg,
     _grad_rate_text,
-    _patch_marker_region,
     _render_eval_results,
     _render_loop,
     _repo_totals_card,
@@ -56,6 +55,8 @@ from telemetry.dashboard import (
     render_token_grid_region,
     render_tool_trends_card,
 )
+from telemetry.dashboard.inject import inject_regions
+from telemetry.dashboard.registry import REGIONS, RegionInputs, build_renderers
 from telemetry.dashboard.tabs import cost_efficiency, loop_health
 from telemetry.factstore import ALL_COLUMNS, upsert
 from telemetry.gitstore import upsert_commits, upsert_prs
@@ -180,65 +181,60 @@ def _page(tmp_path: Path, name: str) -> Path:
     return page
 
 
-def test_patch_marker_region_swaps_only_the_body(tmp_path: Path) -> None:
-    page = _page(tmp_path, "X")
-    assert _patch_marker_region(page, "<!-- X:START", "<!-- X:END -->", "NEW") is True
-    text = page.read_text(encoding="utf-8")
-    assert "OLD BODY" not in text
-    assert "<!-- X:START generated -->\n    NEW\n    <!-- X:END -->" in text
-    assert text.startswith("<main>") and text.rstrip().endswith("</main>")
-
-
-def test_patch_marker_region_refuses_a_missing_file(tmp_path: Path) -> None:
-    assert _patch_marker_region(tmp_path / "nope.html", "<!-- X:START", "<!-- X:END -->", "N") is (
-        False
+def _inputs(tmp_path: Path, store: Path) -> RegionInputs:
+    return RegionInputs(
+        store=store,
+        page=tmp_path / "dashboard.html",
+        repo_root=tmp_path,
+        ledger=tmp_path / "tooling-ledger.md",
+        ledger_log=None,
+        actions_log=tmp_path / "telemetry" / "actions.jsonl",
+        hook_log=tmp_path / "events.jsonl",
+        hook_pass_log=tmp_path / "passes.jsonl",
+        plans_root=tmp_path,
+        today="2026-12-23",
     )
 
 
 @pytest.mark.parametrize(
-    "markers", [("<!-- Y:START", "<!-- X:END -->"), ("<!-- X:START", "<!-- Y:END -->")]
-)
-def test_patch_marker_region_leaves_the_page_alone_without_both_markers(
-    tmp_path: Path, markers: tuple[str, str]
-) -> None:
-    page = _page(tmp_path, "X")
-    before = page.read_text(encoding="utf-8")
-    assert _patch_marker_region(page, *markers, "NEW") is False
-    assert page.read_text(encoding="utf-8") == before
-
-
-@pytest.mark.parametrize(
-    ("patch_name", "marker", "render"),
+    ("region", "render"),
     [
-        ("patch_input_tokens_card", "INPUT-TOKENS", render_input_tokens_card),
-        ("patch_skill_economics_card", "SKILL-ECONOMICS", render_skill_economics_card),
-        ("patch_tool_trends_card", "TOOL-TRENDS", render_tool_trends_card),
-        ("patch_friction_regroup_card", "FRICTION-REGROUP", render_friction_regroup_card),
+        ("INPUT-TOKENS", render_input_tokens_card),
+        ("SKILL-ECONOMICS", render_skill_economics_card),
+        ("TOOL-TRENDS", render_tool_trends_card),
+        ("FRICTION-REGROUP", render_friction_regroup_card),
     ],
 )
-def test_store_card_patchers_write_their_own_card_between_their_own_markers(
-    tmp_path: Path, store: Path, patch_name: str, marker: str, render
+def test_store_card_regions_write_their_own_card_between_their_own_markers(
+    tmp_path: Path, store: Path, region: str, render
 ) -> None:
+    """The registry is the only way a card reaches the page."""
     upsert([_session("s1", "2026-08-01", output_tokens=10, cost_units=5.0)], store)
-    page = _page(tmp_path, marker)
-    assert getattr(dashboard, patch_name)(page, store) is True
+    page = _page(tmp_path, region)
+    inject_regions(page, {region: REGIONS[region](_inputs(tmp_path, store))})
     text = page.read_text(encoding="utf-8")
     assert "OLD BODY" not in text
     assert render(store) in text
+    assert text.startswith("<main>") and text.rstrip().endswith("</main>")
 
 
-def test_experiments_patcher_writes_the_experiments_card(tmp_path: Path) -> None:
-    page = _page(tmp_path, "EXPERIMENTS-LIFECYCLE")
-    exps = [Experiment("guard the write", "absence: x", "verified", "2026-08-01")]
-    assert dashboard.patch_experiments_card(page, exps) is True
-    assert render_experiments_card(exps) in page.read_text(encoding="utf-8")
-
-
-def test_hook_activity_patcher_writes_the_hook_card(tmp_path: Path) -> None:
+def test_hook_activity_is_a_live_registry_region(tmp_path: Path, store: Path) -> None:
+    """It used to be written only by the --dashboard path, which no job ran."""
+    inputs = _inputs(tmp_path, store)
+    live = build_renderers(inputs)
+    assert live["HOOK-ACTIVITY"]() == render_hook_activity_card(
+        inputs.hook_log, inputs.hook_pass_log
+    )
     page = _page(tmp_path, "HOOK-ACTIVITY")
-    events, passes = tmp_path / "events.jsonl", tmp_path / "passes.jsonl"
-    assert dashboard.patch_hook_activity_card(page, events, passes) is True
-    assert render_hook_activity_card(events, passes) in page.read_text(encoding="utf-8")
+    inject_regions(page, {"HOOK-ACTIVITY": live["HOOK-ACTIVITY"]()})
+    assert "Hook activity" in page.read_text(encoding="utf-8")
+
+
+def test_a_region_without_its_markers_leaves_the_page_alone(tmp_path: Path) -> None:
+    page = _page(tmp_path, "X")
+    before = page.read_text(encoding="utf-8")
+    inject_regions(page, {"Y": "NEW"})
+    assert page.read_text(encoding="utf-8") == before
 
 
 # --- tool failures by kind ----------------------------------------------------

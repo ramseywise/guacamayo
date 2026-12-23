@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import argparse
+
     from telemetry.signals import SignalSources
 
 from telemetry.log_config import configure_logging
@@ -860,28 +862,10 @@ def _report_signal_coverage(experiments: list[Any]) -> None:
             print(f"    - {name}")
 
 
-def _run_facts() -> None:
-    """Refresh the session fact table and inject dashboard regions.
-
-    Capture is cheap and needs no API key, so this is the piece that runs daily —
-    local JSONL rotates out in roughly five days, and anything not captured before
-    then is gone for good.
-    """
+def _facts_parser(repo_root: Path) -> argparse.ArgumentParser:
+    """Flags for `telemetry --facts`."""
     import argparse
-    from datetime import UTC, datetime
-    from pathlib import Path
 
-    from telemetry import sessions as sessions_module
-    from telemetry.factstore import (
-        from_findings_jsonl,
-        from_jsonl,
-        from_notes,
-        read_all,
-        upsert,
-        upsert_findings,
-    )
-
-    repo_root = Path(__file__).resolve().parents[2]
     p = argparse.ArgumentParser(description="Refresh the session fact table + dashboard regions")
     # The live fact store is librarian's, not guacamayo's: the daily cartographer
     # job passes --store pointing there, and librarian owns session derivation.
@@ -901,15 +885,6 @@ def _run_facts() -> None:
         help=(
             "Session-note directory (note era, Apr-Jun). Cross-repo read-only — "
             "librarian derives and owns the notes; skipped with a warning if absent"
-        ),
-    )
-    p.add_argument(
-        "--dashboard",
-        default=None,
-        help=(
-            "Opt-in full-page dashboard render path (engine artifact). The daily job "
-            "does not pass this — region injection into --context-dashboard is the "
-            "supported refresh (ramseywise/librarian#60/#68)"
         ),
     )
     p.add_argument(
@@ -992,10 +967,13 @@ def _run_facts() -> None:
         default=str(repo_root / ".sounding" / "telemetry" / "actions.jsonl"),
         help="Automated-actions event log (GUA-119) for the automated-actions tile",
     )
-    args = p.parse_args()
+    return p
 
-    store = Path(args.store).expanduser()
-    store.parent.mkdir(parents=True, exist_ok=True)
+
+def _capture_sessions(args: argparse.Namespace, store: Path) -> None:
+    """Upsert note-era and JSONL session rows into the fact table; exit 1 on empty input."""
+    from telemetry import sessions as sessions_module
+    from telemetry.factstore import from_jsonl, from_notes, upsert
 
     projects_dir = Path(args.projects_dir).expanduser()
     jsonl_sessions = sessions_module.iter_sessions(projects_dir)
@@ -1019,13 +997,15 @@ def _run_facts() -> None:
     written = upsert(rows, store)
     print(f"Fact table: {written} rows upserted -> {store}")
 
-    findings_path = Path(args.findings).expanduser()
-    sweep_findings_path = Path(args.sweep_findings).expanduser()
+
+def _capture_findings(findings_path: Path, sweep_findings_path: Path, store: Path) -> None:
+    """Upsert review findings from both JSONL files and report recurrence groups."""
+    from telemetry.factstore import from_findings_jsonl, upsert_findings
+    from telemetry.recurrence import RECURRENCE_THRESHOLD, compute_recurrence
+
     finding_rows = from_findings_jsonl(findings_path) + from_findings_jsonl(sweep_findings_path)
     findings_written = upsert_findings(finding_rows, store)
     print(f"Findings table: {findings_written} rows upserted -> {store}")
-
-    from telemetry.recurrence import RECURRENCE_THRESHOLD, compute_recurrence
 
     recurrence_groups = compute_recurrence(finding_rows)
     promotable = sum(1 for g in recurrence_groups if g.promotable)
@@ -1033,6 +1013,167 @@ def _run_facts() -> None:
         f"Recurrence: {len(recurrence_groups)} groups, {promotable} promotable "
         f"(threshold >= {RECURRENCE_THRESHOLD})"
     )
+
+
+def _score_verdicts(args: argparse.Namespace, store: Path) -> None:
+    """Score every ledger experiment against the signal sources and append the verdicts."""
+    from datetime import UTC, datetime
+
+    from telemetry.dashboard import parse_ledger
+    from telemetry.factstore import append_verdicts
+    from telemetry.verdicts import score_metric
+
+    ledger_path = Path(args.ledger).expanduser()
+    ledger_log_path = Path(args.ledger_log).expanduser() if args.ledger_log else None
+    if not ledger_path.exists():
+        print(f"Verdicts: skipped — ledger not found at {ledger_path}")
+        return
+    experiments = parse_ledger(ledger_path, ledger_log_path)
+    run_at = datetime.now(UTC).isoformat()
+    sources = _build_signal_sources(
+        store,
+        Path(args.workspace).expanduser(),
+        Path(args.hook_log).expanduser(),
+        Path(args.hook_pass_log).expanduser(),
+    )
+    verdict_rows = []
+    for exp in experiments:
+        verdict = score_metric(exp.metric, sources, since=exp.date)
+        verdict_rows.append(
+            {
+                "experiment": exp.name,
+                "date": exp.date,
+                "metric": exp.metric,
+                "verdict": verdict.verdict,
+                "evidence": verdict.evidence,
+            }
+        )
+    appended = append_verdicts(verdict_rows, store, run_at)
+    print(f"Verdicts: {appended} scored -> {store}")
+    _report_signal_coverage(experiments)
+
+
+def _write_verdict_trajectories(repo_root: Path, store: Path) -> None:
+    from datetime import UTC, datetime
+
+    from telemetry.factstore import read_verdicts
+
+    trajectories_path = repo_root / ".sounding" / "telemetry" / "verdict-trajectories.json"
+    trajectories_path.parent.mkdir(parents=True, exist_ok=True)
+    verdict_rows = read_verdicts(store)
+    trajectories_path.write_text(
+        json.dumps(
+            {
+                "collected_at": datetime.now(UTC).isoformat(timespec="seconds"),
+                "rows": verdict_rows,
+            },
+            indent=1,
+            default=str,
+        )
+        + "\n"
+    )
+    print(f"Verdict trajectories: {len(verdict_rows)} rows -> {trajectories_path}")
+
+
+def _inject_dashboard(
+    args: argparse.Namespace,
+    store: Path,
+    repo_root: Path,
+    findings_path: Path,
+    sweep_findings_path: Path,
+) -> dict[str, str]:
+    """Render every registered region into the shared page. Returns render errors by region."""
+    from datetime import UTC, datetime
+
+    _assert_store_fresh(store)
+    from telemetry.dashboard import (
+        inject_regions,
+        parse_actions_log,
+        parse_eval_results,
+        parse_findings,
+        parse_ledger,
+        render_regions,
+    )
+    from telemetry.dashboard.registry import RegionInputs, build_renderers
+
+    ctx_path = Path(args.context_dashboard).expanduser()
+    if not ctx_path.exists():
+        print(f"dashboard not found, skipping injection: {ctx_path}", flush=True)
+        return {}
+    ledger_path = Path(args.ledger).expanduser()
+    ledger_log_path = Path(args.ledger_log).expanduser() if args.ledger_log else None
+    experiments = parse_ledger(ledger_path, ledger_log_path) if ledger_path.exists() else None
+    review_findings = (
+        publishable(parse_findings(findings_path) + parse_findings(sweep_findings_path))
+        if findings_path.exists() or sweep_findings_path.exists()
+        else None
+    )
+    eval_results_path = Path(args.eval_results).expanduser()
+    eval_results = parse_eval_results(eval_results_path) if eval_results_path.exists() else None
+    actions_log_path = Path(args.actions_log).expanduser()
+    action_records = parse_actions_log(actions_log_path) if actions_log_path.exists() else None
+
+    inputs = RegionInputs(
+        store=store,
+        page=ctx_path,
+        repo_root=repo_root,
+        ledger=ledger_path,
+        ledger_log=ledger_log_path,
+        actions_log=actions_log_path,
+        hook_log=Path(args.hook_log).expanduser(),
+        hook_pass_log=Path(args.hook_pass_log).expanduser(),
+        plans_root=Path(args.plans_root).expanduser(),
+        today=datetime.now(UTC).date().isoformat(),
+        experiments=experiments,
+        review_findings=review_findings,
+        eval_results=eval_results,
+        action_records=action_records,
+    )
+    # Retired regions are left out by the registry, so nothing is injected into them.
+    regions, render_errors = render_regions(build_renderers(inputs))
+    injected = inject_regions(ctx_path, regions)
+    print(f"Region injection: {injected}")
+    _write_verdict_trajectories(repo_root, store)
+    return render_errors
+
+
+def _warn_if_stale(store: Path, stale_days: int) -> None:
+    """Staleness guard: the newest row aging past --stale-days means capture is not
+    keeping up with the ~5-day JSONL retention window, i.e. history is being lost."""
+    from datetime import UTC, datetime
+
+    from telemetry.factstore import read_all
+
+    stored = read_all(store)
+    newest = max((r["date"] for r in stored), default="")
+    if newest:
+        age = (datetime.now(UTC).date() - datetime.fromisoformat(newest).date()).days
+        if age > stale_days:
+            print(
+                f"WARNING: newest fact row is {age} days old ({newest}). "
+                f"Local JSONL rotates in ~5 days — sessions may already be lost. "
+                f"Check the scheduled --facts run.",
+                file=sys.stderr,
+            )
+
+
+def _run_facts() -> None:
+    """Refresh the session fact table and inject dashboard regions.
+
+    Capture is cheap and needs no API key, so this is the piece that runs daily —
+    local JSONL rotates out in roughly five days, and anything not captured before
+    then is gone for good.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    args = _facts_parser(repo_root).parse_args()
+
+    store = Path(args.store).expanduser()
+    store.parent.mkdir(parents=True, exist_ok=True)
+    _capture_sessions(args, store)
+
+    findings_path = Path(args.findings).expanduser()
+    sweep_findings_path = Path(args.sweep_findings).expanduser()
+    _capture_findings(findings_path, sweep_findings_path, store)
 
     if not args.no_git:
         from telemetry.gitstore import refresh as refresh_git
@@ -1043,185 +1184,16 @@ def _run_facts() -> None:
         )
 
     if not args.no_verdicts:
-        from telemetry.dashboard import parse_ledger
-        from telemetry.factstore import append_verdicts, read_all
-        from telemetry.verdicts import score_metric
+        _score_verdicts(args, store)
 
-        ledger_path = Path(args.ledger).expanduser()
-        ledger_log_path = Path(args.ledger_log).expanduser() if args.ledger_log else None
-        if ledger_path.exists():
-            experiments = parse_ledger(ledger_path, ledger_log_path)
-            run_at = datetime.now(UTC).isoformat()
-            sources = _build_signal_sources(
-                store,
-                Path(args.workspace).expanduser(),
-                Path(args.hook_log).expanduser(),
-                Path(args.hook_pass_log).expanduser(),
-            )
-            verdict_rows = []
-            for exp in experiments:
-                verdict = score_metric(exp.metric, sources, since=exp.date)
-                verdict_rows.append(
-                    {
-                        "experiment": exp.name,
-                        "date": exp.date,
-                        "metric": exp.metric,
-                        "verdict": verdict.verdict,
-                        "evidence": verdict.evidence,
-                    }
-                )
-            appended = append_verdicts(verdict_rows, store, run_at)
-            print(f"Verdicts: {appended} scored -> {store}")
-            _report_signal_coverage(experiments)
-        else:
-            print(f"Verdicts: skipped — ledger not found at {ledger_path}")
-
-    if args.dashboard:
-        from telemetry.dashboard import (
-            parse_findings,
-            patch_experiments_card,
-            patch_friction_regroup_card,
-            patch_hook_activity_card,
-            patch_input_tokens_card,
-            patch_review_findings,
-            patch_skill_economics_card,
-            patch_tool_trends_card,
-        )
-
-        dashboard = Path(args.dashboard).expanduser()
-        ledger_path = Path(args.ledger).expanduser()
-        ledger_log_path = Path(args.ledger_log).expanduser() if args.ledger_log else None
-
-        findings = publishable(parse_findings(findings_path) + parse_findings(sweep_findings_path))
-        if patch_review_findings(dashboard, findings):
-            print(f"Dashboard: review card refreshed ({len(findings)} findings) -> {dashboard}")
-        else:
-            print(f"Dashboard: skipped — {dashboard} missing or has no REVIEW-FINDINGS markers")
-
-        if patch_input_tokens_card(dashboard, store):
-            print("Dashboard: input-tokens card refreshed")
-        else:
-            print("Dashboard: input-tokens card skipped (missing markers)")
-
-        if patch_skill_economics_card(dashboard, store):
-            print("Dashboard: skill-economics card refreshed")
-        else:
-            print("Dashboard: skill-economics card skipped (missing markers)")
-
-        if patch_tool_trends_card(dashboard, store):
-            print("Dashboard: tool-trends card refreshed")
-        else:
-            print("Dashboard: tool-trends card skipped (missing markers)")
-
-        if patch_friction_regroup_card(dashboard, store):
-            print("Dashboard: friction-regroup card refreshed")
-        else:
-            print("Dashboard: friction-regroup card skipped (missing markers)")
-
-        if patch_experiments_card(
-            dashboard, ledger_path=ledger_path, ledger_log_path=ledger_log_path
-        ):
-            print("Dashboard: experiments card refreshed")
-        else:
-            print("Dashboard: experiments card skipped (missing markers)")
-
-        hook_log = Path(args.hook_log).expanduser()
-        hook_pass_log = Path(args.hook_pass_log).expanduser()
-        if patch_hook_activity_card(dashboard, hook_log, hook_pass_log):
-            print("Dashboard: hook-activity card refreshed")
-        else:
-            print("Dashboard: hook-activity card skipped (missing markers)")
-
-    # Deliberately NOT gated on --dashboard. The full-page render is opt-in and the
-    # daily job never passes it; region injection is the behaviour that replaced it —
-    # coupling them would mean the daily job never refreshes a region. --no-inject is
-    # the only opt-out.
+    # Region injection is the one way the page is written. --no-inject is the only opt-out.
     render_errors: dict[str, str] = {}
     if not args.no_inject:
-        _assert_store_fresh(store)
-        from telemetry.dashboard import (
-            inject_regions,
-            parse_actions_log,
-            parse_eval_results,
-            parse_findings,
-            parse_ledger,
-            render_regions,
+        render_errors = _inject_dashboard(
+            args, store, repo_root, findings_path, sweep_findings_path
         )
-        from telemetry.dashboard.registry import RegionInputs, build_renderers
-        from telemetry.factstore import read_verdicts
 
-        ctx_path = Path(args.context_dashboard).expanduser()
-        if ctx_path.exists():
-            ledger_path = Path(args.ledger).expanduser()
-            ledger_log_path = Path(args.ledger_log).expanduser() if args.ledger_log else None
-            experiments = (
-                parse_ledger(ledger_path, ledger_log_path) if ledger_path.exists() else None
-            )
-            review_findings = (
-                publishable(parse_findings(findings_path) + parse_findings(sweep_findings_path))
-                if findings_path.exists() or sweep_findings_path.exists()
-                else None
-            )
-            eval_results_path = Path(args.eval_results).expanduser()
-            eval_results = (
-                parse_eval_results(eval_results_path) if eval_results_path.exists() else None
-            )
-            actions_log_path = Path(args.actions_log).expanduser()
-            action_records = (
-                parse_actions_log(actions_log_path) if actions_log_path.exists() else None
-            )
-
-            inputs = RegionInputs(
-                store=store,
-                page=ctx_path,
-                repo_root=repo_root,
-                ledger=ledger_path,
-                ledger_log=ledger_log_path,
-                actions_log=actions_log_path,
-                hook_log=Path(args.hook_log).expanduser(),
-                plans_root=Path(args.plans_root).expanduser(),
-                today=datetime.now(UTC).date().isoformat(),
-                experiments=experiments,
-                review_findings=review_findings,
-                eval_results=eval_results,
-                action_records=action_records,
-            )
-            # Retired regions are left out by the registry, so nothing is injected into them.
-            regions, render_errors = render_regions(build_renderers(inputs))
-            injected = inject_regions(ctx_path, regions)
-            print(f"Region injection: {injected}")
-
-            trajectories_path = repo_root / ".sounding" / "telemetry" / "verdict-trajectories.json"
-            trajectories_path.parent.mkdir(parents=True, exist_ok=True)
-            verdict_rows = read_verdicts(store)
-            trajectories_path.write_text(
-                json.dumps(
-                    {
-                        "collected_at": datetime.now(UTC).isoformat(timespec="seconds"),
-                        "rows": verdict_rows,
-                    },
-                    indent=1,
-                    default=str,
-                )
-                + "\n"
-            )
-            print(f"Verdict trajectories: {len(verdict_rows)} rows -> {trajectories_path}")
-        else:
-            print(f"dashboard not found, skipping injection: {ctx_path}", flush=True)
-
-    # Staleness guard: the newest row aging past --stale-days means capture is not
-    # keeping up with the ~5-day JSONL retention window, i.e. history is being lost.
-    stored = read_all(store)
-    newest = max((r["date"] for r in stored), default="")
-    if newest:
-        age = (datetime.now(UTC).date() - datetime.fromisoformat(newest).date()).days
-        if age > args.stale_days:
-            print(
-                f"WARNING: newest fact row is {age} days old ({newest}). "
-                f"Local JSONL rotates in ~5 days — sessions may already be lost. "
-                f"Check the scheduled --facts run.",
-                file=sys.stderr,
-            )
+    _warn_if_stale(store, args.stale_days)
 
     if render_errors:
         for name, error in render_errors.items():

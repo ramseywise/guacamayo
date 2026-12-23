@@ -1,6 +1,6 @@
 -include ~/.claude/Makefile.common
 
-.PHONY: help lint test install review-lint review-test hygiene hygiene-dry clean-worktrees
+.PHONY: help lint test install review-lint review-test hygiene hygiene-dry clean-worktrees gate dead-code
 
 help:  ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -37,6 +37,13 @@ review-lint:  ## Lint review package
 
 review-test:  ## Run review package tests
 	uv run pytest tests/review/ -v --tb=short
+
+gate:  ## Complexity baseline + Markdown links (exit 0 clean, 1 findings, 2 tool failed)
+	uv run python scripts/lint_gate.py
+	uv run python scripts/check_md_links.py
+
+dead-code:  ## Report possibly unused code (vulture). A report, never a gate
+	-uvx vulture src --min-confidence 60
 
 clean-worktrees:  ## Remove leftover agent worktrees and prune stale refs
 	@git worktree prune 2>/dev/null || true; \

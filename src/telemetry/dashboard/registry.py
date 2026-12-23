@@ -24,6 +24,7 @@ from telemetry.dashboard.charts import (
 from telemetry.dashboard.tabs.context_health import (
     render_context_health_kpi_region,
     render_failure_kinds_region,
+    render_hook_activity_card,
     render_skill_economics_card,
     render_tool_trends_card,
 )
@@ -124,6 +125,7 @@ class RegionInputs:
     ledger_log: Path | None
     actions_log: Path
     hook_log: Path
+    hook_pass_log: Path
     plans_root: Path
     today: str
     experiments: list[Any] | None = None
@@ -170,6 +172,7 @@ REGIONS: dict[str, Renderer] = {
     ),
     "INPUT-TOKENS": lambda i: render_input_tokens_card(i.store),
     "SKILL-ECONOMICS": lambda i: render_skill_economics_card(i.store),
+    "HOOK-ACTIVITY": lambda i: render_hook_activity_card(i.hook_log, i.hook_pass_log),
     "TOOL-TRENDS": lambda i: render_tool_trends_card(i.store),
     "FAILURE-KINDS": lambda i: render_failure_kinds_region(i.store),
     "FRICTION-REGROUP": lambda i: render_friction_regroup_card(i.store),

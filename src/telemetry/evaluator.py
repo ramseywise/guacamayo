@@ -322,7 +322,7 @@ def evaluate(
         (_rule_reconcile_plan_status, (cascade_state,)),
     ]:
         try:
-            proposals.extend(rule_fn(*rule_args))  # type: ignore[arg-type]
+            proposals.extend(rule_fn(*rule_args))  # type: ignore[arg-type]  # each rule is paired with its own args
         except Exception:
             log.exception("evaluator.rule_failed", rule=rule_fn.__name__)
 

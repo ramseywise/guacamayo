@@ -319,8 +319,30 @@ src/telemetry/                   # Facts, signals, dashboard  → src/telemetry/
 
 tests/                           # uv run pytest tests/
 ├── telemetry/                   # Dashboard and signal tests
-└── review/                      # Driver and dimension tests
+├── review/                      # Driver and dimension tests
+└── tooling/                     # Tests for the two checks below
 ```
+
+---
+
+## Checks
+
+`make gate` runs both, and CI runs them on every pull request.
+
+| Check | Command | Fails when |
+|---|---|---|
+| Complexity baseline | `uv run python scripts/lint_gate.py` | A function not in `lint-baseline.json` is too complex, too long, has an unused argument or holds commented-out code; a baseline entry no longer matches; a `# noqa` or `# type: ignore` has no rule code or no reason |
+| Markdown links | `uv run python scripts/check_md_links.py` | A link in a tracked `.md` file points at a file the repo does not track |
+
+Both exit `0` when clean, `1` on findings and `2` when the check itself could not run.
+
+The baseline lists the 40 hits that existed when the gate was added, keyed by file and
+function so that editing a file does not move them. It only shrinks: fix a function, then
+run `uv run python scripts/lint_gate.py --prune` and commit the result. Nothing adds an
+entry automatically.
+
+`make dead-code` prints vulture's list of possibly unused code. It is a report and never
+fails a build; most of what it lists are click commands and pydantic fields.
 
 ---
 

@@ -181,7 +181,7 @@ def test_collect_prs_includes_title_body_head_ref(monkeypatch: pytest.MonkeyPatc
 
     import subprocess as _sp
 
-    def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]
+    def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]  # stands in for subprocess.run
         class R:
             returncode = 0
             stdout = _json.dumps(payload)
@@ -223,7 +223,7 @@ def test_collect_prs_body_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/gh")
 
-    def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]
+    def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]  # stands in for subprocess.run
         class R:
             returncode = 0
             stdout = _json.dumps(payload)

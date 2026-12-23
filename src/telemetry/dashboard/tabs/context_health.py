@@ -12,15 +12,6 @@ from typing import Any
 from telemetry.dashboard.charts import (
     _sparkline_svg,
 )
-from telemetry.dashboard.inject import (
-    HOOK_ACTIVITY_CARD_END,
-    HOOK_ACTIVITY_CARD_START,
-    SKILL_ECONOMICS_CARD_END,
-    SKILL_ECONOMICS_CARD_START,
-    TOOL_TRENDS_CARD_END,
-    TOOL_TRENDS_CARD_START,
-    _patch_marker_region,
-)
 from telemetry.dashboard.series import (
     _INSIGHTS_DEFAULT_WINDOW,
     INSIGHTS_WINDOWS,
@@ -28,7 +19,6 @@ from telemetry.dashboard.series import (
     Point,
     _percentile,
     _spawn_records,
-    _subagent_totals,
     _tool_call_total,
     _work_sessions,
     build_tool_trends,
@@ -43,6 +33,12 @@ from telemetry.dashboard.style import (
     _kpi,
     _short_model,
     _windowed_region,
+)
+from telemetry.dashboard.subagents import (
+    _PALETTE,
+    _agent_type_bars,
+    _attribution_bars,
+    _subagent_summary,
 )
 from telemetry.factstore import (
     ERROR_CATEGORY_CODE,
@@ -402,16 +398,6 @@ def render_skill_economics_card(store: Path) -> str:
     )
 
 
-def patch_skill_economics_card(dashboard: Path, store: Path) -> bool:
-    """Regenerate the skill economics card between SKILL-ECONOMICS markers, in place."""
-    return _patch_marker_region(
-        dashboard,
-        SKILL_ECONOMICS_CARD_START,
-        SKILL_ECONOMICS_CARD_END,
-        render_skill_economics_card(store),
-    )
-
-
 def render_tool_trends_card(store: Path) -> str:
     """Render the tool-trends card for the canonical guacamayo dashboard."""
     ordered, series = build_tool_trends(store)
@@ -570,13 +556,6 @@ def render_failure_kinds_region(store: Path) -> str:
     return render_failure_kinds_card(store)
 
 
-def patch_tool_trends_card(dashboard: Path, store: Path) -> bool:
-    """Regenerate the tool-trends card between TOOL-TRENDS markers, in place."""
-    return _patch_marker_region(
-        dashboard, TOOL_TRENDS_CARD_START, TOOL_TRENDS_CARD_END, render_tool_trends_card(store)
-    )
-
-
 def render_hook_activity_card(event_log: Path, pass_log: Path) -> str:
     """Render the hook-activity card for the canonical guacamayo dashboard."""
     act = build_hook_activity(event_log, pass_log)
@@ -635,16 +614,6 @@ def render_hook_activity_card(event_log: Path, pass_log: Path) -> str:
         "      </table>\n"
         f"      </div>{silent}\n"
         "    </div>"
-    )
-
-
-def patch_hook_activity_card(dashboard: Path, event_log: Path, pass_log: Path) -> bool:
-    """Regenerate the hook-activity card between HOOK-ACTIVITY markers, in place."""
-    return _patch_marker_region(
-        dashboard,
-        HOOK_ACTIVITY_CARD_START,
-        HOOK_ACTIVITY_CARD_END,
-        render_hook_activity_card(event_log, pass_log),
     )
 
 
@@ -793,133 +762,103 @@ def _error_breakdown_card(rows: list[dict[str, Any]]) -> str:
     )
 
 
-def _context_health_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None) -> str:
-    """Context Health KPI panel: subagent concurrency, activity, attribution,
-    bash antipatterns, interruptions, hook blocks."""
-    if not rows:
-        return '<p class="empty">No sessions in this window.</p>'
+def _compaction_kpis(rows: list[dict[str, Any]]) -> list[str]:
+    """Compaction discipline and turns-before-compaction tiles.
 
-    total_cost = sum(float(r.get("cost_units") or 0) for r in rows)
+    Friction signals (interruptions, bash antipatterns, hook blocks) moved to
+    Session Health 2026-08-19 — they describe how a session ran, not how context was
+    managed. What replaces them is compaction discipline.
 
-    by_agent, _bm, spawns = _subagent_totals(store, since=cutoff)
-    sub_n = sum(int(s["n"]) for s in by_agent.values())
-    sub_cost = sum(s["cost"] for s in by_agent.values())
-    sub_share = sub_cost / total_cost * 100 if total_cost else 0.0
-    heavy = sum(1 for r in rows if (r.get("max_context") or 0) > 150_000)
-    heavy_cost = sum(
-        float(r.get("cost_units") or 0) for r in rows if (r.get("max_context") or 0) > 150_000
-    )
-    heavy_share = heavy_cost / total_cost * 100 if total_cost else 0.0
-
-    # Friction signals (interruptions, bash antipatterns, hook blocks) moved to
-    # Session Health 2026-08-19 — they describe how a session ran, not how context was
-    # managed. What replaces them is compaction discipline.
-    #
-    # `compact_trigger` is null on sessions that never compacted, so the denominator is
-    # compacted sessions only: an "auto" share over all sessions would dilute with
-    # sessions that had nothing to compact. An auto trigger is direct evidence the
-    # proactive-compaction rule was NOT followed — the session hit the threshold before
-    # a phase boundary rescued it.
+    `compact_trigger` is null on sessions that never compacted, so the denominator is
+    compacted sessions only: an "auto" share over all sessions would dilute with
+    sessions that had nothing to compact. An auto trigger is direct evidence the
+    proactive-compaction rule was NOT followed — the session hit the threshold before
+    a phase boundary rescued it.
+    """
     compacted = [r for r in rows if r.get("compact_trigger")]
     auto_n = sum(1 for r in compacted if str(r["compact_trigger"]) == "auto")
     auto_share = auto_n * 100 / len(compacted) if compacted else 0.0
+    rescued = auto_share > 50
     tslc = [
         float(r["turns_since_last_compact"])
         for r in rows
         if r.get("turns_since_last_compact") is not None
     ]
-
-    palette = [
-        "var(--ac-violet)",
-        "var(--ac-teal)",
-        "var(--ac-blue)",
-        "var(--ac-orange)",
-        "var(--ac-rose)",
-        "var(--ac-green)",
+    return [
+        _kpi(
+            "Compaction discipline",
+            f"{auto_share:.0f}% auto" if compacted else "—",
+            (
+                f"{auto_n} of {len(compacted):,} compactions"
+                if compacted
+                else "no compactions in window"
+            ),
+            "accent-orange",
+            (
+                "&#9888; Auto-rescued — compact at phase boundaries"
+                if rescued
+                else "&#10003; Mostly proactive"
+            ),
+            "bad" if rescued else "good",
+        ),
+        _kpi(
+            "Turns before compaction",
+            f"{_percentile(tslc, 50):,.0f}" if tslc else "—",
+            f"p50 over {len(tslc):,} compacted sessions",
+            "accent-red",
+        ),
     ]
 
-    type_counts: dict[str, int] = {}
-    for r in rows:
-        for rec in _spawn_records(r):
-            key = str(rec.get("type") or "unknown")
-            type_counts[key] = type_counts.get(key, 0) + 1
-    type_total = sum(type_counts.values()) or 1
-    type_bars = (
-        "".join(
-            _hbar(
-                name,
-                f"{cnt / type_total * 100:.0f}%",
-                cnt / max(type_counts.values()) * 100,
-                palette[i % len(palette)],
-            )
-            for i, (name, cnt) in enumerate(sorted(type_counts.items(), key=lambda kv: -kv[1])[:6])
-        )
-        or '<p class="empty">No agent spawns recorded.</p>'
-    )
 
-    attr_bars = ""
-    if by_agent:
-        top = sorted(by_agent.items(), key=lambda kv: -kv[1]["cost"])[:6]
-        peak = top[0][1]["cost"] or 1
-        attr_bars = "".join(
-            _hbar(
-                name,
-                f"{st['cost'] / sub_cost * 100:.0f}%" if sub_cost else "0%",
-                st["cost"] / peak * 100,
-                palette[i % len(palette)],
-            )
-            for i, (name, st) in enumerate(top)
-        )
-
-    # Subagent spend by model. Main-loop model share lives on Session Health — it is a
-    # property of how the session itself ran, not of the work that fanned out.
-    sub_model_cost = sum(s["cost"] for s in _bm.values())
-    sub_model_n = sum(int(s["n"]) for s in _bm.values())
-    sub_model_bars = (
+def _subagent_model_card(by_model: dict[str, dict[str, float]]) -> str:
+    """Subagent spend by model. Main-loop model share lives on Session Health — it is a
+    property of how the session itself ran, not of the work that fanned out."""
+    cost = sum(s["cost"] for s in by_model.values())
+    n = sum(int(s["n"]) for s in by_model.values())
+    bars = (
         "".join(
             _hbar(
                 _short_model(name),
-                f"{st['cost'] / sub_model_cost * 100:.0f}%",
-                st["cost"] / max(s["cost"] for s in _bm.values()) * 100,
-                palette[i % len(palette)],
+                f"{st['cost'] / cost * 100:.0f}%",
+                st["cost"] / max(s["cost"] for s in by_model.values()) * 100,
+                _PALETTE[i % len(_PALETTE)],
             )
-            for i, (name, st) in enumerate(sorted(_bm.items(), key=lambda kv: -kv[1]["cost"])[:6])
+            for i, (name, st) in enumerate(
+                sorted(by_model.items(), key=lambda kv: -kv[1]["cost"])[:6]
+            )
         )
-        if sub_model_cost
+        if cost
         else '<p class="empty">No subagent model data in this window.</p>'
     )
+    return (
+        '<div class="card">'
+        '<div class="card-title">Subagent model</div>'
+        '<p class="card-note">Spawned-agent spend by model. '
+        "Policy: haiku for fan-out, sonnet for bounded execution.</p>"
+        f'<div class="hbars">{bars}</div>'
+        f'<p class="dist-note">{n:,} agents \u00b7 '
+        f"{_fmt_value(cost, 'cost')} attributed</p></div>"
+    )
 
+
+def _context_health_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None) -> str:
+    """Context Health KPI panel: compaction discipline, then subagent activity,
+    model, attribution and the routing gap."""
+    if not rows:
+        return '<p class="empty">No sessions in this window.</p>'
+
+    sub = _subagent_summary(rows, store, cutoff)
+    type_bars = _agent_type_bars(rows, '<p class="empty">No agent spawns recorded.</p>')
     quality = "".join(
         [
-            _kpi(
-                "Compaction discipline",
-                f"{auto_share:.0f}% auto" if compacted else "—",
-                (
-                    f"{auto_n} of {len(compacted):,} compactions"
-                    if compacted
-                    else "no compactions in window"
-                ),
-                "accent-orange",
-                (
-                    "&#9888; Auto-rescued — compact at phase boundaries"
-                    if auto_share > 50
-                    else "&#10003; Mostly proactive"
-                ),
-                "bad" if auto_share > 50 else "good",
-            ),
-            _kpi(
-                "Turns before compaction",
-                f"{_percentile(tslc, 50):,.0f}" if tslc else "—",
-                f"p50 over {len(tslc):,} compacted sessions",
-                "accent-red",
-            ),
+            *_compaction_kpis(rows),
             _kpi(
                 "Subagent sessions",
-                f"{sub_n:,}",
-                f"{sub_share:.0f}% of usage \u00b7 {heavy} heavy",
+                f"{sub.transcripts:,}",
+                f"{sub.share:.0f}% of usage \u00b7 {sub.heavy} heavy",
                 "accent-left",
-                f"&#9889; {heavy_share:.0f}% usage in heavy sessions",
-                "warn" if heavy_share > 40 else "",
+                f"&#9889; {sub.heavy_share:.0f}% usage in heavy sessions",
+                "warn" if sub.heavy_share > 40 else "",
             ),
         ]
     )
@@ -934,28 +873,22 @@ def _context_health_panel(rows: list[dict[str, Any]], store: Path, cutoff: str |
         '<div class="card">'
         '<div class="card-title">Subagent Activity</div>'
         f'<div class="mini-stats">'
-        f"<div><b>{sub_n:,}</b><span>Transcripts</span></div>"
-        f'<div><b style="color:var(--ac-teal)">{sub_share:.0f}%</b><span>Share of usage</span></div>'
-        f'<div><b style="color:var(--ac-orange)">{heavy}</b><span>Heavy sessions</span></div>'
-        f'<div><b style="color:var(--ac-rose)">{heavy_share:.0f}%</b>'
+        f"<div><b>{sub.transcripts:,}</b><span>Transcripts</span></div>"
+        f'<div><b style="color:var(--ac-teal)">{sub.share:.0f}%</b><span>Share of usage</span></div>'
+        f'<div><b style="color:var(--ac-orange)">{sub.heavy}</b><span>Heavy sessions</span></div>'
+        f'<div><b style="color:var(--ac-rose)">{sub.heavy_share:.0f}%</b>'
         f"<span>Heavy usage</span></div></div>"
         f'<p class="card-note" style="margin-top:8px">Agents by type</p>'
         f'<div class="hbars">{type_bars}</div></div>'
-        '<div class="card">'
-        '<div class="card-title">Subagent model</div>'
-        '<p class="card-note">Spawned-agent spend by model. '
-        "Policy: haiku for fan-out, sonnet for bounded execution.</p>"
-        f'<div class="hbars">{sub_model_bars}</div>'
-        f'<p class="dist-note">{sub_model_n:,} agents \u00b7 '
-        f"{_fmt_value(sub_model_cost, 'cost')} attributed</p></div>"
+        f"{_subagent_model_card(sub.by_model)}"
         '<div class="card">'
         '<div class="card-title">Subagent Attribution</div>'
         '<p class="card-note">Share of subagent spend by type. '
         "<em>unattributed</em> = coverage gap.</p>"
-        f'<div class="hbars">{attr_bars or "<p class=empty>No subagent spend.</p>"}</div>'
-        f'<p class="dist-note">{sub_n:,} transcripts \u00b7 {sum(spawns.values()):,} agents \u00b7 '
-        f"{sub_share:.0f}% of usage</p></div>"
-        f"{_routing_gap_card(rows, _bm)}"
+        f'<div class="hbars">{_attribution_bars(sub) or "<p class=empty>No subagent spend.</p>"}</div>'
+        f'<p class="dist-note">{sub.transcripts:,} transcripts \u00b7 {sub.spawned:,} agents \u00b7 '
+        f"{sub.share:.0f}% of usage</p></div>"
+        f"{_routing_gap_card(rows, sub.by_model)}"
         "</div>"
     )
 
