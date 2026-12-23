@@ -98,7 +98,7 @@ loop: a figure is a claim until you can see what it was computed over.
 | `factstore.py` | SQLite read/write for the session fact store (upsert on `session_id`) |
 | `sessions.py` | Transcript parsing → session facts |
 | `signals.py` | Signal registry: declarations, states, resolvers |
-| `dashboard/` | 7-tab HTML renderer + metric fences. `inject.py` holds the markers and the safe write; `registry.py` is the one table of regions |
+| `dashboard/` | 7-tab HTML renderer + metric fences. `tabs/*.py` hold one tab each; `series.py` the fences and metric values; `sources.py` the ledger, findings and log parsers; `charts.py` and `style.py` the shared SVG and HTML; `inject.py` the markers and the safe write; `registry.py` the one table of regions. Adding a tile touches one tab file and the registry |
 | `board.py` | GitHub issue state → `board.json` (atomic write) |
 | `evaluator.py` | Autonomous-dispatch proposals (GUA-119) → `proposed_actions[]` |
 | `actions.py` | Accept/reject decisions → `actions.jsonl` |

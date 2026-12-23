@@ -56,6 +56,7 @@ from telemetry.dashboard import (
     render_token_grid_region,
     render_tool_trends_card,
 )
+from telemetry.dashboard.tabs import cost_efficiency, loop_health
 from telemetry.factstore import ALL_COLUMNS, upsert
 from telemetry.gitstore import upsert_commits, upsert_prs
 from telemetry.loop import PlanDoc
@@ -126,7 +127,8 @@ def store(tmp_path: Path) -> Path:
 @pytest.fixture(autouse=True)
 def _no_private_repos(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep these tests off the real repos.toml."""
-    monkeypatch.setattr(dashboard, "_private_repos", lambda: frozenset())
+    monkeypatch.setattr(loop_health, "_private_repos", lambda: frozenset())
+    monkeypatch.setattr(cost_efficiency, "_private_repos", lambda: frozenset())
 
 
 def _points(values: list[float], start_day: int = 1, month: str = "2026-08") -> list[Point]:

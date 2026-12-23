@@ -96,12 +96,18 @@ def _list_repos() -> None:
 ACTIVE_REPOS: tuple[str, ...] = tuple(r.name for r in load_repos())
 
 
-def _fetch_issues_with_bodies(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
-    """Open issues including `body`, which `loop.collect_issues` does not request.
+_GH_LIST_LIMIT = 100
 
-    Separate call rather than widening loop's `--json` set: that function feeds the
-    dashboard's loop tab and stores its rows, and issue bodies are large enough that
-    adding them there would bloat every consumer for one caller's benefit.
+
+def _gh_list(
+    kind: str, repo: str, owner: str, state: str, fields: str, limit: int = _GH_LIST_LIMIT
+) -> list[dict[str, Any]]:
+    """Run `gh <kind> list` for one repo and return the parsed rows.
+
+    Returns [] when `gh` is missing, fails, or prints something that is not JSON.
+    A result as long as `limit` has probably been cut off by it, so that case
+    prints a warning naming the repo: the caller would otherwise work from a
+    short list without knowing.
     """
     import json
     import shutil
@@ -113,16 +119,16 @@ def _fetch_issues_with_bodies(repo: str, owner: str = "ramseywise") -> list[dict
         out = subprocess.run(
             [
                 "gh",
-                "issue",
+                kind,
                 "list",
                 "-R",
                 f"{owner}/{repo}",
                 "--state",
-                "open",
+                state,
                 "--limit",
-                "100",
+                str(limit),
                 "--json",
-                "number,title,state,labels,body",
+                fields,
             ],
             capture_output=True,
             text=True,
@@ -137,7 +143,22 @@ def _fetch_issues_with_bodies(repo: str, owner: str = "ramseywise") -> list[dict
         payload = json.loads(out.stdout)
     except json.JSONDecodeError:
         return []
+    if len(payload) >= limit:
+        print(
+            f"WARNING: gh {kind} list for {owner}/{repo} returned {len(payload)} rows, "
+            f"the limit of {limit}; rows past the limit are missing",
+            file=sys.stderr,
+        )
+    return payload
 
+
+def _fetch_issues_with_bodies(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
+    """Open issues including `body`, which `loop.collect_issues` does not request.
+
+    Separate call rather than widening loop's `--json` set: that function feeds the
+    dashboard's loop tab and stores its rows, and issue bodies are large enough that
+    adding them there would bloat every consumer for one caller's benefit.
+    """
     return [
         {
             "repo": repo,
@@ -147,47 +168,12 @@ def _fetch_issues_with_bodies(repo: str, owner: str = "ramseywise") -> list[dict
             "labels": ",".join(sorted(lbl.get("name", "") for lbl in (issue.get("labels") or []))),
             "body": issue.get("body") or "",
         }
-        for issue in payload
+        for issue in _gh_list("issue", repo, owner, "open", "number,title,state,labels,body")
     ]
 
 
 def _fetch_open_prs(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
     """Open PRs with title + body, for resolving `in-review` against real PRs."""
-    import json
-    import shutil
-    import subprocess
-
-    if not shutil.which("gh"):
-        return []
-    try:
-        out = subprocess.run(
-            [
-                "gh",
-                "pr",
-                "list",
-                "-R",
-                f"{owner}/{repo}",
-                "--state",
-                "open",
-                "--limit",
-                "100",
-                "--json",
-                "number,title,state,body",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-    except (subprocess.SubprocessError, OSError):
-        return []
-    if out.returncode != 0 or not out.stdout.strip():
-        return []
-    try:
-        payload = json.loads(out.stdout)
-    except json.JSONDecodeError:
-        return []
-
     return [
         {
             "repo": repo,
@@ -196,7 +182,7 @@ def _fetch_open_prs(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]
             "state": (pr.get("state") or "").upper(),
             "body": pr.get("body") or "",
         }
-        for pr in payload
+        for pr in _gh_list("pr", repo, owner, "open", "number,title,state,body")
     ]
 
 
@@ -208,43 +194,7 @@ def _fetch_prs_for_board(repo: str, owner: str = "ramseywise") -> list[dict[str,
     enables branch-name joins; `mergedAt` distinguishes merged from simply-closed.
 
     Returns [] on any failure — the caller tracks `skipped_repos` per-repo.
-    Do NOT modify `_fetch_open_prs`; it is `--consistency`'s fetcher and must not change.
     """
-    import json
-    import shutil
-    import subprocess
-
-    if not shutil.which("gh"):
-        return []
-    try:
-        out = subprocess.run(
-            [
-                "gh",
-                "pr",
-                "list",
-                "-R",
-                f"{owner}/{repo}",
-                "--state",
-                "all",
-                "--limit",
-                "100",
-                "--json",
-                "number,title,state,headRefName,body,mergedAt",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-    except (subprocess.SubprocessError, OSError):
-        return []
-    if out.returncode != 0 or not out.stdout.strip():
-        return []
-    try:
-        payload = json.loads(out.stdout)
-    except json.JSONDecodeError:
-        return []
-
     return [
         {
             "repo": repo,
@@ -255,7 +205,7 @@ def _fetch_prs_for_board(repo: str, owner: str = "ramseywise") -> list[dict[str,
             "body": pr.get("body") or "",
             "merged_at": pr.get("mergedAt") or None,
         }
-        for pr in payload
+        for pr in _gh_list("pr", repo, owner, "all", "number,title,state,headRefName,body,mergedAt")
     ]
 
 

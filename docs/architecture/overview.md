@@ -57,7 +57,7 @@ Improve      proposals, experiments, decisions
    │           evaluator.py · sightings.py · actions.py · /meta-feedback · /meta-retro · /track
    ▼
 Show         docs/dashboard.html, board.json, sweep digests
-               dashboard.py · sweep.py
+               dashboard/ · sweep.py
 ```
 
 Two properties hold along the whole path:

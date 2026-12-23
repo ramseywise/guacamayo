@@ -4,8 +4,9 @@
 renders it from a `RegionInputs`. Adding a region is one entry here plus its
 marker pair in the page. Entry order is render and injection order.
 
-This module imports the renderers, so `telemetry.dashboard` must not import it
-back; callers import `telemetry.dashboard.registry` directly.
+Renderers are imported from the tab module that owns them, so adding a tile
+touches that tab file and this table. `telemetry.dashboard` must not import this
+module back; callers import `telemetry.dashboard.registry` directly.
 """
 
 from __future__ import annotations
@@ -17,39 +18,55 @@ from pathlib import Path
 from typing import Any
 
 from telemetry.actions import read_actions
-from telemetry.dashboard import (
-    render_automated_actions_region,
-    render_cadence_region,
-    render_context_health_kpi_region,
-    render_context_orchestration_card,
-    render_cost_efficiency_region,
+from telemetry.dashboard.charts import (
     render_data_block_region,
-    render_decision_log_region,
-    render_eval_results_region,
-    render_experiments_region,
+)
+from telemetry.dashboard.tabs.context_health import (
+    render_context_health_kpi_region,
     render_failure_kinds_region,
-    render_friction_regroup_card,
-    render_harness_region,
-    render_input_tokens_card,
-    render_insights_kpi_region,
-    render_insights_region,
-    render_insights_tab_region,
+    render_skill_economics_card,
+    render_tool_trends_card,
+)
+from telemetry.dashboard.tabs.cost_efficiency import (
+    render_cost_efficiency_region,
+)
+from telemetry.dashboard.tabs.experiments import (
+    render_cadence_region,
+    render_experiments_region,
     render_loop_closure_card,
-    render_loop_region,
     render_measurement_gap_region,
+    render_runway_region,
+    render_verdict_trajectories_region,
+)
+from telemetry.dashboard.tabs.loop_health import (
+    render_decision_log_region,
+    render_harness_region,
     render_pipeline_health_region,
     render_plane_counts_regions,
-    render_retro_region,
-    render_review_findings_region,
-    render_runway_region,
     render_scope_decisions_region,
-    render_session_context_region,
-    render_session_health_region,
-    render_skill_economics_card,
+)
+from telemetry.dashboard.tabs.loop_health_tables import (
+    render_automated_actions_region,
+    render_eval_results_region,
+    render_friction_regroup_card,
+    render_loop_region,
+    render_review_findings_region,
+)
+from telemetry.dashboard.tabs.overview import (
+    render_context_orchestration_card,
+    render_input_tokens_card,
+    render_insights_kpi_region,
     render_subagent_windows_card,
     render_token_grid_region,
-    render_tool_trends_card,
-    render_verdict_trajectories_region,
+)
+from telemetry.dashboard.tabs.retro import (
+    render_insights_region,
+    render_insights_tab_region,
+    render_retro_region,
+)
+from telemetry.dashboard.tabs.session_health import (
+    render_session_context_region,
+    render_session_health_region,
 )
 from telemetry.factstore import read_verdicts
 from telemetry.gitstore import read_issues

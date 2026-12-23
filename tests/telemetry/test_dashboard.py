@@ -30,7 +30,6 @@ from telemetry.dashboard import (
     _annotation_x,
     _direction_badge,
     _experiment_trend,
-    _group,
     _metric_value,
     _period_key,
     _period_sparkline,
@@ -52,6 +51,7 @@ from telemetry.dashboard import (
     trend_7d,
     warn_unmapped_experiments,
 )
+from telemetry.dashboard.series import _group
 from telemetry.factstore import ERA_JSONL, ERA_NOTE, read_all, upsert
 from telemetry.recurrence import DIRECTION_FALLING, DIRECTION_FLAT, DIRECTION_RISING
 

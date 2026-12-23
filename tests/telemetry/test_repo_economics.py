@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from telemetry import dashboard, sessions
+from telemetry import sessions
 from telemetry.dashboard import (
     JULY_BOUNDARY,
     _repo_effort_card,
@@ -27,6 +27,7 @@ from telemetry.dashboard import (
     weekly_commits_by_repo,
     weekly_cost_by_repo,
 )
+from telemetry.dashboard.tabs import cost_efficiency, loop_health
 from telemetry.factstore import ALL_COLUMNS, upsert
 from telemetry.gitstore import upsert_commits
 from telemetry.sessions import _session_repos
@@ -242,7 +243,8 @@ def test_both_series_share_the_july_boundary(store: Path) -> None:
 
 @pytest.fixture
 def _closed_is_private(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dashboard, "_private_repos", lambda: frozenset({"closed"}))
+    monkeypatch.setattr(loop_health, "_private_repos", lambda: frozenset({"closed"}))
+    monkeypatch.setattr(cost_efficiency, "_private_repos", lambda: frozenset({"closed"}))
 
 
 @pytest.mark.usefixtures("_closed_is_private")
