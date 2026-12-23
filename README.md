@@ -218,7 +218,7 @@ finding lands in telemetry with attribution.
 without a model in the loop. The 12 dimension agents in `.claude/agents/` supply the
 judgment. Eight are always on; four are conditional, gated on signals computed from the
 diff, so an ML-leakage scan never runs on a docs PR. Full dimension table and pipeline
-internals: **[review/README.md](review/README.md)**.
+internals: **[src/review/README.md](src/review/README.md)**.
 
 | Rung | Entry | Runs | Cost |
 |------|-------|------|------|
@@ -254,7 +254,7 @@ A signal whose input column is sparsely populated must declare its frame rather 
 silently averaging over structural nulls, and **every tile renders the row count it was
 computed from**. A number without its denominator is not reportable — the same principle as
 `/meta-feedback` one layer up. Store ownership, metric fences, and the module map:
-**[telemetry/README.md](telemetry/README.md)**.
+**[src/telemetry/README.md](src/telemetry/README.md)**.
 
 ### Eval harness — structural only, and that is the gap
 
@@ -310,11 +310,12 @@ thinnest automated verification. The last run was 2026-07-30.
 └── settings.local.json          # Permissions + SessionStart wake nudge
 
 docs/                            # Architecture diagrams — the one source
+├── architecture/                # Canonical docs: overview, ownership, invariants
 ├── three-planes.svg             # Embedded by this README AND the dashboard
 └── loop.svg                     #   (edit the .svg, never the HTML)
 
-review/                          # Deterministic review backbone → review/README.md
-telemetry/                       # Facts, signals, dashboard  → telemetry/README.md
+src/review/                      # Deterministic review backbone → src/review/README.md
+src/telemetry/                   # Facts, signals, dashboard  → src/telemetry/README.md
 
 tests/                           # uv run pytest tests/
 ├── telemetry/                   # Dashboard and signal tests

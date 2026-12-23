@@ -19,9 +19,6 @@ load_sweep(path) -> SweepRecord | None
 
 save_sweep(record, path)
     Write a SweepRecord as JSON to *path* (creates parent dirs).
-
-fingerprint_from_review_finding(finding) -> str
-    Convenience: return just the digest string.
 """
 
 from __future__ import annotations
@@ -63,11 +60,6 @@ def make_fingerprint(finding: ReviewFinding) -> FindingFingerprint:
         reporter=reporter,
         title=title,
     )
-
-
-def fingerprint_from_review_finding(finding: ReviewFinding) -> str:
-    """Return just the digest string for a ReviewFinding."""
-    return make_fingerprint(finding).digest
 
 
 def finding_to_sweep_finding(finding: ReviewFinding) -> SweepFinding:

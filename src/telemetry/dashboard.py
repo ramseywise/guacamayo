@@ -60,6 +60,7 @@ from telemetry.recurrence import (
     DIRECTION_RISING,
     compute_recurrence,
 )
+from telemetry.repos import load_repos
 from telemetry.verdicts import parse_metric
 
 log = structlog.get_logger(__name__)
@@ -2378,16 +2379,6 @@ def render_failure_kinds_card(store: Path) -> str:
     )
 
 
-def patch_failure_kinds_card(dashboard: Path, store: Path) -> bool:
-    """Regenerate the failure-kinds card between FAILURE-KINDS markers, in place."""
-    return _patch_marker_region(
-        dashboard,
-        FAILURE_KINDS_CARD_START,
-        FAILURE_KINDS_CARD_END,
-        render_failure_kinds_card(store),
-    )
-
-
 def render_failure_kinds_region(store: Path) -> str:
     """Return the injectable HTML for the FAILURE-KINDS marker region."""
     return render_failure_kinds_card(store)
@@ -2866,6 +2857,8 @@ def render_loop_closure_card(log_path: Path) -> str:
     rounds = len(_RETRO_HEAD.findall(text))
     called = verdicts["verified"] + verdicts["failed"]
     hit_rate = verdicts["verified"] / called * 100 if called else 0.0
+    # An archive with rows but no `## R<n>` header has no rounds to average over.
+    per_round = f"{graduated / rounds:.1f}" if rounds else "—"
 
     return (
         '<div class="card"><div class="card-title">Loop closure</div>'
@@ -2883,7 +2876,7 @@ def render_loop_closure_card(log_path: Path) -> str:
         f'<span class="label">hit rate (of called)</span></div>'
         f'<div class="stat"><span class="value">{rounds}</span>'
         f'<span class="label">retro rounds</span></div>'
-        f'<div class="stat"><span class="value">{graduated / rounds:.1f}</span>'
+        f'<div class="stat"><span class="value">{per_round}</span>'
         f'<span class="label">per round</span></div></div>'
         '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'
         "A failed experiment still closes the loop — it is a question answered. "
@@ -4479,7 +4472,7 @@ def _insights_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None)
                 "Median session",
                 _fmt_duration(med_dur),
                 f"avg {_fmt_duration(avg_dur)}",
-                "accent-violet" if False else "accent-blue",
+                "accent-blue",
             ),
             _kpi(
                 "Subagent sessions",
@@ -4971,6 +4964,12 @@ def _session_health_panel(rows: list[dict[str, Any]], store: Path, cutoff: str |
     )
 
 
+def _private_repos() -> frozenset[str]:
+    """Repos registered private in repos.toml. Their names and figures stay off the page:
+    the dashboard is committed to a public repo."""
+    return frozenset(r.name for r in load_repos() if r.visibility == "private")
+
+
 def _repo_effort_card(store: Path, cutoff: str | None) -> str:
     """Session cost and landed commits per repo, windowed to the panel's cutoff.
 
@@ -5022,6 +5021,12 @@ def _repo_effort_card(store: Path, cutoff: str | None) -> str:
             continue
         commits_by_repo[str(row["repo"])] = commits_by_repo.get(str(row["repo"]), 0) + human
 
+    # Private repos are dropped after the totals are summed: their spend still counts as
+    # attributed, but no row, name or bar is rendered for them.
+    for name in _private_repos():
+        cost_by_repo.pop(name, None)
+        commits_by_repo.pop(name, None)
+
     if not cost_by_repo and not commits_by_repo:
         return ""
 
@@ -5030,7 +5035,9 @@ def _repo_effort_card(store: Path, cutoff: str | None) -> str:
     # noise without changing the effort picture.
     repos = sorted(
         (r for r in set(cost_by_repo) | set(commits_by_repo) if commits_by_repo.get(r, 0) > 10),
-        key=lambda r: -cost_by_repo.get(r, 0.0),
+        # Name breaks ties: the candidates come from a set, so equal-cost repos
+        # would otherwise change order from one render to the next.
+        key=lambda r: (-cost_by_repo.get(r, 0.0), r),
     )
     if not repos:
         return ""
@@ -6865,7 +6872,11 @@ def render_decision_log_region(records: list[dict[str, Any]] | None) -> str:
     # duplicate line.
     effects: dict[str, dict[str, Any]] = {}
     decisions: list[dict[str, Any]] = []
+    private = _private_repos()
     for rec in records:
+        target = rec.get("target")
+        if isinstance(target, dict) and target.get("repo") in private:
+            continue
         pid = str(rec.get("proposal_id") or "")
         if rec.get("effect_measured") and pid:
             effects[pid] = rec

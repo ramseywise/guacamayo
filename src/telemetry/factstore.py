@@ -1,4 +1,8 @@
-"""Append-only fact table: one immutable row per Claude Code session.
+"""Session fact table: one row per Claude Code session, replaced in place on re-ingest.
+
+This is a projection, not an event log. `upsert()` is `INSERT OR REPLACE` on
+`session_id`, so re-parsing a transcript overwrites the stored row and the earlier
+value is not kept. The store accumulates sessions; it does not version them.
 
 Two adapters feed it — `from_jsonl()` for the July-forward telemetry era and
 `from_notes()` for the Apr-Jun session-note archive — so trend charts are

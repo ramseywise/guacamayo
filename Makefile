@@ -1,4 +1,4 @@
-include ~/.claude/Makefile.common
+-include ~/.claude/Makefile.common
 
 .PHONY: help lint test install review-lint review-test hygiene hygiene-dry clean-worktrees
 

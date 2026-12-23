@@ -9,8 +9,12 @@ Genesis V-15.2).
 
 The repository contains three packages:
 - **Identity system** — `.sounding/` seeds + `.claude/skills/` lifecycle skills (no build)
-- **Review package** — `review/` deterministic Python driver + 12 LLM dimension agents
-- **Telemetry package** — `telemetry/` metrics pipeline + 7-tab dashboard
+- **Review package** — `src/review/` deterministic Python driver + 12 review dimensions
+- **Telemetry package** — `src/telemetry/` metrics pipeline + 7-tab dashboard
+
+The canonical architecture description is `docs/architecture/overview.md`, with
+`ownership.md` (who owns and writes each store) and `invariants.md` (the rules and what
+enforces them) beside it. This file summarises them for agents.
 
 ## Architecture
 
@@ -29,8 +33,9 @@ Do not collapse these layers without explicit architectural justification.
 
 ## Review Dimension Agents (`.claude/agents/`)
 
-The `review/driver.py` dispatches one agent per active dimension. Agent system prompts
-live in `.claude/agents/<dimension>.md`. The vocabulary is reconciled with galactus's
+`src/review/driver.py` dispatches the generic `review` agent (`.claude/agents/review.md`)
+once per active dimension, with that dimension's checklist from
+`.claude/skills/review-<dimension>/SKILL.md`. Only `wander` keeps its own agent file. The vocabulary is reconciled with galactus's
 `review-*` skill family — both repos run the same 12-dimension registry.
 
 ### Always-on (8 dimensions)
@@ -93,7 +98,7 @@ identity seeds. Multiple writers produce voice drift and accretion.
 Each board tick (every 10 min via launchd) runs the **autonomous-dispatch evaluator**:
 
 1. `uv run telemetry --board` reads GitHub issue state via `gh` CLI
-2. `telemetry/evaluator.py` computes `proposed_actions[]` — triage, close, label-fix,
+2. `src/telemetry/evaluator.py` computes `proposed_actions[]` — triage, close, label-fix,
    review-dispatch proposals with reason + evidence
 3. Actions write to `.sounding/telemetry/board.json`
 4. `/meta-wake` renders proposed actions as one accept/reject batch
@@ -107,10 +112,10 @@ propose/mutate boundary moves only on logged acceptance-rate evidence.
 
 ## Telemetry Package
 
-`telemetry/signals.py` — signal registry (64 declared, 21 with resolvers). Signals feed
+`src/telemetry/signals.py` — signal registry (69 declared, 30 with resolvers). Signals feed
 dashboard tiles and the insights engine.
 
-`telemetry/dashboard.py` — renders the 7-tab HTML dashboard:
+`src/telemetry/dashboard.py` — renders the 7-tab HTML dashboard:
 - **Overview**: system architecture, three-layer diagram
 - **Cost & Efficiency**: cost trends, cache hit rate, repo effort vs outcome
 - **Session Health**: token economics, session frequency, compaction rate
@@ -121,7 +126,7 @@ dashboard tiles and the insights engine.
 
 Full tab descriptions in `README.md §The Dashboard`.
 
-`telemetry/__main__.py` entry points: `--facts` (sync sessions.db), `--board` (update board.json + run evaluator), `--dashboard` (re-render HTML).
+`src/telemetry/__main__.py` entry points: `--facts` (sync sessions.db and re-render `docs/dashboard.html`), `--board` (update board.json + run evaluator), `--consistency`, `--sweep`, `--list-repos`.
 
 ---
 

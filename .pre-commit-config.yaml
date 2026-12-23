@@ -81,5 +81,5 @@ repos:
         name: no hardcoded /Users/ paths
         language: pygrep
         entry: "/Users/"
-        files: ^telemetry/
+        files: ^src/
         types: [python]
