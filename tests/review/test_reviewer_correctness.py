@@ -23,11 +23,11 @@ from review.driver import (
     DriverConfig,
     ScanError,
     _detect_scope,
-    _dimension_prompt,
     query_findings,
     run_review,
 )
 from review.fingerprint import load_sweep
+from review.prompts import _dimension_prompt
 from review.schemas.models import (
     Attribution,
     Category,

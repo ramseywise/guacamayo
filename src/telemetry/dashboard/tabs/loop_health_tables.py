@@ -768,7 +768,7 @@ def _render_automated_actions(records: list[dict[str, Any]] | None) -> str:
         return (
             '<section class="chart"><h3>Automated actions</h3>'
             '<p class="note">No automated actions yet. The actions log is written '
-            "by the board tick (auto-mutations + retro spawns) and by "
+            "by the scheduled jobs (auto-mutations, insights and retro spawns) and by "
             "<code>/meta-wake</code> (accept/reject decisions). "
             "File: <code>.sounding/telemetry/actions.jsonl</code>.</p>"
             "</section>"
@@ -791,14 +791,28 @@ def _render_automated_actions(records: list[dict[str, Any]] | None) -> str:
     _NEGATIVE = frozenset({"declined", "rejected", "failed"})
     _NEUTRAL = frozenset({"deferred"})
 
+    # A scheduler guard that skips a spawn (stamp, lock, pending proposals) decided
+    # nothing. Until 2026-12-17 the board tick wrote one such row per tick: 5,400 of
+    # them against 19 real retro runs, which put the spawn_retro rate at 0%.
+    skipped_by_type: dict[str, int] = {}
+    for rec in records:
+        action = rec.get("action", "unknown")
+        if (
+            action.startswith("spawn_")
+            and rec.get("outcome") == "declined"
+            and not str(rec.get("reason", "")).startswith("claude ")
+        ):
+            skipped_by_type[action] = skipped_by_type.get(action, 0) + 1
+
     rows_html = ""
     for action_type in sorted(by_type):
         counts = by_type[action_type]
+        skipped = skipped_by_type.get(action_type, 0)
         positive = sum(counts.get(o, 0) for o in _POSITIVE)
-        negative = sum(counts.get(o, 0) for o in _NEGATIVE)
+        negative = sum(counts.get(o, 0) for o in _NEGATIVE) - skipped
         neutral = sum(counts.get(o, 0) for o in _NEUTRAL)
         row_total = sum(counts.values())
-        decidable = positive + negative  # excludes deferred
+        decidable = positive + negative  # excludes deferred and guard skips
         rate_str = f"{positive * 100 // decidable}%" if decidable else "—"
         rows_html += (
             f"<tr>"
@@ -806,6 +820,7 @@ def _render_automated_actions(records: list[dict[str, Any]] | None) -> str:
             f"<td>{positive}</td>"
             f"<td>{negative}</td>"
             f"<td>{neutral}</td>"
+            f"<td>{skipped}</td>"
             f"<td>{rate_str}</td>"
             f"<td>{row_total}</td>"
             f"</tr>"
@@ -816,10 +831,10 @@ def _render_automated_actions(records: list[dict[str, Any]] | None) -> str:
         f'<p class="note">Computed from {total} total records '
         f"in <code>.sounding/telemetry/actions.jsonl</code>. "
         f"Acceptance rate = acted+accepted / (acted+accepted+declined+rejected+failed); "
-        f"deferred records excluded from rate denominator.</p>"
+        f"deferred records and scheduler guard skips are excluded from the rate denominator.</p>"
         f'<div class="table-view"><table>'
         f"<tr><th>Action type</th><th>Acted / Accepted</th><th>Declined / Rejected / Failed</th>"
-        f"<th>Deferred</th><th>Acceptance rate</th><th>Total (n)</th></tr>"
+        f"<th>Deferred</th><th>Skipped by guard</th><th>Acceptance rate</th><th>Total (n)</th></tr>"
         f"{rows_html}"
         f"</table></div>"
         f"</section>"

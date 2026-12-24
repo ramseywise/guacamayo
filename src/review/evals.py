@@ -33,6 +33,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import tomllib
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -40,16 +41,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from review.driver import (
-    _DRIVER_MODE_SUFFIX,
     DriverConfig,
     ScanError,
-    _scan_task_prompt,
     query_findings,
     run_review,
     sdk_scan,
 )
+from review.prompts import _DRIVER_MODE_SUFFIX, _scan_task_prompt
 from review.schemas.models import REPORTER_ID_PREFIX, Reporter
 from review.validation import validate_finding
+from telemetry.judge import THRESHOLD, Judge, JudgeError, Question, default_judge, judge
 
 EVAL_DIR = Path(__file__).resolve().parents[2] / "evals" / "review"
 CASES_DIR = EVAL_DIR / "cases"
@@ -347,8 +348,144 @@ def run(
 
 
 # ---------------------------------------------------------------------------
+# Judge: a second reading of each blocker/important finding (no reviewer calls)
+# ---------------------------------------------------------------------------
+
+JUDGE_ARM_SUFFIX = "+judge"
+
+JUDGE_QUESTION = Question(
+    "A code reviewer reported the finding below against the code shown. Is the defect it "
+    "describes really present in that code, and worth fixing before merge?",
+    {
+        "yes": "the code shown has this defect, at or near the reported place, and it "
+        "would cause wrong behaviour, data loss, a security hole or an outage",
+        "no": "the defect is not in the code shown, the finding misreads the code, or it "
+        "is a preference, a hypothetical or a missing nicety, not a defect",
+    },
+)
+
+
+def _judge_evidence(case: Case, finding: dict) -> str:
+    """The finding first, then the case's files, so truncation never cuts the finding."""
+    spot = (finding.get("location", {}).get("files") or [{}])[0]
+    claim = finding.get("claim", {})
+    head = (
+        f"Finding at {spot.get('path', '?')}:{spot.get('start_line', '?')}\n"
+        f"Title: {claim.get('title', '')}\nObservation: {claim.get('observation', '')}\n"
+    )
+    code = "\n".join(f"--- {name} ---\n{(case.root / name).read_text()}" for name in case.files)
+    return f"{head}\n{code}"
+
+
+def judge_row(case: Case, row: dict, backend: Judge, threshold: float = THRESHOLD) -> dict:
+    """Drop the blocker/important findings the judge does not back; keep everything else.
+
+    A finding the judge could not answer stays: an unanswered question is not a "no".
+    """
+    kept: list[dict] = []
+    judged: list[dict] = []
+    started = time.monotonic()
+    for finding in row["findings"]:
+        if impact(finding) not in ACTIONABLE:
+            kept.append(finding)
+            continue
+        try:
+            answer = judge(backend, _judge_evidence(case, finding), JUDGE_QUESTION)
+        except JudgeError as exc:
+            kept.append(finding)
+            judged.append({"id": finding.get("id"), "error": str(exc)[:200]})
+            continue
+        yes = answer.probabilities["yes"]
+        judged.append({"id": finding.get("id"), "yes": yes, "kept": yes >= threshold})
+        if yes >= threshold:
+            kept.append(finding)
+    return {
+        **{k: v for k, v in row.items() if k != "raw"},
+        "arm": row["arm"] + JUDGE_ARM_SUFFIX,
+        "findings": kept,
+        "judged": judged,
+        "judge": backend.label,
+        "judge_threshold": threshold,
+        "seconds": round(row["seconds"] + time.monotonic() - started, 1),
+    }
+
+
+def judge_stored(
+    cases: list[Case],
+    source: Path,
+    out: Path,
+    workers: int,
+    backend: Judge | None = None,
+    threshold: float = THRESHOLD,
+) -> list[dict]:
+    """Judge every stored row of `source` not yet in `out`, appending each as it finishes."""
+    index = {c.id: c for c in cases}
+    have = {(r["case"], r["arm"], r["repeat"], r["model"]) for r in read_rows(out)}
+    todo = [
+        r
+        for r in read_rows(source)
+        if r["case"] in index
+        and not r["arm"].endswith(JUDGE_ARM_SUFFIX)
+        and (r["case"], r["arm"] + JUDGE_ARM_SUFFIX, r["repeat"], r["model"]) not in have
+    ]
+    backend = backend or default_judge()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows: list[dict] = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for row in pool.map(lambda r: judge_row(index[r["case"]], r, backend, threshold), todo):
+            with out.open("a") as fh:
+                fh.write(json.dumps(row) + "\n")
+            rows.append(row)
+            dropped = sum(1 for j in row["judged"] if j.get("kept") is False)
+            failed = sum(1 for j in row["judged"] if "error" in j)
+            print(
+                f"[eval] {len(rows)}/{len(todo)} {row['arm']} {row['case']} #{row['repeat']}: "
+                f"{len(row['judged'])} judged, {dropped} dropped, {failed} unanswered",
+                file=sys.stderr,
+            )
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # Reporting
 # ---------------------------------------------------------------------------
+
+
+def rethreshold(row: dict, judged_row: dict, threshold: float) -> dict:
+    """The findings `judge_row` would have kept at another threshold, from the stored
+    probabilities. `judged_row["judged"]` lists the row's blocker/important findings in order."""
+    verdicts = iter(judged_row["judged"])
+    kept = []
+    for finding in row["findings"]:
+        if impact(finding) not in ACTIONABLE:
+            kept.append(finding)
+            continue
+        yes = next(verdicts).get("yes")
+        if yes is None or yes >= threshold:
+            kept.append(finding)
+    return {**judged_row, "findings": kept, "judge_threshold": threshold}
+
+
+def render_sweep(
+    cases: list[Case], rows: list[dict], judged_rows: list[dict], thresholds: list[float]
+) -> str:
+    """One line per threshold: what the judged arm would catch and flag. No model calls."""
+    index = {c.id: c for c in cases}
+    source = {(r["case"], r["repeat"], r["model"]): r for r in rows}
+    pairs = [(source[(j["case"], j["repeat"], j["model"])], j) for j in judged_rows]
+    lines = [
+        "| Threshold | Defects caught | Clean cases flagged | False alarms | Findings kept |",
+        "|---|---|---|---|---|",
+    ]
+    for threshold in thresholds:
+        swept = [rethreshold(row, judged, threshold) for row, judged in pairs]
+        s = summarise(index, swept)
+        kept = sum(impact(f) in ACTIONABLE for r in swept for f in r["findings"])
+        lines.append(
+            f"| {threshold:.2f} | {s['caught_actionable']}/{s['defects']} "
+            f"| {s['clean_flagged']}/{s['clean_runs']} | {s['clean_actionable']} | {kept} |"
+        )
+    return "\n".join(lines)
 
 
 def _pct(part: int, whole: int) -> str:
@@ -514,13 +651,29 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--max-usd", type=float, default=DEFAULT_MAX_USD)
     run_p.add_argument("--case", action="append", help="only this case id; repeatable")
     rep_p = sub.add_parser("report", help="score stored runs (no model calls)")
-    for p in (run_p, rep_p):
+    rep_p.add_argument("--with", dest="extra", type=Path, action="append", default=[])
+    judge_p = sub.add_parser("judge", help="judge stored findings (calls the judge only)")
+    judge_p.add_argument("--out", type=Path, required=True)
+    judge_p.add_argument("--workers", type=int, default=4)
+    judge_p.add_argument("--threshold", type=float, default=THRESHOLD)
+    sweep_p = sub.add_parser("sweep", help="rescore judged rows at other thresholds (no calls)")
+    sweep_p.add_argument("--judged", type=Path, required=True)
+    sweep_p.add_argument("--thresholds", default="0,0.1,0.2,0.3,0.4,0.5,0.6,0.7")
+    for p in (run_p, rep_p, judge_p, sweep_p):
         p.add_argument("--results", type=Path, default=RESULTS_PATH)
     args = parser.parse_args(argv)
 
     cases = load_cases()
     if args.command == "report":
-        print(render_report(cases, read_rows(args.results)))
+        rows = [row for path in (args.results, *args.extra) for row in read_rows(path)]
+        print(render_report(cases, rows))
+        return 0
+    if args.command == "sweep":
+        thresholds = [float(t) for t in args.thresholds.split(",")]
+        print(render_sweep(cases, read_rows(args.results), read_rows(args.judged), thresholds))
+        return 0
+    if args.command == "judge":
+        judge_stored(cases, args.results, args.out, args.workers, threshold=args.threshold)
         return 0
     if args.case:
         unknown = set(args.case) - {c.id for c in cases}

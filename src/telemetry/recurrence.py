@@ -82,14 +82,24 @@ PATTERNS: dict[str, str] = {
     "hardcoded-not-configurable": r"hardcod|not externalized|magic number|should be config|env-config",
     "silent-swallow": r"silent|swallow|bare except|broad exception|suppress|ignored without",
     "missing-timeout": r"\btimeout\b",
-    "resource-leak": r"leak|not closed",
+    "resource-leak": r"leak|(not|never) closed",
     "duplicate-implementation": r"duplicat|divergent|identical pattern",
-    "test-coverage-gap": r"test cover|test only|test checks|coverage unknown|not validated",
+    "test-coverage-gap": (
+        r"test cover|test only|test checks|coverage unknown|not validated"
+        # 2026-12-24 (F6): the phrasings the testing reporter uses for the same gap.
+        r"|\bno (unit|integration|end-to-end)( integration)? tests?\b|\buntested\b"
+        r"|(never|not( isolated)?( unit)?) tested|tested only indirectly"
+        r"|not exercised in tests|edge-case coverage|\bhas no .*\btests?\b"
+    ),
     "slug-inconsistency": r"\bslug\b",
     # Added 2026-08-10 (retro F3): 7 of 14 promotable groups were `unmatched:`
     # fallbacks, which means PATTERNS lacked a signature for those clusters. These
     # two were derived by reading the 68 unmatched titles, not guessed.
-    "god-module": r"mixes multiple|multiple responsibilities|\d{3,}-line|god (module|object|class)",
+    "god-module": (
+        r"mixes multiple|multiple responsibilities|\d{3,}-line|god (module|object|class|function)"
+        # 2026-12-24 (F6): the same friction named by the principle it breaks.
+        r"|single responsibility|unrelated responsibilities"
+    ),
     "unhandled-none-return": (
         r"unhandled (none|\w+ exception)|\bnone from\b|returns none|\bpnone\b|raises stopiteration"
     ),
@@ -115,10 +125,16 @@ PATTERNS: dict[str, str] = {
     # Repeated work per call/request. Overlaps `unbounded-growth` on one corpus title
     # that is honestly both (recompute-per-search AND uncached); the all-matches policy
     # counts it in each, which is the intended behaviour, not double-counting to fix.
-    "repeated-per-call-work": r"n\+1|per-call import|inline import|on every (search|request|call)",
+    "repeated-per-call-work": (
+        r"n\+1|per-call import|inline import|on every (search|request|call)"
+        # 2026-12-24 (F6): the per-iteration form of the same thing.
+        r"|\bin (a |the )?(hot )?loop\b|inside \w+ loop|\bO\(\w+ [×x*] \w+\)"
+        r"|nested iteration|repeated \w+ \w+ per \w+"
+    ),
     # An error that was detected but never reached whoever could act on it.
     "error-not-surfaced": (
         r"not surfaced|logged but not|summary-only|without client-side awareness"
+        r"|instead of surfacing|no caller-visibility"
     ),
     "doc-implementation-mismatch": (
         r"does not match implementation|in code vs\.|docstring claims|plan documentation says"
@@ -136,6 +152,54 @@ PATTERNS: dict[str, str] = {
     # Added 2026-08-19 (GUA-145): code or config assumes a path that no longer exists
     # after rename/move. Source: R10 F8, file-not-found at +43% in 3 days.
     "stale-path-assumption": (r"file[- ]not[- ]found|stale.*path|path.*removed|no longer exists"),
+    # Added 2026-12-24 (retro-auto F6, #187): 15 of 30 promotable groups were `unmatched:`
+    # fallbacks, the largest `unmatched:correctness:guacamayo` (22) and
+    # `unmatched:architecture:guacamayo` (16). Derived by reading all 165 unmatched titles,
+    # same method as the 2026-08-10 and 2026-08-15 sets. Each clears RECURRENCE_THRESHOLD
+    # on its own phrasing; counts are pinned in the tests.
+    #
+    # A rule that exists as a comment, a convention or a paragraph, with nothing that
+    # fails when it is broken.
+    "rule-not-enforced": (
+        r"not enforced|no enforcement|enforcement (gap|unclear)|only in prose"
+        r"|no (\w+ )?(evaluation|eval) gates?"
+    ),
+    # One fact kept in several places that must be edited together by hand.
+    "manual-sync": (
+        r"manual synchroni[sz]ation|no synchroni[sz]ation|sync mechanism"
+        r"|single[- ]source[- ]of[- ]truth|implicit coupling|may have diverged"
+        r"|handle \w+ changes differently"
+    ),
+    # A failure hidden behind a default, a passing sibling check, or the wrong outcome.
+    # Distinct from `error-not-surfaced` (detected, then dropped): here the caller is told
+    # something else happened. "not masked" is a redaction finding, so it is excluded.
+    "masked-failure": (r"(?<!not )\bmask(s|ed|ing)\b|reported as (complete|total) failure"),
+    # Input parsed or trusted without validation, or its parse failure left unhandled.
+    "unvalidated-input": (
+        r"unhandled json|(decode|parsing) (error|exception)s?\b|\bunvalidated\b"
+        r"|missing input validation|no format constraints|incorrect exception type"
+    ),
+    # Written, declared or fetched, then read by nothing.
+    "defined-but-unused": (
+        r"\bunused\b|\bunimplemented\b|not carried forward"
+        r"|but (is )?(never|not) (used|passed|run|runs|executed)"
+        r"|not executed by any|does not exercise"
+    ),
+    # Two sources state different things. Not `doc-implementation-mismatch`, which has
+    # code on one side; formatting inconsistency (indentation) is deliberately left out.
+    "contradictory-sources": (
+        r"contradict|documented inconsistently|now inaccurate"
+        r"|inconsistent \w+( \w+)? (specification|naming)"
+    ),
+    # The None or empty case of an input reaches code written for the populated one.
+    # Kept apart from `unhandled-none-return`, which is about what a callee hands back.
+    "empty-input-edge-case": (
+        r"\bwhen \w+ is none\b|\bempty[- ](string|dataset|array|list|input)\b"
+    ),
+    "dependency-version-risk": (
+        r"version (bump|mismatch|constraint)|\bpinned\b|significantly older"
+        r"|experimental in v?\d"
+    ),
 }
 
 _COMPILED_PATTERNS: dict[str, re.Pattern[str]] = {

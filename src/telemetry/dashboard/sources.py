@@ -162,10 +162,13 @@ def _status_key(status: str) -> str:
 CONFIRMED_STATUSES = frozenset(
     {"confirmed", "verified", "partial-verified", "fixed-pending-commit"}
 )
-FAILED_STATUSES = frozenset({"failed"})
+# `made-worse` is a failure whose reading also moved away from its target (#180).
+FAILED_STATUSES = frozenset({"failed", "made-worse"})
 INCONCLUSIVE_STATUSES = frozenset({"inconclusive"})
 OPEN_STATUSES = frozenset({"hypothesis", "trending", "applied", "fixed"})
-EXCLUDED_STATUSES = frozenset({"superseded", "dropped", "duplicate"})
+# `failed-lever-gone` closes a row whose lever was removed: a verdict about the lever,
+# not about the change, so it is no failure of the experiment.
+EXCLUDED_STATUSES = frozenset({"superseded", "dropped", "duplicate", "failed-lever-gone"})
 
 
 @dataclass(frozen=True)
@@ -274,25 +277,6 @@ LEDGER_METRIC_MAPPING: dict[str, str] = {
 def _experiment_signals(experiment: Experiment) -> list[str]:
     """Signal slugs named by an experiment's ledger metric cell (0, 1, or many)."""
     return [clause.signal.strip().lower() for clause in parse_metric(experiment.metric)]
-
-
-def warn_unmapped_experiments(experiments: list[Experiment]) -> list[str]:
-    """Build-time check: which parsed experiments have no annotation mapping.
-
-    Returns the list of unmapped signal slugs (deduplicated, order preserved)
-    and logs one WARNING per slug so a newly added ledger experiment surfaces
-    instead of silently never appearing as an annotation. This is a warning,
-    not a failure — most ledger rows (absence/presence meta-signals) are
-    legitimately unchartable, so an unmapped signal is expected, not broken.
-    """
-    seen: dict[str, None] = {}
-    for exp in experiments:
-        for signal in _experiment_signals(exp):
-            if signal and signal not in LEDGER_METRIC_MAPPING:
-                seen.setdefault(signal, None)
-    for signal in seen:
-        log.warning("dashboard.ledger_signal_unmapped", signal=signal)
-    return list(seen)
 
 
 def parse_findings(path: Path) -> list[dict]:

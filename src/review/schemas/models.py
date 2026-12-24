@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from enum import Enum
 from typing import Literal
 
@@ -117,21 +118,36 @@ DEPRECATED_REPORTERS: frozenset[Reporter] = frozenset(
 )
 
 
-# Maps dimension reporter → expected ID prefix (e.g. correctness → "CR")
-REPORTER_ID_PREFIX: dict[str, str] = {
-    Reporter.CORRECTNESS: "CR",
-    Reporter.INTENT: "IN",
-    Reporter.ARCHITECTURE: "AR",
-    Reporter.SAFETY: "SF",
-    Reporter.CONTRACTS: "CT",
-    Reporter.TESTING: "TE",
-    Reporter.RUNTIME: "RT",
-    Reporter.SAFEGUARDS: "SG",
-    Reporter.SILENT_FAILURE: "SI",
-    Reporter.LEAKAGE: "LK",
-    Reporter.PERFORMANCE: "PF",
-    Reporter.WANDER: "WD",
-}
+@dataclass(frozen=True)
+class Dimension:
+    """One review dimension: what it is called, who reports it, and when it runs."""
+
+    name: str  # dispatch name, and the `review-<name>` skill that holds its checklist
+    reporter: Reporter
+    prefix: str  # finding-ID prefix; the skill's `prefix:` frontmatter must match
+    signal: str | None = None  # None runs always; else the `detect_signals` key that turns it on
+
+
+# The dimension registry. Adding a dimension is a `Reporter` member above and one row
+# here; `signals.py`, `driver.py` and the prefix table all read this tuple. Always-on
+# rows come first, in report order.
+DIMENSIONS: tuple[Dimension, ...] = (
+    Dimension("correctness", Reporter.CORRECTNESS, "CR"),
+    Dimension("intent", Reporter.INTENT, "IN"),
+    Dimension("architecture", Reporter.ARCHITECTURE, "AR"),
+    Dimension("safety", Reporter.SAFETY, "SF"),
+    Dimension("testing", Reporter.TESTING, "TE"),
+    Dimension("silent-failure", Reporter.SILENT_FAILURE, "SI"),
+    Dimension("performance", Reporter.PERFORMANCE, "PF"),
+    Dimension("wander", Reporter.WANDER, "WD"),
+    Dimension("runtime", Reporter.RUNTIME, "RT", signal="is_agent_code"),
+    Dimension("safeguards", Reporter.SAFEGUARDS, "SG", signal="is_agent_code"),
+    Dimension("leakage", Reporter.LEAKAGE, "LK", signal="is_ml_code"),
+    Dimension("contracts", Reporter.CONTRACTS, "CT", signal="has_sanyi_contracts"),
+)
+
+# Dimension reporter → expected ID prefix (e.g. correctness → "CR")
+REPORTER_ID_PREFIX: dict[str, str] = {d.reporter: d.prefix for d in DIMENSIONS}
 
 
 class FileLocation(BaseModel):

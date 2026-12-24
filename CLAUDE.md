@@ -34,14 +34,48 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 | `/track` | Any session | Adds a typed hypothesis row to `tooling-ledger.md` with a verification metric (`absence:`, `count-drop:`, `presence:`, `ratio:`) |
 | `/portfolio-sweep` | Weekly (launchd) or on demand | Runs `uv run telemetry --sweep` over every repo in `repos.toml` — git/PR state + review of what changed on each default branch — and summarises `.sounding/sweeps/<date>.md`. Report only |
 
-> **Note** (GUA-150, 2026-08-20): The SessionStart cascade edge is live — the nudge
-> reports compacts / grows_due / board staleness / growth count. The cron→insights and
-> cron→retro spawns in `scripts/telemetry-cron.sh` sit behind a lockfile + once-per-day stamp.
+> **Note** (GUA-150, 2026-08-20; loop status added 2026-12-24, #187): `uv run telemetry
+> --loop-status` writes `.sounding/telemetry/loop-status.json`: each loop stage's last run,
+> next due date and `overdue` flag, and the count of undecided retro proposals. The
+> SessionStart nudge, `/meta-wake`, `/meta-grow`, `/meta-dream` and the Loop Health tab read
+> that file or `src/telemetry/loop_status.py`; none derives a stage date itself. The nudge
+> prints the loop line, board staleness and growth count. The cascade counters
+> (`cascade-state.json`) have had no writer since 2026-09-01 and nothing in the loop reads them.
+> The cron→insights spawn (facts job) and the cron→retro spawn (its own daily job,
+> `telemetry-cron.sh retro`) sit behind a lockfile + once-per-day stamp.
 > Until 2026-12-17 every attempt failed (`claude` was not on launchd's PATH) and was logged as
 > `exited 0`. The script now finds the CLI itself, counts a run as done only if its output file
 > changed, and records `failed` rows in `actions.jsonl`, which the Loop Health tab shows. The
-> retro runs when no retro report is newer than 7 days, or the compaction counter says one is due;
+> retro runs when no retro report is newer than 7 days;
 > it is propose-only: it writes `.sounding/insights/<date>-retro-auto.md` and nothing else.
+> **The loop applies one change unattended** (2026-12-24, #187): after `--facts`, the facts job
+> runs `uv run telemetry --graduate` (`src/telemetry/graduation.py`), which moves an active
+> ledger row to `tooling-ledger-log.md` as `verified` once its typed verdict has read
+> `confirmed` on registered signals for 4 days (two insights runs). A row that has read `failed`
+> for as long moves too, once its due date has passed: as `failed`, or as `made-worse` when a
+> `ratio:` reading moved away from its target (#180). A row that trends, names an unregistered
+> signal or says its lever is not applied stays put; a trending row past due is reported as
+> overdue. Each move is a `graduate_ledger_row` row in `actions.jsonl`; `--graduate --dry-run`
+> prints every row's reason. `uv run telemetry --recheck` scores the archive's `verified` rows
+> again and changes nothing.
+> **A typed judge labels retro proposals; it decides nothing** (#182): the retro job runs
+> `uv run telemetry --judge-proposals` (`src/telemetry/judge.py`, `retro_judge.py`), which asks
+> one closed question of each undecided finding in the newest retro report (does the quoted
+> evidence support the proposal?), twice with the options reversed, and writes a
+> `judge_retro_proposal` row in `actions.jsonl`: `evidence-ok` at 0.7 or above,
+> `needs-feedback` below it, `person-only` (never asked) for a finding that targets a hook, a
+> settings file or an identity file. The backend is Haiku through the `claude` CLI on the plan;
+> `TELEMETRY_JUDGE=jev` uses Jev and needs `TYPESAFE_API_KEY`. The labels are advisory.
+> `--judge-proposals --replay` labels findings a person has already decided; `loop-status.json`
+> (`judge`) and the Loop Health tab count how often label and decision match, and say the count
+> is too few to read below 20 decisions.
+> **Loop status covers every governed repo** (#187 Phase 4): `loop-status.json` also carries
+> `portfolio` (per repo in `repos.toml`: sessions in 7 days, open sweep findings and blockers,
+> open experiments; `src/telemetry/portfolio.py`), `ledger.overdue`, and `attention`, the list of
+> what is waiting on a person or has stopped. A sweep blocker open for more than two sweeps
+> appears in `portfolio.issue_proposals`; `/meta-wake` asks before any issue is created. The
+> Loop Health tab opens with the attention list and ends with the per-repo table; a private
+> repo's findings and attention lines are counted there, never shown.
 
 The dashboard (`docs/dashboard.html`) is the shared artifact connecting all skills — /meta-wake reads it, /meta-grow refreshes it, /meta-dream finalizes it. Seven tabs: **Overview** (system architecture diagram), **Cost & Efficiency**, **Session Health**, **Context Health**, **Loop Health** (pipeline stage liveness — last-fire timestamps for capture/insights/feedback/retro/config + pending hypothesis count; populated by `render_pipeline_health_region()`), **Experiments**, **Retro** (graduation rate). Auto-updates via `uv run telemetry --facts`. Full tab descriptions in `README.md §The Dashboard`.
 
@@ -141,12 +175,12 @@ that dimension's `.claude/skills/review-<dim>/SKILL.md` (the checklist and its `
 Per-dimension agent files were collapsed into that harness in GUA-158; only `wander` keeps
 a dedicated agent, because it emits questions rather than schema findings.
 
-The registry lives in four places that must stay in sync: `src/review/signals.py`
-(`ALWAYS_ON_DIMENSIONS` + `CONDITIONAL_DIMENSIONS`), `src/review/driver.py`
-(`_DIMENSION_TO_REPORTER`), `src/review/schemas/models.py` (`Reporter` +
-`REPORTER_ID_PREFIX`), and the dimension's `SKILL.md` (`prefix:` frontmatter, which must
-match `REPORTER_ID_PREFIX` or every finding is rejected). Adding a dimension without all
-five entries fails at dispatch, not at import.
+The registry is one tuple: `DIMENSIONS` in `src/review/schemas/models.py`, one row per
+dimension (name, `Reporter`, ID prefix, activating signal). `signals.py`
+(`ALWAYS_ON_DIMENSIONS`, `CONDITIONAL_DIMENSIONS`), `driver.py` (`_DIMENSION_TO_REPORTER`)
+and `REPORTER_ID_PREFIX` are derived from it. Adding a dimension is a `Reporter` value, one
+`DIMENSIONS` row and the dimension's `SKILL.md`, whose `prefix:` frontmatter must match the
+row or every finding is rejected (`tests/review/test_dimension_registry_agreement.py`).
 
 | Kind | Dimensions |
 |------|-----------|
@@ -208,7 +242,7 @@ the cron mode unsets `ANTHROPIC_API_KEY`.
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.
 
-**Signal registry.** `src/telemetry/signals.py` declares 69 signal names (32 `Signal()` entries + 37 `_UNOBSERVABLE`), 30 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
+**Signal registry.** `src/telemetry/signals.py` declares 75 signal names (38 `Signal()` entries + 37 `_UNOBSERVABLE`), 36 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
 
 ---
 

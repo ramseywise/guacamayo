@@ -63,19 +63,16 @@ jobs:
           test -s data/demo/docs/dashboard.html
           ! grep -q "could not be computed" data/demo/docs/dashboard.html
 
-  # launchd only exists on macOS, and plutil accepts things a strict XML parser does not
-  # (and the reverse), so the job files are rendered and checked on a Mac as well.
+  # The launchd job files, rendered and parsed on Linux so the check starts at once.
+  # macOS runners can queue for longer than GitHub waits (two runs on 2026-12-24 were
+  # cancelled unstarted after 15 minutes), so plutil runs in launchd-jobs.yml instead:
+  # on main, when a job file changes.
   launchd-jobs:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - name: Render the job files without loading them
         run: scripts/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
-      - name: Lint every rendered job file
-        run: |
-          count=0
-          for plist in "$RUNNER_TEMP"/agents/*.plist; do
-            plutil -lint "$plist"
-            count=$((count + 1))
-          done
-          test "$count" -eq 4
+      - name: Parse every rendered job file
+        run: python3 scripts/check_job_files.py "$RUNNER_TEMP/agents"

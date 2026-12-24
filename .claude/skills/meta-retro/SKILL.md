@@ -30,8 +30,13 @@ status `hypothesis` is your top queue item. For each:
    "plist still unloaded" from row text while `launchctl list` showed it running; R10 F2
    read "both presence metrics met" while one target had zero matches, undetected across
    two windows). The live command is the only witness.
-4. Propose the row update: `hypothesis → verified (evidence)` or `hypothesis → failed (evidence)`.
-   A failed row is itself a finding (the fix didn't take; diagnose why).
+4. Propose the row update: `hypothesis → verified (evidence)`, `hypothesis → failed (evidence)`
+   or `hypothesis → made-worse (evidence)`. A failed row is itself a finding (the fix didn't
+   take; diagnose why). `made-worse` is for a row whose reading moved away from its target
+   after the lever was applied: quote the reading before and the reading now. A row whose
+   lever no longer exists is `failed-lever-gone`, which says nothing about the change.
+   For the rows the archive already calls `verified`, run `uv run telemetry --recheck`: a row
+   that no longer reads `confirmed` is a finding, and is reopened as a new row, not edited.
 
 ## Step 0.5 — Config health (mechanical checks)
 
@@ -298,6 +303,10 @@ first. End with:
    the "retro overdue" check both read it. (Unattended runs are propose-only and write no
    header.) Then move verified/failed rows there (append).
    Active ledger stays lean (hypotheses only). Archive is the audit trail.
+   Rows whose typed verdict has read `confirmed` for 4 days are already moved by
+   `uv run telemetry --graduate` (the facts job), under `## Auto-graduated — <date>`, and so
+   are rows that read `failed` for 4 days past their due date (as `failed` or `made-worse`).
+   Do not move those again; `--graduate --dry-run` says why each remaining row is still active.
 3. **Feedback loop (GUA-119)**: read the acceptance rates from the AUTOMATED-ACTIONS tile in `docs/dashboard.html` (or parse `.sounding/telemetry/actions.jsonl` directly) and, for any proposal type with sustained high acceptance (>= 80% over >= 5 decidable records), PROPOSE promoting it to auto-mutation as a tooling-ledger hypothesis row (status `PROPOSED`, never applied — Ramsey decides).
 
 Through Step 4 nothing is written outside the retro report. Then stop and hand the report

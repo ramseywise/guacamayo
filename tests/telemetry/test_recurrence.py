@@ -801,3 +801,171 @@ def test_live_corpus_unmatched_share_drops() -> None:
     groups = compute_recurrence(rows)
     unmatched = sum(g.count for g in groups if g.pattern_key.startswith("unmatched:"))
     assert unmatched / len(rows) < 0.45
+
+
+# --- Retro 2026-12-24 F6 signatures (#187), derived from the 165 unmatched titles ---
+#
+# Titles are the real corpus titles each signature was derived from, public repos only.
+
+_SWEEP_CORPUS = Path("~/workspace/guacamayo/.sounding/sweeps/review-findings.jsonl").expanduser()
+
+_F6_TITLES: dict[str, list[str]] = {
+    "rule-not-enforced": [
+        "MCP tool surface budget is a convention, not enforced",
+        "Unmapped ledger signals score inconclusive but have no enforcement gate",
+        "Auto-mutation gating: decision is documented but not enforced",
+        "Multiple era/regime boundaries; coordination and enforcement unclear",
+        "Approval gate for naming organisations exists only in prose, not in deterministic code",
+        "Recurrence thresholds are tunable heuristics but have no evaluation gate",
+    ],
+    "manual-sync": [
+        "Two adapters feed one table but handle schema changes differently",
+        "ACTIVE_REPOS referenced in multiple defaults, violating single-source-of-truth",
+        "Review dimension registration requires manual synchronization across five files",
+        "Vendored code (sessions.py) lacks automated sync mechanism with upstream",
+        "Review agent/skill registration decoupled across four locations with no synchronization",
+    ],
+    "masked-failure": [
+        "Issue/PR fetch failures masked by successful probe",
+        "Partial label removal reported as complete failure",
+        "Suspicious default issue_num=0 masks missing proposal target data",
+        "Test skipped when artifact missing, masking stale codebook case",
+    ],
+    "unvalidated-input": [
+        "Unhandled json.loads() exception for skill_costs metric",
+        "Partial insertion counter update on integer parsing exception",
+        "Unhandled JSON decode error in execution_skill_compliance_pct metric",
+        "Missing input validation on cascade-state values before JSON serialization",
+        "Unvalidated LLM output — enum-only validation, no JSON schema",
+    ],
+    "defined-but-unused": [
+        "role column written on upload but never used by the generation pipeline",
+        "Unused parameter branch_facts suggests unspecified interface contract",
+        "Confidence field in raw sources designed but unimplemented in schema",
+        "Web test suite defined but never runs in CI",
+        "Regression test for pulse retirement is not executed by any test target",
+    ],
+    "contradictory-sources": [
+        "Contradictory measurement values for DocAgent helpfulness metric",
+        "Inconsistent model specification in source material (gpt-5 vs gpt-4)",
+        "File state contradicts architectural documentation",
+        "Dashboard file location migration documented inconsistently across locations",
+        "Inconsistent MCP module naming in documentation",
+    ],
+    "empty-input-edge-case": [
+        "Type error in auto_close_merged when issue_num is None",
+        "Empty-string column bypasses the undetermined gate in auto_fix_label",
+        "Empty dataset produces invalid axis scaling (Math.min/max on empty array)",
+    ],
+    "dependency-version-risk": [
+        "Non-existent TypeScript version constraint will cause npm install to fail",
+        "Version mismatch between web and Python packages",
+        "Vite 8.4.4 with rolldownOptions — but Rolldown is experimental in v8",
+        "radix-ui v1.8.1 is significantly older than the rest of the stack",
+        "langchain-anthropic pinned to <1.10.0 while other langchain-* deps are open-ended",
+    ],
+}
+
+
+@pytest.mark.parametrize("key", sorted(_F6_TITLES))
+def test_f6_signature_matches_its_source_titles(key: str) -> None:
+    titles = _F6_TITLES[key]
+    groups = {g.pattern_key: g for g in compute_recurrence([_finding(title=t) for t in titles])}
+    assert key in groups, f"{key} matched none of its source titles"
+    assert groups[key].count == len(titles)
+    assert groups[key].promotable is True
+
+
+def test_f6_widened_signatures_take_the_new_phrasings() -> None:
+    """Five older signatures gained phrasings for friction they already named."""
+    expected = {
+        "test-coverage-gap": [
+            "No unit test for _detect_scope's git parsing logic",
+            "build_tool_trends() is untested for edge cases in tool_counts aggregation",
+            "JSON fallback in _tool_call_total never tested with malformed data",
+            "Web frontend has no test infrastructure or runner",
+        ],
+        "god-module": [
+            "Monolithic module violates single responsibility principle",
+            "God function: main() performs 4+ unrelated responsibilities",
+        ],
+        "repeated-per-call-work": [
+            "PR body scan inside proposal loop creates O(proposals × prs) iterations",
+            "Repeated JSON parsing in loop over dataframe records",
+            "Nested iteration with iterrows() inside groupby aggregation",
+        ],
+        "resource-leak": ["File handle never closed in germany_chart"],
+        "error-not-surfaced": [
+            "Rule exceptions result in partial proposals list with no caller-visibility"
+        ],
+    }
+    for key, titles in expected.items():
+        groups = {g.pattern_key: g for g in compute_recurrence([_finding(title=t) for t in titles])}
+        assert key in groups, key
+        assert groups[key].count == len(titles), key
+
+
+def test_masked_failure_does_not_match_missing_redaction() -> None:
+    """ "Not masked" reports data left in the clear: a redaction gap, not a hidden failure."""
+    groups = compute_recurrence([_finding(title="API key not masked in debug log output")])
+    assert not any(g.pattern_key == "masked-failure" for g in groups)
+
+
+def test_contradictory_sources_leaves_formatting_inconsistency_out() -> None:
+    """Three corpus titles report inconsistent indentation. That is formatting, and matching
+    "inconsistent" alone would have added them to a group about conflicting statements."""
+    findings = [
+        _finding(title="Inconsistent indentation in JSON structure"),
+        _finding(title="JSON formatting inconsistency in devDependencies"),
+    ]
+    groups = compute_recurrence(findings)
+    assert not any(g.pattern_key == "contradictory-sources" for g in groups)
+
+
+def test_wander_questions_get_no_signature() -> None:
+    """Some unmatched titles are open questions from the wander dimension. A question is
+    that reporter's output shape, not a friction, so no signature claims them."""
+    findings = [
+        _finding(title="First-match-wins for multiple branches per issue — is collision intended?"),
+        _finding(title="Domain filtering now matches both path AND tag — does this break things?"),
+    ]
+    groups = compute_recurrence(findings)
+    assert all(g.pattern_key.startswith("unmatched:") for g in groups)
+
+
+@pytest.mark.skipif(
+    not (_LIVE_CORPUS.exists() and _SWEEP_CORPUS.exists()),
+    reason="live review-findings corpora not present",
+)
+def test_live_corpus_f6_signatures_clear_threshold() -> None:
+    """Counts are floors from the 291-row corpus (196 review + 95 sweep) of 2026-12-24.
+
+    Before F6, 15 of 30 promotable groups were `unmatched:` fallbacks; after, 6.
+    The retro's target (L59) is under 5, and it is not met: what is left in the two
+    largest groups is one-off defects and wander questions, and no signature was
+    stretched to absorb them.
+    """
+    rows = _live_rows() + [
+        json.loads(line)
+        for line in _SWEEP_CORPUS.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    groups = compute_recurrence(rows)
+    by_key = {g.pattern_key: g for g in groups}
+    floors = {
+        "rule-not-enforced": 11,
+        "manual-sync": 7,
+        "masked-failure": 7,
+        "unvalidated-input": 8,
+        "defined-but-unused": 8,
+        "contradictory-sources": 9,
+        "empty-input-edge-case": 3,
+        "dependency-version-risk": 7,
+    }
+    for key, floor in floors.items():
+        assert key in by_key, f"{key} matched nothing on the live corpus"
+        assert by_key[key].count >= floor, f"{key} fell to {by_key[key].count}"
+    unmatched_promotable = [
+        g for g in groups if g.promotable and g.pattern_key.startswith("unmatched:")
+    ]
+    assert len(unmatched_promotable) <= 6

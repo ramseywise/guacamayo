@@ -9,6 +9,12 @@ Reading, searching and unnamed shell calls are in nearly every session, so they 
 dropped before counting: on 2026-12-17 bare tool names gave 874 patterns, led by
 Bash→Bash→Bash.  ``top_candidates`` keeps the report short enough to act on.
 
+A candidate must also be a procedure that changes files and does something a rule does
+not already prescribe (retro 2026-12-24, F6b).  On that day 629 patterns passed, led by
+``git add → git status → git diff``: the staging routine the global rules require of every
+session.  So a pattern needs a Write or Edit step and one step that is neither an edit
+nor a routine step (``ROUTINE_STEPS``).
+
 The column is NULL for sessions parsed before it existed.  All such
 rows are silently excluded — a resolver that returns ``None`` when the entire
 population is NULL is unambiguous: it means "no data yet", not "no candidates".
@@ -34,21 +40,38 @@ from typing import Any
 GENERIC_STEPS = frozenset(
     {"Bash", "Read", "Grep", "Glob", "ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate"}
 )
+# Steps that change a file.  A procedure with none is inspection, not work to package.
+EDIT_STEPS = frozenset({"Write", "Edit", "NotebookEdit"})
+# Steps the global rules prescribe for every change (stage, then show status and diff), and
+# the `uv run` launcher, which names no command.  They may appear in a candidate but cannot
+# be what makes it one.
+ROUTINE_STEPS = frozenset({"Bash:git add", "Bash:git status", "Bash:git diff", "Bash:uv run"})
 MIN_DISTINCT_STEPS = 3
+# Sessions a pattern must appear in. 3 passed 179 patterns on 2026-12-24 even after the
+# procedure filter; 5 passes 50. A pattern seen in fewer is not yet worth a skill.
+MIN_SESSIONS = 5
+
+
+def is_procedure(gram: tuple[str, ...]) -> bool:
+    """True when *gram* edits a file and has a step that is neither an edit nor routine."""
+    steps = set(gram)
+    return bool(steps & EDIT_STEPS) and bool(steps - EDIT_STEPS - ROUTINE_STEPS)
+
+
 MAX_CANDIDATES = 10
 
 
 def detect_skill_candidates(
     sessions: list[dict[str, Any]],
-    threshold: int = 3,
+    threshold: int = MIN_SESSIONS,
     min_n: int = 3,
     max_n: int = 5,
 ) -> dict[tuple[str, ...], list[str]]:
     """Return N-gram patterns appearing in at least *threshold* qualifying sessions.
 
     Generic steps are dropped and immediate repeats collapsed first; a pattern needs
-    ``MIN_DISTINCT_STEPS`` different steps.  This is the full set: report
-    ``top_candidates`` of it.
+    ``MIN_DISTINCT_STEPS`` different steps and must pass ``is_procedure``.  This is the
+    full set: report ``top_candidates`` of it.
 
     Parameters
     ----------
@@ -58,7 +81,7 @@ def detect_skill_candidates(
         ``tool_sequence`` (JSON string or None).
     threshold:
         Minimum number of distinct qualifying sessions a pattern must appear in
-        to be reported.  Default 3 (matches the retro's "≥3 sessions" rule).
+        to be reported.  Default ``MIN_SESSIONS`` (5; it was 3 until 2026-12-24).
     min_n, max_n:
         Inclusive range of N-gram lengths to extract.  Default 3–5.
 
@@ -105,7 +128,7 @@ def detect_skill_candidates(
         for n in range(min_n, max_n + 1):
             for i in range(len(seq) - n + 1):
                 gram = tuple(seq[i : i + n])
-                if len(set(gram)) >= MIN_DISTINCT_STEPS:
+                if len(set(gram)) >= MIN_DISTINCT_STEPS and is_procedure(gram):
                     ngram_sessions[gram].add(sid)
 
     # Return only patterns crossing the threshold, with sorted session lists for

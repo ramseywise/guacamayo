@@ -1,25 +1,38 @@
 #!/usr/bin/env bash
 # session-wake-nudge.sh — SessionStart hook (GUA-150 step 2).
 # Emits the wake nudge as a JSON context block, extended from static text to a
-# live status: cascade state (compacts, grows_due), board staleness, growth count.
+# live status: loop state (last insights / feedback / retro, undecided retro
+# proposals), board staleness, growth count.
 #
 # Must never fail the session start: every read degrades to "?" and the JSON
 # always emits — a broken status line is still a nudge.
 
 set -uo pipefail
 
-REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+# WAKE_NUDGE_REPO_DIR may override for testing (normally absent).
+REPO_DIR="${WAKE_NUDGE_REPO_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
 TELEMETRY_DIR="${REPO_DIR}/.sounding/telemetry"
-CASCADE_STATE="${TELEMETRY_DIR}/cascade-state.json"
+LOOP_STATUS="${TELEMETRY_DIR}/loop-status.json"
 BOARD="${TELEMETRY_DIR}/board.json"
 GROWTH_FILE="${REPO_DIR}/.sounding/growth/growth.md"
 
-# --- cascade state ---
-compacts="?"
-grows_due="?"
-if [ -f "${CASCADE_STATE}" ] && command -v jq >/dev/null 2>&1; then
-    compacts="$(jq -r '(.compacts // 0)' "${CASCADE_STATE}" 2>/dev/null || echo '?')"
-    grows_due="$(jq -r '(.grows_due // 0)' "${CASCADE_STATE}" 2>/dev/null || echo '?')"
+# --- loop state ---
+# Read from loop-status.json, which `telemetry --loop-status` writes on every board
+# tick. The hook derives nothing itself: one writer, so the nudge, /meta-wake and the
+# dashboard cannot disagree. (The cascade counters this line used to print had no
+# writer after 2026-09-01.)
+loop_line="status file missing (uv run telemetry --loop-status)"
+if [ -f "${LOOP_STATUS}" ] && command -v jq >/dev/null 2>&1; then
+    parsed="$(jq -r '
+        (.stages // {}) as $s
+        | [ $s | to_entries[] | select(.value.overdue == true) | .key ] as $late
+        | "insights \($s.insights.last // "never"), feedback \($s.feedback.last // "never"), "
+          + "retro \($s.retro.last_applied // "never") \($s.retro.last_applied_date // "")"
+          + ", undecided retro proposals: \(.proposals.undecided // "?")"
+          + (if ($late | length) > 0 then " | OVERDUE: \($late | join(", "))" else "" end)
+          + " (as of \((.collected_at // "?")[0:16]))"
+    ' "${LOOP_STATUS}" 2>/dev/null || true)"
+    loop_line="${parsed:-status file unreadable}"
 fi
 
 # --- board staleness ---
@@ -51,7 +64,7 @@ if [ -f "${GROWTH_FILE}" ]; then
 fi
 
 content="Identity workspace (Sounding): run /meta-wake before starting work.
-cascade: compacts=${compacts}, grows_due=${grows_due}
+loop: ${loop_line}
 board: ${board_status}
 growth: ${growth_count} entries"
 

@@ -7,13 +7,14 @@
 #   facts  daily — capture session JSONL into the fact table. No API key, cheap.
 #                  This is the one that matters: local JSONL rotates out in ~5
 #                  days, so a missed window is history lost for good.
+#                  Also starts /meta-insights unattended when due.
 #   board  every 600s — snapshot open issues, PRs, and branch facts into
 #                  .sounding/telemetry/board.json so /wake reads state instead
 #                  of re-running gh sweeps. RunAtLoad so a reboot populates it
 #                  immediately rather than leaving a 10-minute hole.
-#                  Also starts /meta-insights and /meta-retro unattended when due,
-#                  at most once a day each. A run counts only if its output file
-#                  changed; anything else is a `failed` row in actions.jsonl.
+#   retro  daily — starts /meta-retro unattended when no retro report is newer
+#                  than 7 days. Its own job since 2026-12-24: a retro runs for
+#                  minutes, and inside the board job it held up the board tick.
 #   sweep  weekly — portfolio sweep: state + code review of every repo in
 #                  repos.toml, digest to .sounding/sweeps/. The review runs the
 #                  agent SDK on the plan, so ANTHROPIC_API_KEY is unset first.
@@ -21,10 +22,17 @@
 # Scheduling is launchd, not crontab — cron does not fire while the Mac is asleep
 # and silently skips the window; launchd re-fires on wake. See
 # scripts/com.wiseer.guacamayo.telemetry.plist and
-# scripts/com.wiseer.guacamayo.board.plist and
-# scripts/com.wiseer.guacamayo.sweep.plist (Ramsey loads them manually).
+# scripts/com.wiseer.guacamayo.board.plist,
+# scripts/com.wiseer.guacamayo.retro.plist and
+# scripts/com.wiseer.guacamayo.sweep.plist (Ramsey loads them with
+# scripts/install-jobs.sh).
 #
-# Usage: telemetry-cron.sh [facts|board|sweep]   (default: facts)
+# An unattended skill run happens at most once a day. It counts only if its output
+# file changed; anything else is a `failed` row in actions.jsonl. facts, board and
+# retro each finish by rewriting .sounding/telemetry/loop-status.json, which the
+# session-start nudge, /meta-wake and the dashboard read.
+#
+# Usage: telemetry-cron.sh [facts|board|retro|sweep]   (default: facts)
 
 set -euo pipefail
 
@@ -39,6 +47,7 @@ REPO_DIR="${TELEMETRY_CRON_REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 case "${MODE}" in
     facts) LOG_NAME="telemetry-facts.log" ;;
     board) LOG_NAME="telemetry-board.log" ;;
+    retro) LOG_NAME="telemetry-retro.log" ;;
     sweep) LOG_NAME="telemetry-sweep.log" ;;
     *)     LOG_NAME="telemetry-unknown.log" ;;
 esac
@@ -78,7 +87,15 @@ run_step() {
 EXIT_CODE=0
 
 case "${MODE}" in
-    facts) run_step facts uv run telemetry --facts || EXIT_CODE=$? ;;
+    facts)
+        run_step facts uv run telemetry --facts || EXIT_CODE=$?
+        # The loop's one unattended change: move ledger rows whose verdict has held to
+        # the ledger log (src/telemetry/graduation.py). It reads the verdicts --facts
+        # just stored, so it is skipped when --facts failed. Never fails the job.
+        if [ "${EXIT_CODE}" -eq 0 ]; then
+            run_step graduate uv run telemetry --graduate || true
+        fi
+        ;;
     board)
         # --act enables the two idempotent auto-mutations (auto_close_merged,
         # auto_fix_label). DEFAULT OFF — proposals only until the actions log
@@ -88,6 +105,7 @@ case "${MODE}" in
         # run_step board uv run telemetry --board --act || EXIT_CODE=$?
         run_step board uv run telemetry --board || EXIT_CODE=$?
         ;;
+    retro) : ;;  # no step of its own: the spawn block below is the whole job
     sweep)
         # Plan auth only: a key sourced from .env would bill the review to the API.
         unset ANTHROPIC_API_KEY
@@ -113,7 +131,7 @@ case "${MODE}" in
         fi
         ;;
     *)
-        log "unknown mode: ${MODE} (expected facts, board or sweep)"
+        log "unknown mode: ${MODE} (expected facts, board, retro or sweep)"
         exit 64
         ;;
 esac
@@ -167,7 +185,7 @@ record_spawn() {
 }
 
 # record_decline_once ACTION REASON EVIDENCE_JSON STAMP — one row per reason per day.
-# The board ticks 144 times a day; a row per tick buried every real decision.
+# A job may fire many times a day; a row per run buried every real decision.
 record_decline_once() {
     if [ ! -f "$4.declined-$2" ]; then
         touch "$4.declined-$2"
@@ -229,12 +247,12 @@ spawn_skill() {
 # After each facts run: check two conditions against the live workspace. When
 # either is true, write the marker (still consumed by the next manual
 # /meta-grow or /meta-wake) AND spawn `claude -p "/meta-insights"` headlessly,
-# mirroring the retro spawn pattern below: lockfile + once-per-day stamp +
+# with the same guards as the retro spawn below: lockfile + once-per-day stamp +
 # spawn_insights row in actions.jsonl. The stamp bounds token cost to at most
 # one spawn per day.
 #
 # Conditions (either → trigger):
-#   1. growth.md has ≥ 3 entries (accumulation signal)
+#   1. growth.md has ≥ 3 entries and changed since insights-log.md was last written
 #   2. insights-log.md last run date is > 3 days ago (staleness signal)
 #
 # To disable: set INSIGHTS_TRIGGER_ENABLED= (empty string) below.
@@ -289,10 +307,14 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
 
     echo "$(date '+%Y-%m-%d %H:%M:%S') insights-trigger: growth_count=${growth_count} insights_last=${insights_last_date:-none} insights_stale=${insights_stale}" >> "${INSIGHTS_LOG}"
 
-    # Determine trigger reason
+    # Determine trigger reason. Growth counts only while it holds entries the last
+    # insights run has not seen: growth.md is cleared by /meta-dream alone, so a
+    # standing count of 3 spawned a run every day from 2026-12-17 to 12-24 on the
+    # same three August entries.
     trigger_reason=""
-    if [ "${growth_count}" -ge 3 ] 2>/dev/null; then
-        trigger_reason="growth_count=${growth_count} (>=3)"
+    if [ "${growth_count}" -ge 3 ] 2>/dev/null \
+        && { [ ! -f "${INSIGHTS_LOG_FILE}" ] || [ "${GROWTH_FILE}" -nt "${INSIGHTS_LOG_FILE}" ]; }; then
+        trigger_reason="growth_count=${growth_count} (>=3, new since last insights)"
     fi
     if [ "${insights_stale}" = "1" ]; then
         stale_suffix=" days_stale=${days_stale:-unknown}"
@@ -338,26 +360,22 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Step 7 — Unattended retro spawn (GUA-119 sub-issue C)
+# Unattended retro spawn (GUA-119 sub-issue C; own job and age rule only, #187)
 #
-# After every board tick a retro is due when either holds:
-#   - no retro report (manual or unattended) is newer than 7 days;
-#   - retro_due > retro_acked in cascade-state.json. Absent file or key counts as 0
-#     (the #116 comparison — meta-grow/SKILL.md:154-156).
-# The age rule was added 2026-12-17: the hook that wrote the counter is gone and its
-# value has not moved since 2026-09-01, so the counter alone would never fire again.
+# A retro is due when no retro report, manual or unattended, is newer than 7 days.
+# That is the only rule. Until 2026-12-24 a second rule compared retro_due with
+# retro_acked in cascade-state.json, but the hook that wrote those counters was
+# removed and their values have not moved since 2026-09-01.
 # When due: acquire a lockfile and a once-per-day stamp, then spawn /meta-retro
-# via `claude -p`. The spawn does NOT self-ack — ack stays on the verify-then-ack
-# path in meta-grow/meta-dream (#116 convention).
+# via `claude -p`.
 #
 # /meta-retro is propose-only and normally waits for approval in chat. Unattended there
 # is nobody to ask, so the prompt stops it after Step 4 and sends the proposals to
-# RETRO_OUTPUT for Ramsey to review. Because the spawn never acks, retro_due stays set
-# until a human acts: no new retro while proposals under 7 days old are waiting.
+# RETRO_OUTPUT for Ramsey to review. That report is itself under 7 days old, so no new
+# retro starts while it is: proposals get a week before the next run adds to them.
 #
 # To disable: comment out the RETRO_SPAWN_ENABLED line below.
 RETRO_SPAWN_ENABLED=1
-CASCADE_STATE="${TELEMETRY_DIR}/cascade-state.json"
 RETRO_LOCK="${TELEMETRY_DIR}/retro-spawn.lock"
 RETRO_STAMP_DIR="${TELEMETRY_DIR}/stamps"
 RETRO_STAMP="${RETRO_STAMP_DIR}/retro-spawn-$(date '+%Y-%m-%d')"
@@ -367,19 +385,16 @@ RETRO_PROMPT="/meta-retro Unattended run: nobody can approve anything. Do steps 
 Write the findings and proposed diffs to ${RETRO_OUTPUT} and create or edit no other file. \
 Do not apply diffs, do not create issues, do not change the ledger, and do not commit."
 
-if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "board" ]; then
-    retro_due="$(jq -r '(.retro_due // 0)' "${CASCADE_STATE}" 2>/dev/null || echo 0)"
-    retro_acked="$(jq -r '(.retro_acked // 0)' "${CASCADE_STATE}" 2>/dev/null || echo 0)"
-    retro_reason=""
-    if [ "${retro_due}" -gt "${retro_acked}" ] 2>/dev/null; then
-        retro_reason=retro_due_gt_acked
-    elif ! find "${RETRO_OUTPUT_DIR}" -name '*-retro*.md' -mtime -7 2>/dev/null | grep -q .; then
+if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "retro" ]; then
+    if find "${RETRO_OUTPUT_DIR}" -name '*-retro*.md' -mtime -7 2>/dev/null | grep -q .; then
+        log "retro-spawn: not due, a report is under 7 days old"
+    else
         retro_reason=no_report_in_7_days
-    fi
-    log "retro-spawn: retro_due=${retro_due} retro_acked=${retro_acked} reason=${retro_reason:-none}"
-
-    if [ -n "${retro_reason}" ]; then
-        retro_evidence="{\"retro_due\":${retro_due:-0},\"retro_acked\":${retro_acked:-0}}"
+        # The newest report by name: every report name starts with its date.
+        newest_report="$(find "${RETRO_OUTPUT_DIR}" -name '*-retro*.md' 2>/dev/null | sort | tail -1)"
+        retro_evidence="$(jq -cn --arg report "$(basename "${newest_report:-}")" \
+            '{newest_report: (if $report == "" then null else $report end)}')"
+        log "retro-spawn: due (${retro_reason}, newest report: ${newest_report:-none})"
         # Reclaim a stale lock (>120 min cannot be a live spawn) — see the
         # insights block above for the 2026-08-21 incident this guards against.
         if [ -d "${RETRO_LOCK}" ] && find "${RETRO_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
@@ -392,19 +407,29 @@ if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "board" ]; then
             record_spawn spawn_retro declined lockfile_held "${retro_evidence}"
         else
             mkdir -p "${RETRO_STAMP_DIR}" "${RETRO_OUTPUT_DIR}"
-            if [ ! -f "${RETRO_STAMP}" ] \
-                && find "${RETRO_OUTPUT_DIR}" -name '*-retro-auto.md' -mtime -7 | grep -q .; then
-                log "retro-spawn: proposals from the last 7 days await review, skipping"
-                record_decline_once spawn_retro proposals_pending "${retro_evidence}" "${RETRO_STAMP}"
-            else
-                spawn_skill spawn_retro "${RETRO_PROMPT}" "${RETRO_OUTPUT}" \
-                    "${RETRO_STAMP}" "${retro_reason}" "${retro_evidence}"
-            fi
+            spawn_skill spawn_retro "${RETRO_PROMPT}" "${RETRO_OUTPUT}" \
+                "${RETRO_STAMP}" "${retro_reason}" "${retro_evidence}"
             rmdir "${RETRO_LOCK}"
         fi
-    else
-        log "retro-spawn: not due, a report is under 7 days old"
     fi
 fi
+
+# ---------------------------------------------------------------------------
+# Judge the newest retro report's proposals (#182, src/telemetry/retro_judge.py): one
+# small Haiku call pair per finding that has no label and no decision yet, so a day
+# with nothing new makes no call. It labels findings for the wake list and applies
+# nothing. Never changes the exit code; a failure is a `failed` row in actions.jsonl.
+if [ "${MODE}" = "retro" ]; then
+    run_step judge-proposals uv run telemetry --judge-proposals || true
+fi
+
+# ---------------------------------------------------------------------------
+# Loop status. Rewritten after the spawns above so it shows what they just did.
+# Never changes the exit code: a job must not fail on its own report.
+case "${MODE}" in
+    facts | board | retro)
+        run_step loop-status uv run telemetry --loop-status || true
+        ;;
+esac
 
 exit "${EXIT_CODE}"

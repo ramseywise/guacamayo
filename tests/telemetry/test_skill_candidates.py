@@ -27,7 +27,13 @@ from typing import Any
 
 from telemetry import signals
 from telemetry.signals import SignalSources
-from telemetry.skill_candidates import MAX_CANDIDATES, detect_skill_candidates, top_candidates
+from telemetry.skill_candidates import (
+    MAX_CANDIDATES,
+    MIN_SESSIONS,
+    detect_skill_candidates,
+    is_procedure,
+    top_candidates,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -242,27 +248,20 @@ def test_resolver_returns_zero_when_sequences_exist_but_no_patterns() -> None:
     This is the genuine-zero case — the migration ran, sequences exist, but
     there are not enough recurring patterns to report.
     """
-    # 2 sessions sharing a 3-gram → below threshold=3.
-    two_sessions = [
-        _session("s1", seq=_BASE_SEQ),
-        _session("s2", seq=_BASE_SEQ),
-    ]
-    src = SignalSources(sessions=two_sessions)
+    # One short of MIN_SESSIONS sharing a 3-gram → below the default threshold.
+    too_few = [_session(f"s{i}", seq=_BASE_SEQ) for i in range(MIN_SESSIONS - 1)]
+    src = SignalSources(sessions=too_few)
     result = signals.resolve("skill-candidate-patterns", src)
     assert result == 0.0, f"Sequences exist but below threshold → genuine zero; got {result}"
 
 
 def test_resolver_returns_positive_count_when_patterns_found() -> None:
     """When patterns are found the resolver returns a positive float count."""
-    three_sessions = [
-        _session("s1", seq=_BASE_SEQ),
-        _session("s2", seq=_BASE_SEQ),
-        _session("s3", seq=_BASE_SEQ),
-    ]
-    src = SignalSources(sessions=three_sessions)
+    enough = [_session(f"s{i}", seq=_BASE_SEQ) for i in range(MIN_SESSIONS)]
+    src = SignalSources(sessions=enough)
     result = signals.resolve("skill-candidate-patterns", src)
     assert isinstance(result, float) and result > 0, (
-        f"3 sessions sharing a 3-gram should give a positive count; got {result}"
+        f"{MIN_SESSIONS} sessions sharing a 3-gram should give a positive count; got {result}"
     )
 
 
@@ -323,7 +322,7 @@ def test_repeats_of_two_steps_are_not_a_procedure() -> None:
 def test_pattern_survives_generic_steps_in_between() -> None:
     noisy = ["Edit", "Read", "Edit", "Bash:pytest", "Bash", "Bash:git add"]
     rows = [_session("s0", seq=noisy), _session("s1", seq=_BASE_SEQ), _session("s2", seq=_BASE_SEQ)]
-    assert detect_skill_candidates(rows) == {tuple(_BASE_SEQ): ["s0", "s1", "s2"]}
+    assert detect_skill_candidates(rows, threshold=3) == {tuple(_BASE_SEQ): ["s0", "s1", "s2"]}
 
 
 def test_top_candidates_ranks_by_sessions_and_caps() -> None:
@@ -346,4 +345,57 @@ def test_top_candidates_reports_one_procedure_once() -> None:
     assert [g for g, _ in top_candidates(patterns)] == [
         ("add", "status", "diff"),
         ("edit", "test", "lint"),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Procedure filter (retro 2026-12-24, F6b)
+# ---------------------------------------------------------------------------
+
+
+def _five(seq: list[str]) -> list[dict[str, Any]]:
+    return [_session(f"s{i}", seq=seq) for i in range(5)]
+
+
+def test_git_staging_only_sequence_is_not_a_candidate() -> None:
+    """The top pattern on 2026-12-24 (61 sessions): the routine the global rules require."""
+    assert (
+        detect_skill_candidates(_five(["Bash:git add", "Bash:git status", "Bash:git diff"])) == {}
+    )
+
+
+def test_uv_run_with_staging_is_not_a_candidate() -> None:
+    assert detect_skill_candidates(_five(["Bash:uv run", "Bash:git add", "Bash:git status"])) == {}
+
+
+def test_sequence_without_an_edit_is_not_a_candidate() -> None:
+    """Three specific steps, no file changed: a check, not a procedure to package."""
+    seq = ["Bash:npx tsc", "Bash:npx eslint", "Bash:npx vitest"]
+    assert detect_skill_candidates(_five(seq)) == {}
+
+
+def test_edit_followed_only_by_routine_steps_is_not_a_candidate() -> None:
+    """An edit that is then staged is every session; it needs one step of its own."""
+    assert detect_skill_candidates(_five(["Edit", "Bash:git add", "Bash:git status"])) == {}
+    assert detect_skill_candidates(_five(["Write", "Bash:uv run", "Edit"])) == {}
+
+
+def test_edit_with_a_specific_step_is_a_candidate() -> None:
+    seq = ["Write", "Bash:npx tsc", "Bash:git add"]
+    assert list(detect_skill_candidates(_five(seq))) == [tuple(seq)]
+
+
+def test_is_procedure_needs_both_an_edit_and_a_specific_step() -> None:
+    assert is_procedure(("Edit", "Bash:pytest", "Bash:git add"))
+    assert not is_procedure(("Bash:pytest", "Bash:ruff", "Bash:git add"))
+    assert not is_procedure(("Edit", "Write", "Bash:uv run"))
+
+
+def test_default_threshold_is_five_sessions() -> None:
+    """Raised from 3 on 2026-12-24: 3 still passed 179 patterns on the live store."""
+    assert MIN_SESSIONS == 5
+    four = [_session(f"s{i}", seq=_BASE_SEQ) for i in range(4)]
+    assert detect_skill_candidates(four) == {}
+    assert list(detect_skill_candidates([*four, _session("s4", seq=_BASE_SEQ)])) == [
+        tuple(_BASE_SEQ)
     ]

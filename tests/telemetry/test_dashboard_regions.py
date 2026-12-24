@@ -387,6 +387,27 @@ def test_loop_closure_counts_graduations_and_rates_only_the_called_ones(tmp_path
     assert stat("per round") == "3.0"
 
 
+def test_loop_closure_counts_made_worse_as_a_failure_and_a_gone_lever_as_neither(
+    tmp_path: Path,
+) -> None:
+    """#180: the archive can say a change made things worse, and that counts against it."""
+    log_path = tmp_path / "tooling-ledger-log.md"
+    rows = (
+        "| 2026-12-30 | g | cost | made-worse | e |\n"
+        "| 2026-12-30 | h | cost | failed-lever-gone | e |\n"
+    )
+    log_path.write_text(_LEDGER_LOG + rows, encoding="utf-8")
+    card = render_loop_closure_card(log_path)
+
+    def stat(label: str) -> str:
+        head = card[: card.index(f'<span class="label">{label}</span>')]
+        return head[head.rindex(">", 0, head.rindex("</span>")) + 1 : head.rindex("</span>")]
+
+    assert stat("made worse") == "1"
+    assert stat("failed") == "1", "a row closed because its lever went is not a failed change"
+    assert stat("hit rate (of called)") == "50%"
+
+
 def test_loop_closure_renders_when_the_archive_has_rows_but_no_round_headers(
     tmp_path: Path,
 ) -> None:

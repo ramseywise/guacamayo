@@ -151,9 +151,9 @@ Don't wait for it — continue with signal reads below using existing data. The 
 - `.sounding/tooling-ledger-log.md` last `## R` header → last retro date (file is NOT in append order — use `grep '^## R' tooling-ledger-log.md | sort -t'R' -k2 -n | tail -1`)
 - `.sounding/tooling-ledger.md` → count hypothesis rows. Any older than 2 weeks?
 - `.sounding/growth/growth.md` entry count → is synthesis approaching (5+ entries)?
-- Did this session touch tooling (hooks, skills, rules, settings, global config)? → this is a retro trigger in its own right. Spawn the retro here (see the cascade section below) rather than flagging it for /meta-dream. /meta-dream re-checks the same condition from `git diff`, not from this summary, so a missed flag is recoverable — but a flag is not a handoff.
-- **Overdue hypotheses (content-driven retro trigger)** — the cascade counter is cadence-based
-  (compaction count), but hypotheses have due dates. Content overdue ≠ cadence overdue. Check:
+- Did this session touch tooling (hooks, skills, rules, settings, global config)? → this is a retro trigger in its own right. Spawn the retro here (see "Spawning the retro" below) rather than flagging it for /meta-dream. /meta-dream re-checks the same condition from `git diff`, not from this summary, so a missed flag is recoverable — but a flag is not a handoff.
+- **Overdue hypotheses (content-driven retro trigger)** — the scheduler's retro rule is the
+  age of the last report, but hypotheses have due dates. Content overdue ≠ cadence overdue. Check:
   ```bash
   # Due dates appear as "due 08-17" (no year) or "due 2026-08-17" — normalize both
   grep -E 'hypothesis.*due ' .sounding/tooling-ledger.md \
@@ -168,21 +168,21 @@ Don't wait for it — continue with signal reads below using existing data. The 
       } END{print overdue+0}'
   ```
   If the count is >3 (more than 3 hypotheses overdue by 14+ days), this is a **retro trigger
-  independent of the cascade**. Spawn `/meta-retro` exactly as in the cascade path below.
+  independent of the report's age**. Spawn `/meta-retro` as described below.
   Report as `Retro: content-triggered (N hypotheses overdue >14d)` in the signal summary.
-  This catches the gap where low compaction count (short sessions, no context pressure) means
-  the cascade never fires, but the ledger has stale rows accumulating silently.
-- **Cascade ledger** — `.sounding/telemetry/cascade-state.json`, maintained by the PreCompact
-  hook (`~/.claude/hooks/lifecycle_cascade.sh`). Compaction is the cadence signal: it fires on
-  context pressure, so it tracks real work rather than wall-clock. Read it with
-  `jq -c '{compacts,grows_due,insights_due,retro_due,retro_acked}'`. The hook only counts — it
-  cannot spawn agents (hooks are shell, not agent contexts), so acting on the counters is this
-  skill's job:
-  - `insights_due` > times insights has run since → the background `/meta-insights` spawn in
-    Step 4a already covers this; note it in the signal summary.
-  - **`retro_due > (retro_acked // 0)` → spawn `/meta-retro` here, in this skill.** Do not
-    defer it to /meta-dream. Compare due-vs-acked, never `retro_due >= 1`: the counter is cumulative,
-    so an unacked bare count is *always* true and therefore never actionable.
+  This catches the gap where a recent report holds the scheduler back while the ledger has
+  stale rows accumulating silently.
+- **Loop status** — `.sounding/telemetry/loop-status.json`, written by
+  `uv run telemetry --loop-status` and refreshed by the facts, board and retro jobs. Read it with
+  `jq '.stages | {insights, retro}'`. The scheduled jobs normally run both stages with no
+  session open, so this skill acts only when one is late:
+  - `insights.overdue` → the background `/meta-insights` spawn in Step 4a already covers
+    this; note it in the signal summary.
+  - **`retro.overdue` → spawn `/meta-retro` here, in this skill.** Do not defer it to
+    /meta-dream. Overdue means the retro job did not run when it should have: report its
+    `last_spawn` outcome and reason in the summary too, since the job itself needs fixing.
+  (The compaction counters in `cascade-state.json` that this step used to compare have had
+  no writer since 2026-09-01. Nothing reads or acks them now.)
 
   ### Spawning the retro from /meta-grow
 
@@ -203,27 +203,15 @@ Don't wait for it — continue with signal reads below using existing data. The 
   The retro contract (ledger targets, R# increment, propose-only, never commit) lives in
   `.claude/agents/persistence.md` — the agentType loads it.
 
-  **Then verify it landed before acking — the agent's success report is not evidence.**
+  **Then verify it landed — the agent's success report is not evidence.**
 
   ```bash
   grep "^## R.*$(date +%F)" .sounding/tooling-ledger-log.md
   ```
 
-  If a header dated today is present, write the ack:
-
-  ```bash
-  STATE=.sounding/telemetry/cascade-state.json
-  RETRO_DUE=$(jq '.retro_due' "$STATE")
-  jq --argjson due "$RETRO_DUE" '.retro_acked = $due' "$STATE" > "${STATE}.tmp" && mv "${STATE}.tmp" "$STATE"
-  ```
-
-  If it is absent, leave the counter alone so /meta-dream retries at session close. Never ack an
-  unverified spawn — that is how the retro silently stops running while the ledger claims it ran.
-
   Report the outcome in the signal summary as `Retro: [spawned and landed R# | spawned but no
-  R# landed — /meta-dream will retry | current (retro_acked: N)]`. The same due-vs-acked rule applies
-  to every tier: after acting, bump the matching `*_acked` key so the next read compares
-  due-vs-acked rather than re-firing on every read.
+  R# landed — /meta-dream will retry | current (next due YYYY-MM-DD)]`. There is nothing to
+  ack: /meta-dream looks for the same dated header and skips when it is there.
 
 ### Plan state (lightweight)
 ```bash
@@ -238,7 +226,7 @@ Present as a compact block:
 ```
 SIGNALS:
 - Insights: [last YYYY-MM-DD | refreshing in background]
-- Retro: [spawned and landed R# | spawned but no R# landed — /meta-dream will retry | current (retro_acked: N) | overdue N days]
+- Retro: [spawned and landed R# | spawned but no R# landed — /meta-dream will retry | current (next due YYYY-MM-DD) | overdue N days]
 - Hypotheses: [N pending, M stale (>2wk)]
 - Growth: [N entries, synthesis {due at 5 | not yet}]
 - Plans changed: [list or "none since wake"]
@@ -246,8 +234,8 @@ SIGNALS:
 - Cross-session: [key findings or "no new sessions"]
 ```
 
-There is no retro handoff to /meta-dream. This skill spawns the retro itself and acks
-`cascade-state.json`; /meta-dream re-reads that file and skips if `retro_due == retro_acked`.
+There is no retro handoff to /meta-dream. This skill spawns the retro itself; /meta-dream
+looks for a `## R` header dated today in `tooling-ledger-log.md` and skips if one is there.
 The summary line reports what happened — it does not ask another skill to act.
 
 ## 5. Refresh Dashboard

@@ -99,7 +99,7 @@ class BranchFact:
       - ``None``  — the question could not be asked (origin/main did not resolve,
                     the repo has no remote, or git is absent); this is not a pass.
 
-    The caller (`__main__._collect_branch_facts`) owns all subprocess I/O; this
+    The caller (`board_cli._collect_branch_facts`) owns all subprocess I/O; this
     dataclass is the pure-function boundary.
     """
 

@@ -4,9 +4,10 @@
 #
 # Tests:
 #   (a) trigger (growth >= 3) → marker written + exactly one spawn
-#   (b) second run same day → marker rewritten, no spawn (stamp guard)
+#   (b) second run same day → no spawn, no marker (growth already seen)
 #   (c) no trigger (growth < 3, insights fresh) → no marker, no spawn
 #   (d) lockfile held → no spawn, declined row
+#   (e) growth >= 3 but older than the insights log → no marker, no spawn
 #
 # The stub `claude` records its argv to a file; we assert on it.
 # Run: bash tests/telemetry/test_insights_spawn.sh
@@ -112,7 +113,16 @@ write_growth() {
 }
 
 # write_insights_fresh — insights-log.md dated today (not stale)
+# Its mtime is set two minutes back, so a growth.md written in the same test counts as
+# newer; `-nt` is false for two files written in the same second.
 write_insights_fresh() {
+    printf '## %s — run\n\nfindings\n' "$(date '+%Y-%m-%d')" > "${INSIGHTS_LOG_FILE}"
+    perl -e 'utime(time - 120, time - 120, $ARGV[0])' "${INSIGHTS_LOG_FILE}"
+}
+
+# write_insights_after_growth — insights-log.md dated today and newer than growth.md
+write_insights_after_growth() {
+    perl -e 'utime(time - 120, time - 120, $ARGV[0])' "${GROWTH_FILE}"
     printf '## %s — run\n\nfindings\n' "$(date '+%Y-%m-%d')" > "${INSIGHTS_LOG_FILE}"
 }
 
@@ -168,7 +178,7 @@ test_trigger_spawns_once() {
 }
 
 # ---------------------------------------------------------------------------
-# (b) second run same day → no second spawn (stamp guard), marker still written
+# (b) second run same day → no second spawn and no marker (growth already seen)
 # ---------------------------------------------------------------------------
 
 test_second_run_same_day_no_spawn() {
@@ -194,18 +204,20 @@ test_second_run_same_day_no_spawn() {
         fail "(b) expected 0 claude calls on second run, got: ${n}"
     fi
 
-    if [ -f "${INSIGHTS_MARKER}" ]; then
-        pass "(b) marker still written on second run (manual path intact)"
+    # The first run wrote the insights log, so the same growth entries are now seen:
+    # the trigger itself is off, before the stamp guard is reached.
+    if [ ! -f "${INSIGHTS_MARKER}" ]; then
+        pass "(b) no marker on second run (growth already seen)"
     else
-        fail "(b) marker missing on second run"
+        fail "(b) marker rewritten for growth the first run already saw"
     fi
 
-    local declined
-    declined="$(count_in "${ACTIONS_LOG}" '"action":"spawn_insights","outcome":"declined","reason":"already_ran_today"')"
-    if [ "${declined}" -ge "1" ] 2>/dev/null; then
-        pass "(b) actions.jsonl contains already_ran_today declined record"
+    local acted
+    acted="$(count_in "${ACTIONS_LOG}" '"action":"spawn_insights"')"
+    if [ "${acted}" = "1" ]; then
+        pass "(b) actions.jsonl still holds the one acted row"
     else
-        fail "(b) missing already_ran_today declined record in actions.jsonl (log: $(cat "${ACTIONS_LOG}" 2>/dev/null || echo '<missing>'))"
+        fail "(b) expected 1 spawn_insights row, got: ${acted}"
     fi
 
     teardown
@@ -282,6 +294,34 @@ test_lockfile_held_no_spawn() {
 }
 
 # ---------------------------------------------------------------------------
+# (e) growth >= 3 but already seen by the last insights run → no marker, no spawn
+# ---------------------------------------------------------------------------
+
+test_seen_growth_no_spawn() {
+    setup
+    write_growth 3
+    write_insights_after_growth
+
+    run_facts
+
+    if [ ! -f "${INSIGHTS_MARKER}" ]; then
+        pass "(e) no marker when growth is older than the insights log"
+    else
+        fail "(e) marker written for growth the last run already saw"
+    fi
+
+    local n
+    n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-insights")"
+    if [ "${n}" = "0" ]; then
+        pass "(e) no spawn for already-seen growth"
+    else
+        fail "(e) expected 0 claude calls, got: ${n}"
+    fi
+
+    teardown
+}
+
+# ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
 
@@ -289,6 +329,7 @@ test_trigger_spawns_once
 test_second_run_same_day_no_spawn
 test_no_trigger_no_spawn
 test_lockfile_held_no_spawn
+test_seen_growth_no_spawn
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

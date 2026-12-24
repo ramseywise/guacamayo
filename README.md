@@ -72,6 +72,10 @@ with [who owns each store](docs/architecture/ownership.md) and
 | Where did the tokens go, and are sessions healthy? | `uv run telemetry --facts`, then open `docs/dashboard.html` | The sessions store in a [librarian](docs/architecture/ownership.md) clone |
 | What state is every issue and pull request in? | `uv run telemetry --board` | `gh`, signed in |
 | Do the plans and the issues agree? | `uv run telemetry --consistency` | `gh`, signed in |
+| Is the insights and retro loop running? | `uv run telemetry --loop-status` | Nothing |
+| Which experiments are about to close on their own, as a pass or a failure? | `uv run telemetry --graduate --dry-run` | The sessions store |
+| Do the experiments marked verified still hold? | `uv run telemetry --recheck` | The sessions store |
+| Does the evidence in each retro proposal support it? | `uv run telemetry --judge-proposals --dry-run` | A Claude Code login |
 | What changed across all my repos this week? | `uv run telemetry --sweep` | `gh` and a Claude Code login |
 | Does it all still work? | `make test` | Nothing |
 | Is the code getting worse? | `make gate` | Nothing |

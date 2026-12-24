@@ -1,0 +1,29 @@
+name: launchd jobs (macOS)
+
+# plutil is the parser launchd itself uses, and it accepts things a strict XML parser does
+# not (and the reverse), so the job files are still linted on a Mac. It runs here and not
+# in ci.yml because macOS runners can queue for longer than GitHub waits: a pull request
+# should not sit on that. ci.yml parses the same files on Linux for every pull request.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/*.plist"
+      - "scripts/install-jobs.sh"
+      - ".github/workflows/launchd-jobs.yml"
+  workflow_dispatch:
+
+jobs:
+  plutil:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Render the job files without loading them
+        run: scripts/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
+      - name: Lint every rendered job file
+        run: |
+          for plist in "$RUNNER_TEMP"/agents/*.plist; do
+            plutil -lint "$plist"
+          done
+          python3 scripts/check_job_files.py "$RUNNER_TEMP/agents"

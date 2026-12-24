@@ -29,13 +29,6 @@
     "src/review/signals.py::detect_signals": {
       "C901": 1
     },
-    "src/telemetry/__main__.py::_collect_branch_facts": {
-      "C901": 1
-    },
-    "src/telemetry/__main__.py::_run_board": {
-      "C901": 1,
-      "PLR0915": 1
-    },
     "src/telemetry/actions.py::auto_close_merged": {
       "C901": 1
     },
@@ -44,6 +37,13 @@
     },
     "src/telemetry/board.py::derive_column": {
       "C901": 1
+    },
+    "src/telemetry/board_cli.py::_collect_branch_facts": {
+      "C901": 1
+    },
+    "src/telemetry/board_cli.py::_run_board": {
+      "C901": 1,
+      "PLR0915": 1
     },
     "src/telemetry/dashboard/charts.py::<module>": {
       "ERA001": 1
@@ -65,8 +65,7 @@
       "C901": 1
     },
     "src/telemetry/dashboard/tabs/loop_health.py::render_pipeline_health_region": {
-      "C901": 1,
-      "PLR0915": 1
+      "C901": 1
     },
     "src/telemetry/dashboard/tabs/retro.py::render_insights_tab_region": {
       "ARG001": 1
@@ -80,19 +79,19 @@
     "src/telemetry/evaluator.py::evaluate": {
       "ARG001": 1
     },
-    "src/telemetry/factstore.py::<module>": {
-      "ERA001": 1
-    },
-    "src/telemetry/factstore.py::_scan_session_files": {
-      "C901": 1
-    },
-    "src/telemetry/factstore.py::_subagent_costs_by_parent": {
-      "C901": 1
-    },
     "src/telemetry/factstore.py::validate_row": {
       "C901": 1
     },
     "src/telemetry/gitstore.py::collect_commits": {
+      "C901": 1
+    },
+    "src/telemetry/ingest.py::<module>": {
+      "ERA001": 1
+    },
+    "src/telemetry/ingest.py::_subagent_costs_by_parent": {
+      "C901": 1
+    },
+    "src/telemetry/sessions.py::scan_session_files": {
       "C901": 1
     },
     "src/telemetry/skill_candidates.py::detect_skill_candidates": {

@@ -83,19 +83,33 @@ Read `docs/dashboard.html` — scan for the signal summary section (last grow ti
 ### Ops state (this repo)
 
 Read `.sounding/tooling-ledger.md` — `hypothesis` rows are the standing verification queue.
-Read `.sounding/insights/insights-log.md` — get the most recent run date by max date, NOT by
-position (the file is not reliably newest-first; append-only agents write at EOF):
-`grep -oE '^## [0-9]{4}-[0-9]{2}-[0-9]{2}' insights-log.md | sort -r | head -1`.
-Compare to today to detect retro overdue (≥7 days).
-Read `.sounding/telemetry/cascade-state.json` (`jq -c '{compacts,grows_due,insights_due,retro_due}'`)
-— the PreCompact hook's cascade ledger. A nonzero `retro_due` above its `retro_acked` counterpart
-means enough compaction-measured work has accumulated to warrant a retro; surface it in the
-session-open summary alongside the ≥7-day check. Absent file = cascade never fired; not an error.
-Check `.sounding/telemetry/feedback-log.md` — the /meta-feedback verification log (the
-loop's one human gate). Absent file = feedback has **never run**: report `feedback: never run`
-in the session-open summary — insights findings exist unverified until Ramsey runs
-/meta-feedback. If present, surface the most recent entry date by max date (same rule as
-insights-log: max `## YYYY-MM-DD` header, not file position).
+Read `.sounding/telemetry/loop-status.json` — the one record of when each loop stage last
+ran and when it is next due. `uv run telemetry --loop-status` writes it; the facts, board and
+retro jobs each refresh it. Do not re-derive these dates from the logs: the nudge, this skill
+and the dashboard all read this file so that they cannot disagree.
+
+```bash
+jq '{collected_at, stages: (.stages | map_values(del(.last_spawn))), proposals, ledger, attention,
+     issue_proposals: .portfolio.issue_proposals}' .sounding/telemetry/loop-status.json
+```
+
+- **Absent, or `collected_at` older than a day**: run `uv run telemetry --loop-status` and read
+  it again. If that fails, say so in one line; an unavailable status is unknown, not clean.
+- **`stages.insights.overdue` or `stages.retro.overdue` is true**: the scheduler should have
+  run that stage and did not. Surface it under **Needs your input** with the stage's
+  `last_spawn` (`outcome` and `reason`): a `failed` row names the cause, and no row at all means
+  the launchd job is not loaded (`launchctl list | grep guacamayo`, then `scripts/install-jobs.sh`).
+- **`stages.feedback.last` is null**: report `feedback: never run`. Feedback is the loop's one
+  human gate and has no due date; report its `age_days` otherwise.
+- **`proposals.undecided` > 0**: there are retro findings waiting for a decision. The
+  "Retro proposals" step below presents them.
+- **`attention` is not empty**: it is the loop's own list of what is waiting or has stopped,
+  across every governed repo. Put each line under **Needs your input** as written; do not
+  re-derive it. An empty list is a result: say `Loop: nothing waiting.`
+- **`ledger.overdue` is not empty**: each row needs a decision this session (graduate, rewrite
+  the metric, or drop), through `/meta-retro`.
+- **`issue_proposals` is not empty**: the "Sweep blockers proposed as issues" step below
+  presents them.
 Skim `.sounding/state/*.md` — per-workstream cross-repo state; their **Open** sections feed the queue alongside plan docs. When a pick-up point belongs to another repo, offer to draft the prompt or spawn an agent scoped there.
 
 ### GitHub Issues board (cross-repo)
@@ -261,6 +275,58 @@ Fields to include per proposal:
 One line per decision, regardless of outcome — a rejected or deferred proposal that is
 not recorded is indistinguishable from one that was never proposed.
 
+### Retro proposals awaiting a decision
+
+The unattended retro (its own daily job, which starts one at most weekly) is propose-only and writes
+`.sounding/insights/<date>-retro-auto.md`. Nothing reads those files unless wake does, so
+they pile up unanswered. Find the newest one and the findings already decided:
+
+```bash
+ls .sounding/insights/*-retro-auto.md 2>/dev/null | sort | tail -1
+jq -r 'select(.action=="retro_proposal") | [.target.report, .target.finding, .outcome] | @tsv' \
+  .sounding/telemetry/actions.jsonl
+```
+
+- **No report, or every finding in the newest report has a row**: one line —
+  `Retro proposals: none pending.`
+- **Otherwise**: list each undecided `### F<n>:` heading with its `Target:` and `Deploy:` lines,
+  and the proposed ledger dispositions as one item. Mark any finding whose target is under
+  `~/.claude/`, a hook, or a settings file as **needs explicit approval**. Older undecided
+  reports are superseded by the newest: say how many, do not list them.
+- **Show the judge's label beside each finding**, from `proposals` in `loop-status.json`:
+  `evidence_ok`, `needs_feedback`, `person_only` and `unjudged` each list finding ids.
+  `evidence-ok` means a small model read the quoted evidence as supporting the proposal;
+  `needs-feedback` means it did not, so suggest `/meta-feedback` before accepting;
+  `person-only` was never judged. The label is advice: it never stands in for the decision,
+  and an `evidence-ok` finding is still asked about.
+
+Ask for accept / reject / defer per finding, in the same pass as the board proposals. Append
+one line per decision to `.sounding/telemetry/actions.jsonl`:
+
+```json
+{"ts": "ISO-8601-UTC", "action": "retro_proposal", "target": {"report": "2026-12-24-retro-auto.md", "finding": "F2"}, "outcome": "accepted|rejected|deferred", "reason": ""}
+```
+
+Accepted in-repo findings are applied in-session and staged, never committed. An accepted
+ledger disposition is applied through `/meta-retro` (it writes the `## R<N>` header first).
+
+### Sweep blockers proposed as issues
+
+`portfolio.issue_proposals` in `loop-status.json` lists each sweep blocker that has stayed open
+for more than two sweeps and that nobody has accepted or rejected as an issue. Empty: say
+nothing. Otherwise list `repo`, `title`, `file:line`, `first_seen` and `sweeps_open`, and ask
+accept / reject / defer in the same pass as the proposals above.
+
+- **Accept**: `gh issue create` in that repo, with the finding's title, location and the sweep
+  dates. A private repo's finding goes only into that repo's own issue, never into another
+  repo's issue, a plan in a public repo, or the dashboard.
+- **Any answer**: append one line to `.sounding/telemetry/actions.jsonl`. An accepted or
+  rejected proposal is not listed again; a deferred one is.
+
+```json
+{"ts": "ISO-8601-UTC", "action": "sweep_issue_proposal", "target": {"key": "<key>", "repo": "<repo>"}, "outcome": "accepted|rejected|deferred", "reason": ""}
+```
+
 ### PRs updated since last wake
 
 Use the last-wake timestamp from Phase 1 as the `--updated` cutoff:
@@ -311,8 +377,8 @@ If refinement items exist      → "Refinement queue: #4, #5, #7 → /workflow-r
 If ready items exist           → "Ready items available — pick one for /workflow-execute or spawn"
 If no backlog, no ready        → "Board is clear — work or run /meta-insights to check for friction"
 If hypothesis rows > 2 wks    → "Stale hypotheses — run /meta-insights → /meta-retro"
-If insights-log.md date ≥7d → "⚠ Weekly retro overdue (last: YYYY-MM-DD) — run /meta-insights → /meta-retro in next opus session"
-If feedback-log.md absent + insights findings exist → "feedback: never run — insights findings unverified; run /meta-feedback (human gate)"
+If loop-status retro.overdue  → "⚠ Retro overdue (last report: YYYY-MM-DD) — the retro job did not run; check logs/telemetry-retro.log"
+If loop-status feedback.last null → "feedback: never run — insights findings unverified; run /meta-feedback (human gate)"
 If PLANNED plans without issue → "Unissued plans: [name] — create issue or keep plan-only"
 ```
 

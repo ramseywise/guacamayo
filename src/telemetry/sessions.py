@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import structlog
 
@@ -30,10 +30,10 @@ log = structlog.get_logger(__name__)
 # Relative cost weights: multiples of the input-token price (Anthropic cache pricing).
 # "cost units" throughout = token counts weighted by these, so percentages reflect
 # spend, not raw message counts. Output priced at ~5x input across Claude models.
-_COST_INPUT = 1.0
-_COST_CACHE_WRITE = 1.25
-_COST_CACHE_READ = 0.1
-_COST_OUTPUT = 5.0
+COST_INPUT = 1.0
+COST_CACHE_WRITE = 1.25
+COST_CACHE_READ = 0.1
+COST_OUTPUT = 5.0
 
 # Effective request context = input + cache_read + cache_creation tokens
 _CONTEXT_BUCKETS = ("<50k", "50-100k", "100-150k", ">150k")
@@ -52,10 +52,10 @@ def _context_bucket(context_tokens: int) -> str:
 def _usage_cost(usage: dict[str, Any]) -> float:
     """Cost of one request in input-price-relative units."""
     return (
-        usage.get("input_tokens", 0) * _COST_INPUT
-        + usage.get("cache_creation_input_tokens", 0) * _COST_CACHE_WRITE
-        + usage.get("cache_read_input_tokens", 0) * _COST_CACHE_READ
-        + usage.get("output_tokens", 0) * _COST_OUTPUT
+        usage.get("input_tokens", 0) * COST_INPUT
+        + usage.get("cache_creation_input_tokens", 0) * COST_CACHE_WRITE
+        + usage.get("cache_read_input_tokens", 0) * COST_CACHE_READ
+        + usage.get("output_tokens", 0) * COST_OUTPUT
     )
 
 
@@ -739,7 +739,7 @@ def parse_session(path: Path) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
-def _split_sections(text: str) -> dict[str, str]:
+def split_sections(text: str) -> dict[str, str]:
     """Split markdown into a dict of {section_title: body} by ## headers."""
     sections: dict[str, str] = {}
     current_key: str | None = None
@@ -757,7 +757,7 @@ def _split_sections(text: str) -> dict[str, str]:
     return sections
 
 
-def _extract_field(text: str, field: str) -> str:
+def extract_field(text: str, field: str) -> str:
     """Extract value from '- **Field**: value' markdown format."""
     for line in text.splitlines():
         if f"**{field}**:" in line:
@@ -767,7 +767,7 @@ def _extract_field(text: str, field: str) -> str:
     return ""
 
 
-def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
+def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Split YAML front-matter from markdown body.
 
     Returns (frontmatter_dict, body_text). If no front-matter, returns ({}, text).
@@ -798,3 +798,101 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
             else:
                 fm[key] = val
     return fm, body
+
+
+# ---------------------------------------------------------------------------
+# Raw-file scan: working directory and edited files per session
+# ---------------------------------------------------------------------------
+
+_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
+
+def scan_session_files(projects_dir: Path) -> dict[str, dict[str, Any]]:
+    """Per session, recover the working directory and the files it actually edited.
+
+    A second pass over the raw files, because `parse_session` misses two things:
+      - `project_path` reads `records[0]["cwd"]`, but the opening record usually
+        omits `cwd`, so it comes back empty for most sessions.
+      - `files_modified` counts `record["fileId"]` on file-history-snapshot records,
+        but current transcripts nest paths under `snapshot.trackedFileBackups`, so
+        it is 0 for every session.
+    """
+    found: dict[str, dict[str, Any]] = {}
+    for jsonl in projects_dir.rglob("*.jsonl"):
+        if "/subagents/" in str(jsonl):
+            continue
+        cwd = ""
+        repos: dict[str, int] = {}
+        edited: list[str] = []
+        for line in jsonl.read_text(errors="replace").splitlines():
+            if '"cwd"' not in line and '"tool_use"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("cwd"):
+                if not cwd:
+                    cwd = str(record["cwd"])
+                repo_prefix = WORKSPACE_ROOT + "/"
+                value = str(record["cwd"])
+                if value.startswith(repo_prefix):
+                    name = value[len(repo_prefix) :].split("/", 1)[0]
+                    if name:
+                        repos[name] = repos.get(name, 0) + 1
+            for block in record.get("message", {}).get("content", []) or []:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "tool_use"
+                    and block.get("name") in _EDIT_TOOLS
+                ):
+                    path = block.get("input", {}).get("file_path", "")
+                    if path:
+                        edited.append(str(path))
+        found[jsonl.stem] = {"cwd": cwd, "repos": repos, "edited_paths": edited}
+    return found
+
+
+# ---------------------------------------------------------------------------
+# The ingestion boundary
+# ---------------------------------------------------------------------------
+
+# One parsed transcript: the keys `parse_session` returns. Ingestion reads these by
+# name and treats every one as optional, so a trimmed dict is a valid SessionFacts.
+SessionFacts = dict[str, Any]
+
+
+class Transcripts(Protocol):
+    """Where session transcripts come from. Ingestion depends on this, not on a format."""
+
+    def sessions(self, root: Path) -> list[SessionFacts]:
+        """One SessionFacts per top-level session under `root`."""
+        ...
+
+    def subagent_sessions(self, root: Path) -> list[SessionFacts]:
+        """One SessionFacts per subagent transcript, with `parent_session_id` set."""
+        ...
+
+    def parse(self, path: Path) -> SessionFacts | None:
+        """Parse one transcript file, or None when it holds no user turn."""
+        ...
+
+    def edited_files(self, root: Path) -> dict[str, dict[str, Any]]:
+        """Per session id: `cwd`, `repos` and `edited_paths`."""
+        ...
+
+
+class ClaudeCodeTranscripts:
+    """Claude Code's `~/.claude/projects` JSONL layout. The one implementation."""
+
+    def sessions(self, root: Path) -> list[SessionFacts]:
+        return iter_sessions(root)
+
+    def subagent_sessions(self, root: Path) -> list[SessionFacts]:
+        return iter_subagent_sessions(root)
+
+    def parse(self, path: Path) -> SessionFacts | None:
+        return parse_session(path)
+
+    def edited_files(self, root: Path) -> dict[str, dict[str, Any]]:
+        return scan_session_files(root)

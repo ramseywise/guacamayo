@@ -49,7 +49,6 @@ from telemetry.dashboard import (
     render_hook_activity_card,
     render_skill_economics_card,
     trend_7d,
-    warn_unmapped_experiments,
 )
 from telemetry.dashboard.series import _group
 from telemetry.factstore import ERA_JSONL, ERA_NOTE, read_all, upsert
@@ -928,35 +927,6 @@ def test_ledger_metric_mapping_resolves_the_one_experiment() -> None:
     }
 
 
-def test_warn_unmapped_experiments_fires_for_new_signal() -> None:
-    """A parsed experiment with no mapping entry surfaces as a WARNING, not a
-    silent drop -- so a newly added ledger experiment is noticed, not lost."""
-    import structlog
-
-    mapped_exp = Experiment(
-        name="mapped",
-        metric="ratio:execution-sessions-with-skills above 80%",
-        status="hypothesis",
-        date="2026-07-24",
-    )
-    unmapped_exp = Experiment(
-        name="new-experiment",
-        metric="count-drop:some-brand-new-signal above 5",
-        status="hypothesis",
-        date="2026-07-30",
-    )
-
-    with structlog.testing.capture_logs() as cap:
-        unmapped = warn_unmapped_experiments([mapped_exp, unmapped_exp])
-
-    assert unmapped == ["some-brand-new-signal"]
-    assert any(
-        entry.get("event") == "dashboard.ledger_signal_unmapped"
-        and entry.get("signal") == "some-brand-new-signal"
-        for entry in cap
-    )
-
-
 def test_annotation_renders_on_execution_skill_compliance_series() -> None:
     """A mapped experiment inside a series' date range draws a vertical
     annotation line, with a hover title carrying name + metric + status."""
@@ -1621,6 +1591,19 @@ class TestRenderAutomatedActions:
         # No decidable records → rate must be em-dash, not a percentage
         assert "—" in html
         assert "%" not in html
+
+    def test_guard_skips_leave_the_rate(self) -> None:
+        records = [
+            {"action": "spawn_retro", "outcome": "acted", "reason": "no_report_in_7_days"},
+            {"action": "spawn_retro", "outcome": "declined", "reason": "already_ran_today"},
+            {"action": "spawn_retro", "outcome": "declined", "reason": "lockfile_held"},
+            {"action": "spawn_retro", "outcome": "declined", "reason": "claude exited non-zero"},
+        ]
+        html = render_automated_actions_region(records)
+        # 1 acted / (1 acted + 1 real failure) = 50%; the two guard skips are not decisions
+        assert "50%" in html
+        assert "Skipped by guard" in html
+        assert "<td>2</td>" in html
 
     def test_denominator_always_rendered(self) -> None:
         """Every tile states the row count — the denominator convention."""

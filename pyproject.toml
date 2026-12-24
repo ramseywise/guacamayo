@@ -24,9 +24,6 @@ extend-exclude = ["evals/review/cases"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["PLW1510"]
-# Vendored/moved from librarian (GUA-93) — kept byte-diffable against the originals
-# until Phase 5 deletes them; rule deltas are ignored rather than edited in place.
-"src/telemetry/**" = ["ISC004", "BLE001"]
 
 [dependency-groups]
 dev = ["pytest>=8.0", "ruff>=0.11"]
