@@ -240,20 +240,22 @@ The summary line reports what happened — it does not ask another skill to act.
 
 ## 5. Refresh Dashboard
 
-Update `docs/dashboard.html` with current state. The dashboard is the shared artifact that connects /meta-wake, /meta-grow, and /meta-dream — it's the visual answer to "where are we?"
-
-### What to update
-
-Read the existing dashboard HTML structure. Update these data sections with current values:
-
-1. **Session status** — timestamp of this grow, gap since wake, growth entry count
-2. **Signal summary** — the compiled signals from Step 4 (retro status, hypothesis count, synthesis proximity)
-3. **Work state** — open issues by label, plan status counts, cross-repo active items
-4. **Cost/efficiency trends** — only if insights-log.md has newer data than what's in the dashboard
+Update `data/dashboard.html` with current state. The dashboard is the shared artifact that connects /meta-wake, /meta-grow, and /meta-dream — it's the visual answer to "where are we?"
 
 ### How to update
 
-The dashboard is a self-contained HTML file. Edit the data values in-place — don't regenerate the entire file. If the dashboard structure doesn't have a section for the signals above, add a lightweight section.
+```bash
+uv run telemetry --facts
+```
+
+That rebuilds every computed region of `data/dashboard.html` from the store, the ledger,
+`actions.jsonl` and `loop-status.json`. The page is git-ignored and is made from the
+tracked layout whenever the layout changes, so a hand edit to it does not last: do not
+edit values in place. If the page lacks something the signals above need, say so; the
+fix is a renderer in `src/telemetry/dashboard/` or an edit to the layout.
+
+**Never write `docs/dashboard.html` from a session.** It is the tracked sample page in a
+public repo, built from made-up sessions by `make sample`. Real numbers do not go in it.
 
 **Exception — the review-findings card is cartographer-owned.** The region between
 `<!-- REVIEW-FINDINGS:START -->` and `<!-- REVIEW-FINDINGS:END -->` in the Review tab

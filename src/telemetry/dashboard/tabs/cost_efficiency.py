@@ -368,8 +368,8 @@ def _repo_effort_card(store: Path, cutoff: str | None) -> str:
         '<div class="card">'
         '<div class="card-title">Repo effort &amp; outcome</div>'
         '<p class="card-note">Session cost and landed commits per repo. These are '
-        "<strong>deliberately not divided</strong> — Ramsey commits, so a cost-per-commit "
-        "ratio would read as Claude-authored output.</p>"
+        "<strong>deliberately not divided</strong> — a person makes every commit, so a "
+        "cost-per-commit ratio would read as Claude-authored output.</p>"
         '<div class="overflow-x"><table class="repo-table">'
         '<thead><tr><th>Repo</th><th>Cost</th><th class="bar-cell"></th><th>Commits</th></tr></thead>'
         f"<tbody>{rows_html}</tbody></table></div>"
@@ -430,7 +430,7 @@ def _repo_totals_card(store: Path, cutoff: str | None) -> str:
         '<div class="card">'
         f'<div class="card-title">Workspace totals ({span})</div>'
         '<p class="card-note">What landed in the repos over this window. Not joinable '
-        "to a session &mdash; Ramsey commits, always, so read these as workspace "
+        "to a session &mdash; a person makes every commit, so read these as workspace "
         "throughput rather than Claude output.</p>"
         f'<div class="stat-row">{tile_html}</div>'
         '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'

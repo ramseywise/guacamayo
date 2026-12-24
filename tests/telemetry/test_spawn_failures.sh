@@ -141,7 +141,7 @@ rm -rf "${TMP}"
 # A spawn may write its own output and nothing git tracks or would track (#190). The
 # output is under .sounding/, git-ignored, so a clean spawn leaves `git status` as it was.
 git_repo() {
-    printf '.sounding/\nlogs/\n' > "${REPO}/.gitignore"
+    printf '.sounding/\nlogs/\ndata/\n' > "${REPO}/.gitignore"
     mkdir -p "${REPO}/docs"
     echo readme > "${REPO}/README.md"
     echo board > "${REPO}/docs/dashboard.html"
@@ -194,9 +194,16 @@ rm -rf "${TMP}"
 setup
 git_repo
 echo dirty >> "${REPO}/README.md"
-stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; echo refreshed > '${REPO}/docs/dashboard.html'"
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; mkdir -p '${REPO}/data'; echo refreshed > '${REPO}/data/dashboard.html'"
 tick
-check "a dirty tree before the spawn, and a refreshed dashboard, are not failures" acted "$(last outcome)"
+check "a dirty tree before the spawn, and a refreshed local page, are not failures" acted "$(last outcome)"
+rm -rf "${TMP}"
+
+setup
+git_repo
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; echo real > '${REPO}/docs/dashboard.html'"
+tick
+check "spawn rewrites the tracked sample page: outcome is failed" failed "$(last outcome)"
 rm -rf "${TMP}"
 
 # No `claude -p` call in the script may bypass run_skill, where the bounds live.

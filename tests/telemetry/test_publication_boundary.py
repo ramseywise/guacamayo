@@ -271,7 +271,12 @@ def _dashboard_release(dataset: str) -> Release | None:
 def test_every_non_public_dataset_in_the_repo_has_a_marker() -> None:
     planted = {p.dataset for p in PLANTS}
     expected = {
-        d.name for d in DATASETS if d.in_repo and d.classification is not Classification.PUBLIC
+        d.name
+        for d in DATASETS
+        if d.in_repo
+        and d.classification is not Classification.PUBLIC
+        # The page is what the markers are searched for in, not a source of them.
+        and d.name != "dashboard"
     }
     assert expected - planted == set(), "add a Plant for each new non-public dataset"
 

@@ -4,9 +4,11 @@ This is the contract behind `docs/architecture/ownership.md`. Every file or dire
 the pipeline reads or writes is declared once here with an owner, a single writer and a
 classification. `tests/telemetry/test_datasets.py` checks the declarations against git:
 a non-public dataset must be ignored and untracked, and a tracked dataset built from
-non-public data must say, per source, what it takes from it. `test_publication_boundary.py`
-then builds a page from sources holding planted markers and holds those statements to
-what the pipeline does.
+non-public data must say, per source, what it takes from it. No tracked dataset is built
+from non-public data today: the tracked page holds sample numbers, and the page built from
+the real store is local. That page still declares its sources, because it is the one shown
+to other people. `test_publication_boundary.py` builds a page from sources holding planted
+markers and holds those statements to what the pipeline does.
 
 The registry describes; it does not move or guard data at runtime.
 """
@@ -32,7 +34,7 @@ class Classification(StrEnum):
 
 
 class Release(StrEnum):
-    """What a public dataset takes from one non-public source.
+    """What a page shown to other people takes from one non-public source.
 
     COUNT    how many files or rows, or the newest date. No text.
     MEASURES numbers computed over rows, with the names of tools, skills, hooks, models
@@ -47,7 +49,7 @@ class Release(StrEnum):
 
 @dataclass(frozen=True)
 class Source:
-    """One non-public source of a public dataset, and what crosses from it.
+    """One non-public source of a page shown to other people, and what crosses from it.
 
     `repo_gate` names the code that drops rows about a repo registered private. It does
     nothing else: it does not look for personal text. `takes` says in words what is shown.
@@ -64,8 +66,8 @@ class Dataset:
     """One store.
 
     `path` is relative to the repo root, or starts with `~` when it lives outside it.
-    `derived_from` names the datasets this one is computed from. A PUBLIC dataset built
-    from non-public data lists each of them in `sources` instead, with what it takes.
+    `derived_from` names the datasets this one is computed from. A dataset meant to be
+    shown to other people lists each of them in `sources` instead, with what it takes.
     `known_gap` records a hole in that boundary, so it is stated and not implied closed.
     """
 
@@ -145,12 +147,16 @@ DATASETS: tuple[Dataset, ...] = (
     Dataset("repo-registry", "repos.toml", "guacamayo", "hand-edited", _PUB),
     Dataset("queue", ".sounding/queue.md", "guacamayo", "/meta-dream", _PUB),
     Dataset("refs", ".sounding/refs", "guacamayo", "/meta-dream", _PUB),
+    # The tracked page: the layout, filled from made-up sessions. Nothing real reaches it.
+    Dataset("dashboard-sample", "docs/dashboard.html", "guacamayo", "make sample", _PUB),
+    # The page built from the real store. It stays local, and it still declares what it
+    # takes from each source: it is the page that gets shown to other people.
     Dataset(
         "dashboard",
-        "docs/dashboard.html",
+        "data/dashboard.html",
         "guacamayo",
         "telemetry --facts",
-        _PUB,
+        _PRIV,
         sources=(
             Source(
                 "sessions-store",

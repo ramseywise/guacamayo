@@ -404,14 +404,23 @@ def _facts_parser(repo_root: Path) -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--context-dashboard",
-        default=str(repo_root / "docs" / "dashboard.html"),
+        default=str(repo_root / "data" / "dashboard.html"),
         help=(
-            "Path to the shared dashboard.html for region injection. "
+            "Path to the page to fill: git-ignored, made from --layout when it is missing "
+            "or the layout has changed. "
             "Telemetry injects only the regions it owns (REVIEW-FINDINGS, "
             "EXPERIMENTS-LIFECYCLE, LOOP-CLOSURE, INPUT-TOKENS, SKILL-ECONOMICS, "
             "TOOL-TRENDS, FRICTION-REGROUP, SKILL-EVALS, LOOP); all other regions "
             "and hand-written "
             "content are left untouched."
+        ),
+    )
+    p.add_argument(
+        "--layout",
+        default=str(repo_root / "docs" / "dashboard.html"),
+        help=(
+            "The tracked page layout. It holds sample numbers (`make sample`) and is "
+            "never written by this command."
         ),
     )
     p.add_argument("--stale-days", type=int, default=3)
@@ -608,8 +617,11 @@ def _inject_dashboard(
         render_regions,
     )
     from telemetry.dashboard.registry import RegionInputs, build_renderers
+    from telemetry.layout import seed_page
 
     ctx_path = Path(args.context_dashboard).expanduser()
+    if seed_page(Path(args.layout).expanduser(), ctx_path):
+        print(f"Page made from the layout: {ctx_path}", flush=True)
     if not ctx_path.exists():
         print(f"dashboard not found, skipping injection: {ctx_path}", flush=True)
         return {}

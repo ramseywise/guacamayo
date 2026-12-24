@@ -360,6 +360,18 @@ def test_execution_skill_compliance_correct_pct() -> None:
     assert _metric_value("execution_skill_compliance_pct", bucket) == 50.0
 
 
+def test_execution_skill_compliance_counts_a_skill_the_model_started() -> None:
+    bucket = [
+        {
+            "session_intent": "execution",
+            "skill_costs": "{}",
+            "skill_runs": '{"proto-review": {"user": 0, "model": 2}}',
+        },
+        {"session_intent": "execution", "skill_costs": "{}", "skill_runs": "{}"},
+    ]
+    assert _metric_value("execution_skill_compliance_pct", bucket) == 50.0
+
+
 # --- Phase 5: friction labels total ------------------------------------------
 
 

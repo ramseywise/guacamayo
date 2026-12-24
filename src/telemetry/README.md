@@ -1,7 +1,8 @@
 # telemetry — facts pipeline, signal registry, dashboard renderer
 
 Python package that turns raw session transcripts and GitHub state into the numbers on
-`docs/dashboard.html`. The split mirrors `src/review/`: **this package computes;
+`data/dashboard.html` (git-ignored; the tracked `docs/dashboard.html` is the layout, filled
+with sample data by `make sample`). The split mirrors `src/review/`: **this package computes;
 the dashboard displays; nothing derives at read time.**
 
 Every number rendered is computed once, at write time, from a store that holds one row

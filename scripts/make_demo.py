@@ -15,6 +15,9 @@ Nothing outside `data/demo/` is read except the page layout (`docs/dashboard.htm
 whose computed regions are emptied before the sample numbers are written in. The run
 uses no git history, so the per-repo effort table stays empty.
 
+`--publish` (`make sample`) copies the finished page over `docs/dashboard.html`, the one
+tracked page. The page built from the real store is `data/dashboard.html`, git-ignored.
+
 The sessions are generated from a fixed seed, dated relative to today, so two runs on
 the same day give the same page.
 
@@ -27,15 +30,17 @@ import argparse
 import json
 import os
 import random
-import re
 import shutil
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from telemetry.layout import blank, with_banner
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO_ROOT / "data" / "demo"
+TRACKED_PAGE = REPO_ROOT / "docs" / "dashboard.html"
 
 # The transcripts say they ran here. sessions.py reads WORKSPACE_ROOT at import, so it
 # is set before telemetry is imported (see run_pipeline).
@@ -66,13 +71,6 @@ _FOLLOW_UPS = (
 )
 _FILES = ("src/orders/service.py", "src/orders/models.py", "tests/test_service.py", "README.md")
 _BASH = ("uv run pytest -q", "git status", "cat src/orders/service.py", "grep -rn retry src")
-_BANNER = (
-    '<div style="background:#fff3cd;color:#5c4400;padding:10px 16px;font:600 14px system-ui;'
-    'text-align:center;border-bottom:1px solid #e6d28a">'
-    "Sample data. Every session and repo on this page is made up by "
-    "<code>scripts/make_demo.py</code>; the layout and the calculations are the real ones."
-    "</div>"
-)
 
 
 def _ts(moment: datetime) -> str:
@@ -343,23 +341,17 @@ def write_sample_registry(out: Path) -> Path:
 
 # What the pipeline writes into a region whose renderer raised.
 _FAILED_REGION = "could not be computed"
-_REGION = re.compile(r"(<!-- ([A-Z0-9-]+):START[^>]*-->).*?(<!-- \2:END -->)", re.DOTALL)
 
 
 def blank_page(layout: Path, page: Path) -> int:
     """Copy the page layout with every computed region emptied, and add the banner.
 
-    Emptying first means a region the sandbox cannot compute shows nothing, never the
-    numbers the real page held. Returns how many regions were emptied.
+    Returns how many regions were emptied. The layout is the tracked page, which holds
+    the last published sample: its numbers and its banner are removed first.
     """
-    text, emptied = _REGION.subn(r"\1\n\3", layout.read_text(encoding="utf-8"))
-    # The page has no <body> tag; its content starts at the first .dash container.
-    anchor = '<div class="dash">'
-    if anchor not in text:
-        raise ValueError(f"no {anchor} in {layout}")
-    text = text.replace(anchor, _BANNER + "\n" + anchor, 1)
+    text, emptied = blank(layout.read_text(encoding="utf-8"))
     page.parent.mkdir(parents=True, exist_ok=True)
-    page.write_text(text, encoding="utf-8")
+    page.write_text(with_banner(text), encoding="utf-8")
     return emptied
 
 
@@ -380,6 +372,7 @@ def run_pipeline(out: Path) -> None:
             "--workspace", str(out / "workspace"),
             "--plans-root", str(out / "workspace"),
             "--no-git",
+            "--context-dashboard", str(out / "docs" / "dashboard.html"),
         ],
     )  # fmt: skip
 
@@ -391,6 +384,11 @@ def main() -> int:
         "--pipeline-only",
         action="store_true",
         help="Keep the files already in the sandbox and only rebuild the store and the page",
+    )
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="Copy the finished page to docs/dashboard.html, the tracked sample page",
     )
     args = parser.parse_args()
     out: Path = args.out.resolve()
@@ -417,7 +415,7 @@ def main() -> int:
         write_sample_state(out, now)
         print(f"demo: {sessions} made-up sessions")
 
-    regions = blank_page(REPO_ROOT / "docs" / "dashboard.html", page)
+    regions = blank_page(TRACKED_PAGE, page)
     print(f"demo: {regions} regions emptied")
 
     try:
@@ -431,6 +429,9 @@ def main() -> int:
         print(f"demo: a region could not be computed; see {page}", file=sys.stderr)
         return 1
 
+    if args.publish:
+        shutil.copyfile(page, TRACKED_PAGE)
+        print(f"demo: published to {TRACKED_PAGE}")
     print(f"demo: open {page}")
     return 0
 

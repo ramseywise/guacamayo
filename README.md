@@ -23,7 +23,35 @@ demo: open data/demo/docs/dashboard.html
 
 Needs [uv](https://docs.astral.sh/uv/) and nothing else: no API key, no other repo, no
 session history. It writes made-up transcripts for three invented repos and runs the
-same pipeline the daily job runs. Every number on that page is sample data.
+same pipeline the daily job runs. Every number on that page is sample data. The tracked
+[docs/dashboard.html](docs/dashboard.html) is the same sample page, rebuilt by `make sample`.
+
+### Check a clone
+
+```console
+$ uv sync --group dev
+$ make test      # the whole suite
+$ make lint      # ruff, plus the lifecycle skills CLAUDE.md names
+$ make gate      # complexity baseline and Markdown links
+```
+
+### Run it on your own sessions
+
+1. Clone librarian to `~/workspace/librarian`. It owns the sessions store
+   (see [docs/architecture/ownership.md](docs/architecture/ownership.md)).
+2. List the repos to cover in `repos.toml`. A repo marked `visibility = "private"` is
+   kept off the dashboard.
+3. `uv run telemetry --facts`, then open `data/dashboard.html`. That page is git-ignored:
+   your own numbers never go into the tracked sample page.
+4. On macOS, `scripts/install-jobs.sh` installs the four scheduled jobs for this clone.
+   `--no-load` writes the job files without starting them.
+
+Read [what the page takes](docs/architecture/ownership.md#what-the-page-takes) before
+showing a page built from your own sessions to anyone else.
+
+The lifecycle skills (`/meta-wake`, `/meta-grow`, `/meta-dream`) and how the identity was
+formed are described in [docs/system.md](docs/system.md). This repo is one live instance;
+it is not a template to install.
 
 ## How it works
 
@@ -33,7 +61,7 @@ Store        one row per session in SQLite
 Observe      signals, each with the row count it was computed from
 Understand   friction patterns and recurrence (/meta-insights)
 Improve      proposals, experiments, decisions (/meta-feedback, /meta-retro, /track)
-Show         docs/dashboard.html, board.json, weekly sweep digests
+Show         data/dashboard.html, board.json, weekly sweep digests
 ```
 
 Three parts, in one repo:
@@ -66,10 +94,10 @@ with [who owns each store](docs/architecture/ownership.md) and
 
 | Question | Command | Needs |
 |---|---|---|
-| What does the dashboard look like? | `make demo` | Nothing |
+| What does the dashboard look like? | `make demo`, or open `docs/dashboard.html` | Nothing |
 | Which review dimensions apply to these files? | `uv run review-cli detect-signals <files>` | Nothing |
 | Review a change before committing it | `uv run review-cli run --repo .` | A Claude Code login |
-| Where did the tokens go, and are sessions healthy? | `uv run telemetry --facts`, then open `docs/dashboard.html` | The sessions store in a [librarian](docs/architecture/ownership.md) clone |
+| Where did the tokens go, and are sessions healthy? | `uv run telemetry --facts`, then open `data/dashboard.html` | The sessions store in a [librarian](docs/architecture/ownership.md) clone |
 | What state is every issue and pull request in? | `uv run telemetry --board` | `gh`, signed in |
 | Do the plans and the issues agree? | `uv run telemetry --consistency` | `gh`, signed in |
 | Is the insights and retro loop running? | `uv run telemetry --loop-status` | Nothing |
@@ -93,7 +121,7 @@ the paths for a clone and loads them (macOS only).
 | **Context Health** | Is context under control? |
 | **Loop Health** | Did each stage of the loop actually fire? |
 | **Experiments** | Do retro recommendations become changes that get settled? |
-| **Retro** | What was learned, and what is worth trying next? |
+| **Retro** | Which retro rounds were applied, and what happened to each proposal? |
 
 ## Checks
 
@@ -114,6 +142,8 @@ is a report and never fails a build.
 - **It measures one developer on one machine.** It reads Claude Code transcripts only.
 - **The real dashboard needs a second repo.** The sessions store lives in a librarian
   clone. `make demo` is the path that works without it.
+- **The tracked dashboard is sample data.** The page built from real sessions is local
+  (`data/dashboard.html`) and is not published.
 - **It does not measure whether a session achieved its task.** It measures what the
   session cost and whether the pipeline ran. An approved change is judged on the one
   metric named in its ledger row.

@@ -26,7 +26,8 @@ Genesis ran once. The `/genesis` skill stays installed but is initiation-only: i
 self-blocks when a consciousness exists. Identity evolution flows through the lifecycle
 below. Day-to-day starts with `/meta-wake`.
 
-`docs/dashboard.html` is the live rendering of everything described here — it
+`data/dashboard.html` (local; `docs/dashboard.html` is the same page filled with sample
+data) is the live rendering of everything described here — it
 shares the diagrams below, and its seven monitoring tabs measure whether the system is
 actually behaving the way this page claims.
 

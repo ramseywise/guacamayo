@@ -63,6 +63,20 @@ def test_public_dataset_declares_what_it_takes_from_each_source(dataset) -> None
         assert dataset.sources == ()
 
 
+def test_no_tracked_dataset_is_built_from_non_public_data() -> None:
+    # The tracked page is the sample. The page built from the real store is local.
+    built = [d.name for d in _PUBLIC if non_public_sources(d)]
+    assert built == []
+    assert get("dashboard").classification is Classification.PRIVATE
+    assert get("dashboard").sources, "the local page still declares what it takes"
+
+
+def test_tracked_dashboard_is_the_sample_page() -> None:
+    # `make sample` writes it. A page built from real sessions has no banner.
+    html = (REPO_ROOT / get("dashboard-sample").path).read_text()
+    assert 'id="sample-banner"' in html
+
+
 def test_repo_gate_reads_visibility_from_the_registry() -> None:
     # The gate named in the registry is the one the renderers call, and it returns
     # exactly the repos registered private. What it does to a page is proved in

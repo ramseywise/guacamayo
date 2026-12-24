@@ -1,6 +1,6 @@
 """The one table of dashboard regions: name, render function, inputs.
 
-`REGIONS` maps each marker name in `docs/dashboard.html` to the function that
+`REGIONS` maps each marker name in the page layout, `docs/dashboard.html`, to the function that
 renders it from a `RegionInputs`. Adding a region is one entry here plus its
 marker pair in the page. Entry order is render and injection order.
 

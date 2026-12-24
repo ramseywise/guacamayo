@@ -13,6 +13,7 @@ from telemetry.catalogue import (
     AGENT,
     IDLE_DAYS,
     SKILL,
+    SKILL_RUNS_SINCE,
     Catalogue,
     Entry,
     Usage,
@@ -222,11 +223,14 @@ def _merge_daily_aliases(daily: dict[str, list[Point]]) -> dict[str, list[Point]
 
 
 def _usage_cells(usage: Usage, total: float) -> str:
-    share = f"{usage.cost / total * 100:.0f}%" if total else "0%"
-    return (
-        f"<td>{_fmt_value(usage.cost, 'cost')}</td><td>{share}</td>"
-        f"<td>{usage.runs}</td><td>{html.escape(usage.last)}</td>"
-    )
+    if usage.runs and not usage.cost:
+        # Cost is attributed to typed slash commands only. Runs with none are shown as
+        # unattributed, never as a zero cost.
+        cost = share = '<span style="color:var(--text-3)">not attributed</span>'
+    else:
+        cost = _fmt_value(usage.cost, "cost")
+        share = f"{usage.cost / total * 100:.0f}%" if total else "0%"
+    return f"<td>{cost}</td><td>{share}</td><td>{usage.runs}</td><td>{html.escape(usage.last)}</td>"
 
 
 def _catalogue_table(cat: Catalogue, daily: dict[str, list[Point]] | None) -> str:
@@ -237,7 +241,7 @@ def _catalogue_table(cat: Catalogue, daily: dict[str, list[Point]] | None) -> st
     """
     total = cat.total_cost
     trend_head = "<th>7d</th>" if daily is not None else ""
-    used = sorted((r for r in cat.rows if r.usage), key=lambda r: -r.usage.cost)
+    used = sorted((r for r in cat.rows if r.usage), key=lambda r: (-r.usage.cost, -r.usage.runs))
     body = ""
     for row in used:
         trend = (
@@ -363,9 +367,12 @@ def render_skill_economics_card(
         '<div class="card">\n'
         '      <div class="card-title">Skill &amp; agent economics</div>\n'
         '      <p class="card-note">Names are read from <code>.claude/skills</code> and '
-        "<code>.claude/agents</code> in each repo in <code>repos.toml</code>. Skill cost is "
-        "the output between a slash invocation and the next human turn; agent cost comes "
-        "from subagent transcripts. Work sessions only; July-forward. Unrecognised is a name "
+        "<code>.claude/agents</code> in each repo in <code>repos.toml</code>. Skill runs "
+        f"are every run, typed or started by the model, from {SKILL_RUNS_SINCE}; before "
+        "that date only typed slash commands were recorded, so earlier counts are low. "
+        "Skill cost is the output between a typed slash invocation and the next human "
+        "turn, so a skill the model started has runs and no attributed cost; agent cost "
+        "comes from subagent transcripts. Work sessions only; July-forward. Unrecognised is a name "
         "no registered repo defines: a built-in command or agent, an unregistered repo, or "
         f"a skill since renamed or deleted.{not_cloned} Share is of the table's spend in the "
         "selected window; the 7d column is a fixed recency trend and does not rewindow.</p>\n"

@@ -1,7 +1,7 @@
 # Architecture overview
 
-This is the canonical description of how guacamayo is put together. `README.md`,
-`AGENTS.md` and `CLAUDE.md` summarise it for their readers. Where they disagree with this
+This is the canonical description of how guacamayo is put together. `README.md`
+and `CLAUDE.md` summarise it for their readers. Where they disagree with this
 page, this page is right and the other one is a bug. Counts and paths stated in any of
 them are checked against the code by `tests/test_docs_consistency.py`.
 
@@ -22,7 +22,7 @@ competing models.
 
 | View | Asks | Parts | Used in |
 |------|------|-------|---------|
-| **Layers** | Where does a skill write? | Identity, Process, Execution | `CLAUDE.md`, `AGENTS.md` |
+| **Layers** | Where does a skill write? | Identity, Process, Execution | `CLAUDE.md` |
 | **Planes** | Who observes whom? | Workflow, Metacognition, Control engine | `docs/system.md`, `docs/three-planes.svg` |
 | **Data flow** | Where does a number come from? | Capture, Observe, Understand, Improve | this page |
 
@@ -56,7 +56,7 @@ Understand   friction patterns, recurrence, verdicts, skill candidates
 Improve      proposals, experiments, decisions
    │           evaluator.py · sightings.py · actions.py · /meta-feedback · /meta-retro · /track
    ▼
-Show         docs/dashboard.html, board.json, sweep digests
+Show         data/dashboard.html, board.json, sweep digests
                dashboard/ · sweep.py
 ```
 

@@ -226,11 +226,11 @@ fi
 
 # tree_state — what git sees of the working tree: HEAD, the status list, and a checksum
 # of the diff (a second edit to an already-modified file leaves the status list as it
-# was). A spawn's own outputs are under .sounding/ and logs/, both git-ignored, so they
-# never show here. docs/dashboard.html is left out: `telemetry --facts` rewrites it, and
-# a skill or another job may run that during a spawn. Prints nothing outside a git
-# checkout, which turns the check off.
-SPAWN_TREE_PATHS=(. ":(exclude)docs/dashboard.html")
+# was). A spawn's own outputs are under .sounding/ and logs/, and the page `telemetry
+# --facts` fills is data/dashboard.html: all git-ignored, so they never show here. The
+# tracked docs/dashboard.html is the sample page, and a spawn that changes it has failed.
+# Prints nothing outside a git checkout, which turns the check off.
+SPAWN_TREE_PATHS=(.)
 tree_state() {
     git -C "${REPO_DIR}" rev-parse --is-inside-work-tree > /dev/null 2>&1 || return 0
     git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true

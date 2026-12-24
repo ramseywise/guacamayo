@@ -8,6 +8,7 @@ from typing import Any
 
 import structlog
 
+from telemetry.catalogue import SKILL_RUNS_SINCE
 from telemetry.dashboard.charts import (
     _period_sparkline,
     _sparkline_svg,
@@ -50,10 +51,14 @@ _FRICTION_PROMPT_ENG = [
         "execution_skill_compliance_pct",
         "Skill compliance — execution sessions (%)",
         (
-            "Execution sessions invoking ≥1 skill. Low = unscaffolded work. "
-            "Higher is better (productivity signal, not friction)."
+            "Execution sessions that ran at least one guardrail skill. Low = unscaffolded "
+            "work. Higher is better (productivity signal, not friction)."
         ),
-        "Heuristic: intent classifier is v1",
+        (
+            f"Definition changed {SKILL_RUNS_SINCE}: from that date every skill run is "
+            "counted, before it only typed slash commands, so earlier values read low. "
+            "Heuristic: intent classifier is v1"
+        ),
         "pct",
     ),
 ]
