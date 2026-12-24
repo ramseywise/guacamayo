@@ -451,6 +451,43 @@ def judge_stored(
 # ---------------------------------------------------------------------------
 
 
+def rethreshold(row: dict, judged_row: dict, threshold: float) -> dict:
+    """The findings `judge_row` would have kept at another threshold, from the stored
+    probabilities. `judged_row["judged"]` lists the row's blocker/important findings in order."""
+    verdicts = iter(judged_row["judged"])
+    kept = []
+    for finding in row["findings"]:
+        if impact(finding) not in ACTIONABLE:
+            kept.append(finding)
+            continue
+        yes = next(verdicts).get("yes")
+        if yes is None or yes >= threshold:
+            kept.append(finding)
+    return {**judged_row, "findings": kept, "judge_threshold": threshold}
+
+
+def render_sweep(
+    cases: list[Case], rows: list[dict], judged_rows: list[dict], thresholds: list[float]
+) -> str:
+    """One line per threshold: what the judged arm would catch and flag. No model calls."""
+    index = {c.id: c for c in cases}
+    source = {(r["case"], r["repeat"], r["model"]): r for r in rows}
+    pairs = [(source[(j["case"], j["repeat"], j["model"])], j) for j in judged_rows]
+    lines = [
+        "| Threshold | Defects caught | Clean cases flagged | False alarms | Findings kept |",
+        "|---|---|---|---|---|",
+    ]
+    for threshold in thresholds:
+        swept = [rethreshold(row, judged, threshold) for row, judged in pairs]
+        s = summarise(index, swept)
+        kept = sum(impact(f) in ACTIONABLE for r in swept for f in r["findings"])
+        lines.append(
+            f"| {threshold:.2f} | {s['caught_actionable']}/{s['defects']} "
+            f"| {s['clean_flagged']}/{s['clean_runs']} | {s['clean_actionable']} | {kept} |"
+        )
+    return "\n".join(lines)
+
+
 def _pct(part: int, whole: int) -> str:
     return f"{part}/{whole} ({100 * part / whole:.0f}%)" if whole else "n/a"
 
@@ -619,7 +656,10 @@ def main(argv: list[str] | None = None) -> int:
     judge_p.add_argument("--out", type=Path, required=True)
     judge_p.add_argument("--workers", type=int, default=4)
     judge_p.add_argument("--threshold", type=float, default=THRESHOLD)
-    for p in (run_p, rep_p, judge_p):
+    sweep_p = sub.add_parser("sweep", help="rescore judged rows at other thresholds (no calls)")
+    sweep_p.add_argument("--judged", type=Path, required=True)
+    sweep_p.add_argument("--thresholds", default="0,0.1,0.2,0.3,0.4,0.5,0.6,0.7")
+    for p in (run_p, rep_p, judge_p, sweep_p):
         p.add_argument("--results", type=Path, default=RESULTS_PATH)
     args = parser.parse_args(argv)
 
@@ -627,6 +667,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "report":
         rows = [row for path in (args.results, *args.extra) for row in read_rows(path)]
         print(render_report(cases, rows))
+        return 0
+    if args.command == "sweep":
+        thresholds = [float(t) for t in args.thresholds.split(",")]
+        print(render_sweep(cases, read_rows(args.results), read_rows(args.judged), thresholds))
         return 0
     if args.command == "judge":
         judge_stored(cases, args.results, args.out, args.workers, threshold=args.threshold)

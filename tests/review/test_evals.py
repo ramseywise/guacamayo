@@ -278,3 +278,20 @@ def test_judging_stored_rows_resumes_and_the_report_shows_the_judged_arm(case, c
     assert "| 1/1 (100%) | 1 |" in panel  # the clean case is flagged, one false alarm
     assert "| 0/1 (0%) | 0 |" in judged
     assert "| 1/1 (100%) | 1/1 (100%) |" in judged  # the real defect is still caught
+
+
+def test_a_sweep_rescores_stored_probabilities_without_asking_the_judge(case, clean, tmp_path):
+    _source(case)
+    source, out = tmp_path / "panel.jsonl", tmp_path / "judged.jsonl"
+    stored = [row(case, [finding()]), row(clean, [finding(text="naming could be clearer")])]
+    source.write_text("".join(json.dumps(r) + "\n" for r in stored))
+    evals.judge_stored([case, clean], source, out, workers=1, backend=_KeywordJudge())
+
+    lines = evals.render_sweep([case, clean], stored, evals.read_rows(out), [0.05, 0.5, 0.95])
+
+    # yes is 0.9 on the defect and 0.1 on the false alarm.
+    assert lines.splitlines()[2:] == [
+        "| 0.05 | 1/1 | 1/1 | 1 | 2 |",
+        "| 0.50 | 1/1 | 0/1 | 0 | 1 |",
+        "| 0.95 | 0/1 | 0/1 | 0 | 0 |",
+    ]
