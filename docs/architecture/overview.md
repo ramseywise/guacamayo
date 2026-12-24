@@ -45,7 +45,7 @@ Capture      ~/.claude/projects/*.jsonl, GitHub (gh), git, hook logs
    │           sessions.py · gitstore.py · board.py · .claude/hooks/
    ▼
 Store        librarian/data/sessions.db   (owned by librarian, written by `telemetry --facts`)
-   │           factstore.py
+   │           ingest.py · factstore.py
    ▼
 Observe      signals, fences, loop liveness, board, consistency
    │           signals.py · periods.py · loop.py · consistency.py · compaction.py
@@ -76,8 +76,8 @@ is not kept. The append-only records are the JSONL files (`actions.jsonl`,
 `proposal-sightings.jsonl`, hook logs) and the transcript archive in librarian.
 
 Adding provenance columns (`source_hash`, `parser_version`, `ingested_at`) is planned but
-not done, because the store and one copy of `factstore.py` live in librarian and the two
-must change together.
+not done: librarian holds a copy of `factstore.py` that rewrites whole rows, so it would
+blank them. Deleting that copy is ramseywise/librarian#229; the columns follow it.
 
 ## Signal registry
 

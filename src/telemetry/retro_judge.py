@@ -13,6 +13,12 @@ is a label on the finding, read by `--loop-status` and shown at wake:
 
 A finding a person has already accepted or rejected is skipped.
 
+`replay` is the check on the judge itself: it asks the same question of findings a person
+has already decided, in every report, and `agreement` counts how often the label matches
+the decision (`evidence-ok` with accepted, `needs-feedback` with rejected). The count is
+in loop-status.json and on the Loop Health tab. Below `MIN_AGREEMENT_SAMPLE` decisions it
+is reported as too few to read.
+
 Every label is one `judge_retro_proposal` row in actions.jsonl with the probability. A
 finding is judged once per report; a judge failure writes one `failed` row and stops the
 run, so a missing CLI costs one row and not one per finding.
@@ -21,6 +27,7 @@ run, so a missing CLI costs one row and not one per finding.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,6 +46,10 @@ ACTION = "judge_retro_proposal"
 LABEL_EVIDENCE_OK = "evidence-ok"
 LABEL_NEEDS_FEEDBACK = "needs-feedback"
 LABEL_PERSON_ONLY = "person-only"
+
+# Below this many compared decisions the agreement rate says nothing about the judge.
+MIN_AGREEMENT_SAMPLE = 20
+_LABEL_FOR_OUTCOME = {"accepted": LABEL_EVIDENCE_OK, "rejected": LABEL_NEEDS_FEEDBACK}
 
 QUESTION = Question(
     "Does the evidence quoted in this retro finding support the change it proposes? "
@@ -118,15 +129,48 @@ def labels(report_name: str, rows: list[dict[str, Any]]) -> dict[str, dict[str, 
     return out
 
 
+def decisions(rows: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    """(report, finding) -> accepted or rejected, the newest decision a person logged."""
+    out: dict[tuple[str, str], str] = {}
+    for row in rows:
+        target = row.get("target")
+        if (
+            row.get("action") == "retro_proposal"
+            and row.get("outcome") in _LABEL_FOR_OUTCOME
+            and isinstance(target, dict)
+        ):
+            out[(str(target.get("report")), str(target.get("finding")))] = str(row["outcome"])
+    return out
+
+
 def _decided(report_name: str, rows: list[dict[str, Any]]) -> set[str]:
     """Findings a person has already accepted or rejected: nothing left to label."""
+    return {finding for report, finding in decisions(rows) if report == report_name}
+
+
+def agreement(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """How often the judge's label matches what a person then decided, over every report.
+
+    A `person-only` finding was never asked, so it is not compared. `enough` is false
+    until `MIN_AGREEMENT_SAMPLE` decisions have been compared.
+    """
+    compared = agreed = 0
+    disagreed: list[str] = []
+    for (report, finding), outcome in sorted(decisions(rows).items()):
+        label = labels(report, rows).get(finding, {}).get("label")
+        if label not in (LABEL_EVIDENCE_OK, LABEL_NEEDS_FEEDBACK):
+            continue
+        compared += 1
+        if label == _LABEL_FOR_OUTCOME[outcome]:
+            agreed += 1
+        else:
+            disagreed.append(f"{report} {finding}: judge {label}, person {outcome}")
     return {
-        str(row["target"].get("finding"))
-        for row in rows
-        if row.get("action") == "retro_proposal"
-        and row.get("outcome") in ("accepted", "rejected")
-        and isinstance(row.get("target"), dict)
-        and row["target"].get("report") == report_name
+        "compared": compared,
+        "agreed": agreed,
+        "disagreed": disagreed,
+        "minimum": MIN_AGREEMENT_SAMPLE,
+        "enough": compared >= MIN_AGREEMENT_SAMPLE,
     }
 
 
@@ -150,13 +194,39 @@ def judge_report(
     if report is None:
         return []
     rows = read_actions(actions_log)
-    done = set(labels(report.name, rows)) | _decided(report.name, rows)
+    skip = set(labels(report.name, rows)) | _decided(report.name, rows)
+    return _label_findings(report, lambda f: f not in skip, actions_log, backend, dry_run, {})
+
+
+def replay(
+    sounding_root: Path, actions_log: Path, backend: Judge, *, dry_run: bool = False
+) -> list[Judgement]:
+    """Label the findings a person has already decided, in every report, so `agreement`
+    has something to compare. The judge sees the finding and never the decision."""
+    rows = read_actions(actions_log)
+    judgements: list[Judgement] = []
+    for report in sorted((sounding_root / "insights").glob("*-retro-auto.md")):
+        todo = _decided(report.name, rows) - set(labels(report.name, rows))
+        judgements += _label_findings(
+            report, todo.__contains__, actions_log, backend, dry_run, {"replay": True}
+        )
+    return judgements
+
+
+def _label_findings(
+    report: Path,
+    wanted: Callable[[str], bool],
+    actions_log: Path,
+    backend: Judge,
+    dry_run: bool,
+    extra: dict[str, Any],
+) -> list[Judgement]:
     text = report.read_text(encoding="utf-8", errors="replace")
     judgements: list[Judgement] = []
     for finding in parse_findings(text):
-        if finding.id in done:
+        if not wanted(finding.id):
             continue
-        target: dict[str, Any] = {"report": report.name, "finding": finding.id}
+        target: dict[str, Any] = {"report": report.name, "finding": finding.id, **extra}
         try:
             verdict = _judge_one(backend, finding)
         except JudgeError as exc:

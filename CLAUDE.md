@@ -66,6 +66,9 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 > `needs-feedback` below it, `person-only` (never asked) for a finding that targets a hook, a
 > settings file or an identity file. The backend is Haiku through the `claude` CLI on the plan;
 > `TELEMETRY_JUDGE=jev` uses Jev and needs `TYPESAFE_API_KEY`. The labels are advisory.
+> `--judge-proposals --replay` labels findings a person has already decided; `loop-status.json`
+> (`judge`) and the Loop Health tab count how often label and decision match, and say the count
+> is too few to read below 20 decisions.
 > **Loop status covers every governed repo** (#187 Phase 4): `loop-status.json` also carries
 > `portfolio` (per repo in `repos.toml`: sessions in 7 days, open sweep findings and blockers,
 > open experiments; `src/telemetry/portfolio.py`), `ledger.overdue`, and `attention`, the list of
@@ -172,12 +175,12 @@ that dimension's `.claude/skills/review-<dim>/SKILL.md` (the checklist and its `
 Per-dimension agent files were collapsed into that harness in GUA-158; only `wander` keeps
 a dedicated agent, because it emits questions rather than schema findings.
 
-The registry lives in four places that must stay in sync: `src/review/signals.py`
-(`ALWAYS_ON_DIMENSIONS` + `CONDITIONAL_DIMENSIONS`), `src/review/driver.py`
-(`_DIMENSION_TO_REPORTER`), `src/review/schemas/models.py` (`Reporter` +
-`REPORTER_ID_PREFIX`), and the dimension's `SKILL.md` (`prefix:` frontmatter, which must
-match `REPORTER_ID_PREFIX` or every finding is rejected). Adding a dimension without all
-five entries fails at dispatch, not at import.
+The registry is one tuple: `DIMENSIONS` in `src/review/schemas/models.py`, one row per
+dimension (name, `Reporter`, ID prefix, activating signal). `signals.py`
+(`ALWAYS_ON_DIMENSIONS`, `CONDITIONAL_DIMENSIONS`), `driver.py` (`_DIMENSION_TO_REPORTER`)
+and `REPORTER_ID_PREFIX` are derived from it. Adding a dimension is a `Reporter` value, one
+`DIMENSIONS` row and the dimension's `SKILL.md`, whose `prefix:` frontmatter must match the
+row or every finding is rejected (`tests/review/test_dimension_registry_agreement.py`).
 
 | Kind | Dimensions |
 |------|-----------|

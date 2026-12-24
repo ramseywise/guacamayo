@@ -278,6 +278,33 @@ def render_attention_strip(status: dict[str, Any] | None) -> str:
     )
 
 
+def render_judge_card(status: dict[str, Any] | None) -> str:
+    """How often the judge's label on a retro proposal matched what a person then decided."""
+    judged = (status or {}).get("judge")
+    if not judged:
+        return ""
+    compared, agreed = judged["compared"], judged["agreed"]
+    if not compared:
+        headline = "No decided proposal has a judge label yet"
+    else:
+        headline = f"{agreed} of {compared} judge labels matched the decision"
+    note = (
+        ""
+        if judged["enough"]
+        else f" Too few to read: the rate means something from {judged['minimum']} decisions."
+    )
+    items = "".join(f"<li>{html.escape(line)}</li>" for line in judged["disagreed"])
+    misses = f'<ul style="margin:8px 0 0 18px;font-size:13px">{items}</ul>' if items else ""
+    return (
+        '<div class="card"><div class="card-title">Judge agreement</div>'
+        f'<p class="card-note">{headline}.{note}</p>{misses}'
+        '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'
+        "evidence-ok counts as a match with accepted, needs-feedback with rejected. "
+        "The labels are advisory; <code>telemetry --judge-proposals --replay</code> labels "
+        "decided findings.</p></div>"
+    )
+
+
 def render_portfolio_card(status: dict[str, Any] | None) -> str:
     """One row per governed repo. A private repo's findings are withheld."""
     portfolio = (status or {}).get("portfolio") or {}

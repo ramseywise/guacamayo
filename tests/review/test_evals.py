@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from review import driver, evals
+from review import evals, prompts
 from review.driver import DriverConfig, ScanError, query_findings
 from review.evals import Case, Label
+from telemetry.judge import Judge, JudgeError
 
 
 def finding(
@@ -207,7 +208,7 @@ def test_sdk_exception_is_a_scan_error_with_its_cost(tmp_path, monkeypatch, sent
 
 
 def test_scan_prompt_includes_only_small_text_files_inside_the_repo(tmp_path, monkeypatch):
-    monkeypatch.setattr(driver, "INLINE_CHAR_LIMIT", 200)
+    monkeypatch.setattr(prompts, "INLINE_CHAR_LIMIT", 200)
     repo = tmp_path / "repo"
     repo.mkdir()
     (tmp_path / "secret.txt").write_text("outside")
@@ -216,8 +217,64 @@ def test_scan_prompt_includes_only_small_text_files_inside_the_repo(tmp_path, mo
     (repo / "data.bin").write_bytes(b"\xff\xfe")
     (repo / "a.py").write_text("one\ntwo\n")
     files = ["link.txt", "big.py", "data.bin", "gone.py", "a.py"]
-    prompt = driver._scan_task_prompt("correctness", files, repo)
+    prompt = prompts._scan_task_prompt("correctness", files, repo)
     assert '<file path="a.py">\n1\tone\n2\ttwo\n</file>' in prompt
     assert prompt.count("<file path=") == 1
     assert "outside" not in prompt
     assert all(f"  - {f}" in prompt for f in files)
+
+
+class _KeywordJudge(Judge):
+    """Backs a finding only when its title says "off-by-one"; fails on "unreadable"."""
+
+    label = "fake"
+
+    def ask(self, evidence, question):
+        if "unreadable" in evidence:
+            raise JudgeError("no answer")
+        yes = 0.9 if "off-by-one" in evidence else 0.1
+        return {"yes": yes, "no": 1 - yes}
+
+
+def _source(case):
+    (case.root / "src").mkdir(exist_ok=True)
+    (case.root / "src" / "a.py").write_text("x = items[n + 1]\n")
+
+
+def test_the_judge_drops_only_unbacked_blockers_and_keeps_what_it_cannot_answer(case):
+    _source(case)
+    raw = [
+        finding(),
+        finding(text="naming could be clearer"),
+        finding(text="naming nit", impact="nit"),
+        finding(text="unreadable"),
+    ]
+
+    judged = evals.judge_row(case, row(case, raw), _KeywordJudge())
+
+    assert judged["arm"] == "panel+judge"
+    assert [f["claim"]["title"] for f in judged["findings"]] == [
+        "off-by-one in the offset",
+        "naming nit",
+        "unreadable",
+    ]
+    assert [j.get("kept") for j in judged["judged"]] == [True, False, None]
+    assert "raw" not in judged
+
+
+def test_judging_stored_rows_resumes_and_the_report_shows_the_judged_arm(case, clean, tmp_path):
+    _source(case)
+    source, out = tmp_path / "panel.jsonl", tmp_path / "judged.jsonl"
+    stored = [row(case, [finding()]), row(clean, [finding(text="naming could be clearer")])]
+    source.write_text("".join(json.dumps(r) + "\n" for r in stored))
+
+    first = evals.judge_stored([case, clean], source, out, workers=1, backend=_KeywordJudge())
+    second = evals.judge_stored([case, clean], source, out, workers=1, backend=_KeywordJudge())
+
+    assert (len(first), len(second)) == (2, 0)
+    text = evals.render_report([case, clean], stored + evals.read_rows(out))
+    panel = next(line for line in text.splitlines() if line.startswith("| panel (haiku"))
+    judged = next(line for line in text.splitlines() if line.startswith("| panel+judge"))
+    assert "| 1/1 (100%) | 1 |" in panel  # the clean case is flagged, one false alarm
+    assert "| 0/1 (0%) | 0 |" in judged
+    assert "| 1/1 (100%) | 1/1 (100%) |" in judged  # the real defect is still caught

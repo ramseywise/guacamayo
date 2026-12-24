@@ -70,12 +70,37 @@ The earlier runs are in `results-thinking-on.jsonl`. What changed, in `query_fin
 Detection did not drop on the shared cases. The panel's false alarms went from 13 to 16, within what one run
 can show. Both counts used the old deduplication.
 
+## Judge on the panel's findings (2026-12-24, #182)
+
+Question: does dropping the findings a judge does not believe cut the false alarms without losing catches? The
+judge (`src/telemetry/judge.py`, Haiku through the `claude` CLI) was asked of each blocker or important finding
+in the stored panel run: does the code shown contain this defect? A finding under 0.7 was dropped. No reviewer was
+rerun; the input is `results-panel-all-cases.jsonl` and the output is `results-panel-judged.jsonl`.
+
+| Arm | Defects caught | Clean cases flagged | False alarms on clean cases | Blocker/important findings kept |
+|---|---|---|---|---|
+| Panel | 21/22 | 7/8 | 60 (80 with the repeated case) | 341 |
+| Panel + judge | 18/22 | 0/8 | 0 | 59 |
+
+- **The false alarms went to zero, and three real catches went with them**: `agent-loop-unbounded` (both runs),
+  `cron-always-exit-zero` and `n-plus-one-authors`. The judge dropped 83% of all findings, and on those three cases the
+  finding that named the planted defect was among them. It is closer to "reject nearly everything" than to a
+  filter that tells true from false.
+- So the answer is no at this threshold. A reviewer that misses 4 of 22 defects is worse than one that is noisy.
+  The next thing to try is a lower threshold or a question that shows the judge more of the file; the stored
+  probabilities (`judged` in each row) allow a threshold sweep with no new calls.
+- All 341 findings got an answer. The judge ran on the Claude plan, so its cost is not in the table; it took about
+  680 short calls and added roughly 80 seconds per case at 6 workers.
+- One run, one judge model. Jev and the OpenAI Decisions API were not compared: there is no key for either.
+
 ## Running it
 
 ```sh
 uv run python -m review.evals run --arm baseline --max-usd 0.5
 uv run python -m review.evals run --arm panel --case cron-exit-clean --max-usd 0.5
 uv run python -m review.evals report        # no model calls
+uv run python -m review.evals judge --results evals/review/results-panel-all-cases.jsonl --out evals/review/results-panel-judged.jsonl
+uv run python -m review.evals report --results evals/review/results-panel-all-cases.jsonl --with evals/review/results-panel-judged.jsonl
 ```
 
 `--max-usd` defaults to $1. It stops new cases from starting, so a run can go over by the cases already in

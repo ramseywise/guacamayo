@@ -17,13 +17,11 @@ from telemetry.factstore import (
     FINDING_COLUMNS,
     REGIME_UNCLASSIFIED,
     SchemaError,
-    _classify_intent,
-    _classify_meta,
     append_verdicts,
     classify_error_kind,
+    classify_intent,
+    classify_meta,
     from_findings_jsonl,
-    from_jsonl,
-    from_notes,
     read_all,
     read_findings,
     read_verdicts,
@@ -32,6 +30,7 @@ from telemetry.factstore import (
     upsert_findings,
     validate_row,
 )
+from telemetry.ingest import from_jsonl, from_notes
 
 
 def _row(session_id: str = "s1", **overrides: object) -> dict[str, Any]:
@@ -383,7 +382,7 @@ def test_config_only_edits_classify_as_meta() -> None:
             "/Users/wiseer/workspace/librarian/.claude/settings.json",
         ],
     }
-    assert _classify_meta(row) is True
+    assert classify_meta(row) is True
 
 
 def test_product_edits_are_not_meta() -> None:
@@ -392,7 +391,7 @@ def test_product_edits_are_not_meta() -> None:
         "files_modified": 2,
         "edited_paths": ["/Users/wiseer/workspace/librarian/tools/cartographer/parser.py"],
     }
-    assert _classify_meta(row) is False
+    assert classify_meta(row) is False
 
 
 def test_product_work_launched_from_workspace_root_is_not_meta() -> None:
@@ -406,7 +405,7 @@ def test_product_work_launched_from_workspace_root_is_not_meta() -> None:
             "/Users/wiseer/workspace/ai-project-template/README.md",
         ],
     }
-    assert _classify_meta(row) is False
+    assert classify_meta(row) is False
 
 
 def test_mixed_edits_are_not_meta() -> None:
@@ -419,13 +418,13 @@ def test_mixed_edits_are_not_meta() -> None:
             "/Users/wiseer/workspace/librarian/tools/cartographer/factstore.py",
         ],
     }
-    assert _classify_meta(row) is False
+    assert classify_meta(row) is False
 
 
 def test_zero_edits_classifies_as_meta() -> None:
     """A session that changed nothing did no product work."""
     row = {"project": "/Users/wiseer/workspace/librarian", "files_modified": 0, "edited_paths": []}
-    assert _classify_meta(row) is True
+    assert classify_meta(row) is True
 
 
 # --- Session intent classification -------------------------------------------
@@ -438,7 +437,7 @@ def test_classify_intent_execution_by_skill() -> None:
         "tool_counts": {"Edit": 0},
         "user_message_count": 10,
     }
-    assert _classify_intent(session) == "execution"
+    assert classify_intent(session) == "execution"
 
 
 def test_classify_intent_execution_by_edits() -> None:
@@ -448,7 +447,7 @@ def test_classify_intent_execution_by_edits() -> None:
         "tool_counts": {"Edit": 3, "Bash": 5},
         "user_message_count": 5,
     }
-    assert _classify_intent(session) == "execution"
+    assert classify_intent(session) == "execution"
 
 
 def test_classify_intent_brief_execution() -> None:
@@ -458,7 +457,7 @@ def test_classify_intent_brief_execution() -> None:
         "tool_counts": {"Edit": 5, "Write": 1},
         "user_message_count": 1,
     }
-    assert _classify_intent(session) == "brief-execution"
+    assert classify_intent(session) == "brief-execution"
 
 
 def test_classify_intent_scoping() -> None:
@@ -468,7 +467,7 @@ def test_classify_intent_scoping() -> None:
         "user_message_count": 4,
         "read_edit_ratio": 10.0,
     }
-    assert _classify_intent(session) == "scoping"
+    assert classify_intent(session) == "scoping"
 
 
 def test_classify_intent_scoping_no_ratio() -> None:
@@ -479,13 +478,13 @@ def test_classify_intent_scoping_no_ratio() -> None:
         "user_message_count": 3,
         "read_edit_ratio": None,
     }
-    assert _classify_intent(session) == "scoping"
+    assert classify_intent(session) == "scoping"
 
 
 def test_classify_intent_unknown() -> None:
     """1 turn, 1 edit — too ambiguous for any named category."""
     session = {"skill_invocations": [], "tool_counts": {"Edit": 1}, "user_message_count": 1}
-    assert _classify_intent(session) == "unknown"
+    assert classify_intent(session) == "unknown"
 
 
 # --- New column storage -------------------------------------------------------
@@ -1178,3 +1177,36 @@ def test_findings_missing_jsonl_returns_empty(tmp_path: Path) -> None:
 
 def test_read_findings_missing_store_returns_empty(tmp_path: Path) -> None:
     assert read_findings(tmp_path / "does-not-exist.db") == []
+
+
+class _OneSessionSource:
+    """A transcript source that is not Claude Code: one session, no files on disk."""
+
+    def sessions(self, root: Path) -> list[dict[str, Any]]:
+        return [
+            {
+                "session_id": "other-1",
+                "start_time": "2026-12-01T10:00:00+00:00",
+                "cost_units": 12.0,
+                "tool_counts": {"Edit": 2},
+            }
+        ]
+
+    def subagent_sessions(self, root: Path) -> list[dict[str, Any]]:
+        return []
+
+    def parse(self, path: Path) -> dict[str, Any] | None:
+        return None
+
+    def edited_files(self, root: Path) -> dict[str, dict[str, Any]]:
+        return {"other-1": {"cwd": "/work/demo", "repos": {"demo": 3}, "edited_paths": []}}
+
+
+def test_from_jsonl_reads_whatever_source_it_is_given(tmp_path: Path) -> None:
+    rows = from_jsonl(tmp_path, source=_OneSessionSource())
+
+    assert [r["session_id"] for r in rows] == ["other-1"]
+    assert rows[0]["project"] == "/work/demo"
+    assert json.loads(rows[0]["session_repos"]) == {"demo": 3}
+    assert rows[0]["files_modified"] == 2
+    validate_row(rows[0])

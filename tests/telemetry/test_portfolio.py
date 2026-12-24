@@ -270,3 +270,30 @@ def test_the_loop_health_region_wraps_the_stage_cards_with_the_strip_and_the_tab
     # A file that is not JSON is the same as no file.
     (sounding / "telemetry" / loop_status.STATUS_FILENAME).write_text("{not json")
     assert registry._loop_health_top(store, sounding) == cards
+
+
+def test_the_judge_card_says_when_the_count_is_too_small_and_lists_each_miss() -> None:
+    judged = {
+        "compared": 5,
+        "agreed": 4,
+        "disagreed": ["r.md F2: judge needs-feedback, person accepted"],
+        "minimum": 20,
+        "enough": False,
+    }
+
+    out = portfolio.render_judge_card({"judge": judged})
+
+    assert "4 of 5 judge labels matched the decision" in out
+    assert "Too few to read" in out
+    assert "r.md F2: judge needs-feedback, person accepted" in out
+
+
+def test_the_judge_card_reads_plainly_once_there_are_enough_decisions() -> None:
+    judged = {"compared": 20, "agreed": 18, "disagreed": [], "minimum": 20, "enough": True}
+
+    out = portfolio.render_judge_card({"judge": judged})
+
+    assert "18 of 20" in out
+    assert "Too few" not in out
+    assert portfolio.render_judge_card(None) == ""
+    assert portfolio.render_judge_card({}) == ""

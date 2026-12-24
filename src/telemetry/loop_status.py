@@ -20,7 +20,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from telemetry import portfolio
+from telemetry import portfolio, retro_judge
 from telemetry.atomic import write_text_atomic
 from telemetry.repos import Repo, load_repos
 
@@ -171,8 +171,6 @@ def proposal_counts(sounding_root: Path, rows: list[dict[str, Any]]) -> dict[str
             outcome_by_finding[str(target.get("finding"))] = str(row.get("outcome"))
     decided = {f for f in findings if outcome_by_finding.get(f) in ("accepted", "rejected")}
     deferred = {f for f in findings if outcome_by_finding.get(f) == "deferred"}
-    from telemetry import retro_judge
-
     judged = retro_judge.labels(report.name, rows)
     waiting = sorted(findings - decided)
     return {
@@ -276,6 +274,8 @@ def collect(
             },
         },
         "proposals": proposal_counts(sounding_root, rows),
+        # The judge's labels against the decisions a person then made (#182).
+        "judge": retro_judge.agreement(rows),
         "ledger": {
             "active": len(ledger_rows),
             "overdue": overdue_rows,

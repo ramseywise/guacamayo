@@ -1,12 +1,10 @@
-"""The dimension registry lives in four places; this fails when they disagree.
+"""The dimension registry is one tuple; this checks everything read from it agrees.
 
-`signals.py` decides which dimensions run, `driver.py` maps each to a reporter,
-`schemas/models.py` gives each reporter its finding-ID prefix, and every
-dimension's `SKILL.md` tells the agent which prefix to emit. A dimension missing
-from one of them fails at dispatch, not at import, so nothing else catches it.
-
-Unlike `test_dimensions.py`, nothing here is a hand-written list: each check
-reads the registries and compares them with one another.
+`schemas/models.py::DIMENSIONS` names each dimension, its reporter, its finding-ID
+prefix and the signal that turns it on. `signals.py`, `driver.py` and the prefix table
+are derived from it. The one copy that cannot be derived is each dimension's
+`SKILL.md`, which tells the agent which prefix to emit; a mismatch there fails at
+dispatch, not at import, so this is the only thing that catches it.
 """
 
 from __future__ import annotations
@@ -15,7 +13,7 @@ import re
 from pathlib import Path
 
 from review.driver import _DIMENSION_TO_REPORTER
-from review.schemas.models import DEPRECATED_REPORTERS, REPORTER_ID_PREFIX
+from review.schemas.models import DEPRECATED_REPORTERS, DIMENSIONS, REPORTER_ID_PREFIX
 from review.signals import ALWAYS_ON_DIMENSIONS, CONDITIONAL_DIMENSIONS
 
 SKILLS_DIR = Path(__file__).resolve().parents[2] / ".claude" / "skills"
@@ -58,3 +56,10 @@ def test_skill_prefixes_match_the_reporter_prefix_table() -> None:
         if dimension not in DIMENSIONS_WITHOUT_SKILL
     }
     assert _skill_prefixes() == expected
+
+
+def test_every_registry_row_is_dispatched_under_its_own_name() -> None:
+    names = [d.name for d in DIMENSIONS]
+    assert len(names) == len(set(names))
+    assert names == [*ALWAYS_ON_DIMENSIONS, *CONDITIONAL_DIMENSIONS]
+    assert {d.name: d.reporter for d in DIMENSIONS} == _DIMENSION_TO_REPORTER

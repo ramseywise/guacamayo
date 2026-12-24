@@ -340,7 +340,7 @@ _METRICS: dict[str, _MetricFn] = {
     "execution_skill_compliance_pct": _execution_skill_compliance_pct,
     "friction_labels_total": _friction_labels_total,
     # LIB-57: failure attribution + bash antipatterns, computed at parse time in
-    # factstore._to_fact_from_jsonl (ported from the workflow-insights step-9
+    # ingest._to_fact_from_jsonl (ported from the workflow-insights step-9
     # lookup table) since the parser discards raw error text after reducing it
     # to an error_kind count dict.
     "errors_code_total": _error_total("errors_code"),

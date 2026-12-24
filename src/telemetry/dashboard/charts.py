@@ -275,7 +275,7 @@ def _experiment_trend(experiment: Experiment, store: Path | None) -> str:
     """7-day sparkline for an experiment whose ledger metric has store backing.
 
     Most ledger rows name absence/presence meta-signals that no series can
-    chart (see `warn_unmapped_experiments`), so the common case is deliberately
+    chart, so the common case is deliberately
     empty — an unchartable hypothesis renders no trend rather than a
     placeholder line implying data exists.
     """

@@ -318,7 +318,7 @@ def to_board_json(
     indistinguishable from "the harness saw nothing to do", which would present an
     evaluator that failed to run as a clean board.
     """
-    from telemetry.__main__ import EmptyInputError
+    from telemetry.errors import EmptyInputError
 
     if not records:
         raise EmptyInputError(

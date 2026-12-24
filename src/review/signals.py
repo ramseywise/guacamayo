@@ -16,6 +16,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from review.schemas.models import DIMENSIONS
+
 # Import patterns indicating LLM/agent framework usage
 _AGENT_IMPORT_PATTERNS = [
     re.compile(r"from\s+anthropic\b"),
@@ -175,25 +177,12 @@ def _find_sanyi_md(repo_root: str) -> bool:
         return False
 
 
+# Both lists are read from the one registry, `review.schemas.models.DIMENSIONS`.
 # Dimensions dispatched on every run, in report order.
-ALWAYS_ON_DIMENSIONS = [
-    "correctness",
-    "intent",
-    "architecture",
-    "safety",
-    "testing",
-    "silent-failure",
-    "performance",
-    "wander",
-]
+ALWAYS_ON_DIMENSIONS = [d.name for d in DIMENSIONS if d.signal is None]
 
 # Conditional dimensions → the signal key that activates each.
-CONDITIONAL_DIMENSIONS: dict[str, str] = {
-    "runtime": "is_agent_code",
-    "safeguards": "is_agent_code",
-    "leakage": "is_ml_code",
-    "contracts": "has_sanyi_contracts",
-}
+CONDITIONAL_DIMENSIONS: dict[str, str] = {d.name: d.signal for d in DIMENSIONS if d.signal}
 
 
 def active_dimensions(signals: dict[str, bool]) -> list[str]:

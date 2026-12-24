@@ -13,7 +13,6 @@ from telemetry.dashboard.charts import (
 from telemetry.dashboard.series import (
     JULY_BOUNDARY,
     Point,
-    _iso_week,
     _percentile,
     _work_sessions,
 )
@@ -29,66 +28,6 @@ from telemetry.factstore import (
     read_all,
 )
 from telemetry.gitstore import read_git_activity, read_prs
-
-
-def weekly_cost_by_repo(store: Path) -> tuple[dict[str, dict[str, float]], float, float]:
-    """Weekly cost_units per repo, July-forward only.
-
-    Cost is split across the repos a session actually worked in, weighted by how
-    many records ran under each `cwd` (`session_repos`). A session that spent 90%
-    of its records in one repo contributes 90% of its cost there -- 22% of
-    sessions touch more than one repo, so assigning the whole session to a single
-    winner would misattribute real spend.
-
-    July-forward only (JULY_ONLY_METRICS): `session_repos` is derived from JSONL
-    `cwd` records, which the note era never captured. A pre-July point would plot
-    the absence of transcripts, not a quiet week.
-
-    Returns (weekly, attributed_cost, total_cost). The two totals are what the
-    panel needs to state its own coverage rather than implying it is complete.
-    """
-    weekly: dict[str, dict[str, float]] = {}
-    attributed = 0.0
-    total = 0.0
-    for row in _work_sessions(read_all(store)):
-        day = str(row.get("date") or "")
-        if day < JULY_BOUNDARY:
-            continue
-        cost = float(row.get("cost_units") or 0.0)
-        total += cost
-        try:
-            repos: dict[str, int] = json.loads(row.get("session_repos") or "{}")
-        except (json.JSONDecodeError, TypeError):
-            repos = {}
-        if not repos:
-            continue
-        attributed += cost
-        records = sum(repos.values())
-        week = _iso_week(day)
-        for repo, count in repos.items():
-            bucket = weekly.setdefault(repo, {})
-            bucket[week] = bucket.get(week, 0.0) + cost * count / records
-    return weekly, attributed, total
-
-
-def weekly_commits_by_repo(store: Path) -> dict[str, dict[str, float]]:
-    """Weekly human (non-bot) commits per repo, July-forward only.
-
-    Same window as `weekly_cost_by_repo` so the two panels sit on one x-axis.
-    Bot commits are excluded, not pooled -- see gitstore.ATTRIBUTION.
-    """
-    weekly: dict[str, dict[str, float]] = {}
-    for row in read_git_activity(store):
-        day = str(row.get("date") or "")
-        if day < JULY_BOUNDARY:
-            continue
-        human = int(row.get("commits") or 0) - int(row.get("commits_bot") or 0)
-        if human <= 0:
-            continue
-        bucket = weekly.setdefault(str(row["repo"]), {})
-        week = _iso_week(day)
-        bucket[week] = bucket.get(week, 0.0) + human
-    return weekly
 
 
 def _cost_efficiency_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None) -> str:

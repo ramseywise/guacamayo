@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from telemetry import __main__ as cli
+from telemetry import board_cli as cli
 
 
 def _gh_returns(

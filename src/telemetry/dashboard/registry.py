@@ -37,6 +37,7 @@ from telemetry.dashboard.tabs.experiments import (
     render_experiments_region,
     render_loop_closure_card,
     render_measurement_gap_region,
+    render_proposal_sightings_card,
     render_runway_region,
     render_verdict_trajectories_region,
 )
@@ -74,7 +75,11 @@ from telemetry.factstore import read_verdicts
 from telemetry.gitstore import read_issues
 from telemetry.loop import collect_plan_docs
 from telemetry.loop_status import STATUS_FILENAME
-from telemetry.portfolio import render_attention_strip, render_portfolio_card
+from telemetry.portfolio import (
+    render_attention_strip,
+    render_judge_card,
+    render_portfolio_card,
+)
 
 # Regions the v2 board declares but no longer displays. Context Health ends at tool
 # failures there, and the windowed COST-EFFICIENCY region absorbed the token/KPI cards.
@@ -162,8 +167,9 @@ def _plane_counts(i: RegionInputs) -> dict[str, str]:
 
 
 def _loop_health_top(store: Path, sounding_root: Path) -> str:
-    """The needs-attention strip, the stage cards, then the per-repo table. The strip
-    and the table read loop-status.json as written: the page derives nothing itself."""
+    """The needs-attention strip, the stage cards, the judge's agreement with the decisions
+    made, the per-repo table, then how long each board proposal has gone undecided. The strip and the table read loop-status.json as
+    written: the page derives nothing itself."""
     try:
         status = json.loads((sounding_root / "telemetry" / STATUS_FILENAME).read_text())
     except (OSError, json.JSONDecodeError):
@@ -171,7 +177,9 @@ def _loop_health_top(store: Path, sounding_root: Path) -> str:
     return (
         render_attention_strip(status)
         + render_pipeline_health_region(store, sounding_root=sounding_root)
+        + render_judge_card(status)
         + render_portfolio_card(status)
+        + render_proposal_sightings_card(sounding_root / "telemetry" / "proposal-sightings.jsonl")
     )
 
 

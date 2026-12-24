@@ -121,7 +121,6 @@ from telemetry.dashboard.sources import (  # noqa: F401 — moved; re-exported u
     parse_findings,
     parse_hook_log,
     parse_ledger,
-    warn_unmapped_experiments,
 )
 from telemetry.dashboard.style import (  # noqa: F401 — moved; re-exported until callers import from there
     _MONTH_ABBR,
@@ -167,8 +166,6 @@ from telemetry.dashboard.tabs.cost_efficiency import (  # noqa: F401 — moved; 
     _repo_effort_card,
     _repo_totals_card,
     render_cost_efficiency_region,
-    weekly_commits_by_repo,
-    weekly_cost_by_repo,
 )
 from telemetry.dashboard.tabs.experiments import (  # noqa: F401 — moved; re-exported until callers import from there
     _GAP_BUCKETS,

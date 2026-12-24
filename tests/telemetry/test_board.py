@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 
-from telemetry.__main__ import EmptyInputError
 from telemetry.board import BoardRecord, ProposedAction, derive_column, to_board_json
 from telemetry.consistency import BranchFact
+from telemetry.errors import EmptyInputError
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -429,7 +429,7 @@ def test_heartbeat_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 
     This proves the guard catches failures that would otherwise leave no evidence.
     """
-    from telemetry import __main__ as cli
+    from telemetry import board_cli as cli
 
     out_path = tmp_path / "board.json"
 
@@ -523,7 +523,7 @@ def test_heartbeat_exit_zero_on_success(tmp_path: Path, monkeypatch: pytest.Monk
     failure. Without this test, test_heartbeat_on_failure could pass even if
     _write_failure_envelope is called unconditionally.
     """
-    from telemetry import __main__ as cli
+    from telemetry import board_cli as cli
     from telemetry.loop import PlanDoc
 
     out_path = tmp_path / "board.json"

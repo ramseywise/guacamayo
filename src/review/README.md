@@ -40,12 +40,12 @@ Conditional dimensions dispatch only when `signals.py` detects the matching sign
 | `leakage` | LK- | `is_ml_code` |
 | `contracts` | CT- | `has_sanyi_contracts` |
 
-**Adding a dimension means editing three files plus its skill**, and missing one fails at
-dispatch rather than at import: `signals.py` (`ALWAYS_ON_DIMENSIONS` /
-`CONDITIONAL_DIMENSIONS`), `driver.py` (`_DIMENSION_TO_REPORTER`), `schemas/models.py`
-(`Reporter` + `REPORTER_ID_PREFIX`), and `.claude/skills/review-<dim>/SKILL.md` — whose
-`prefix:` frontmatter must match `REPORTER_ID_PREFIX`, since the harness reads it to tell
-the agent which IDs to emit and the schema rejects anything else.
+**Adding a dimension means one registry row plus its skill.** `DIMENSIONS` in
+`schemas/models.py` holds one row per dimension (name, `Reporter`, ID prefix, activating
+signal); `signals.py`, `driver.py` and `REPORTER_ID_PREFIX` are derived from it. The other
+half is `.claude/skills/review-<dim>/SKILL.md`, whose `prefix:` frontmatter must match the
+row, since the harness reads it to tell the agent which IDs to emit and the schema rejects
+anything else. `tests/review/test_dimension_registry_agreement.py` checks the two agree.
 
 No new agent file is needed: the generic `review` harness composes with the new
 checklist automatically. `_DIMENSION_TO_AGENT_FILE` lists only dimensions that override
@@ -65,7 +65,8 @@ after the rename shows the old findings as resolved and the new ones as newly ap
 ## Package layout
 
 - `driver.py` — **pipeline owner**: `run_review(config, scan_fn)` orchestrates all stages end-to-end; `sdk_scan` is the real Agent SDK implementation; injectable `scan_fn` for testing
-- `schemas/models.py` — Pydantic models: `ReviewFinding`, `ReviewReport`, `SweepRecord`, reporter/severity/category enums, ID-prefix validation
+- `prompts.py` — what a scan agent is sent: the harness and dimension checklist, the inlined files, the findings JSON schema
+- `schemas/models.py` — the `DIMENSIONS` registry and the Pydantic models: `ReviewFinding`, `ReviewReport`, `SweepRecord`, reporter/severity/category enums, ID-prefix validation
 - `validation.py` — finding/report validators (evidence-state vs merge-impact consistency, dispatch coverage)
 - `signals.py` — regex file-signal detection → which dimensions activate (no LLM call)
 - `deduplication.py` — groups findings that make the same claim about the same place; in doubt, keeps both

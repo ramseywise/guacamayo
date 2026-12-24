@@ -172,6 +172,7 @@ def test_write_creates_the_file_and_its_folder(tmp_path: Path) -> None:
         "collected_at",
         "stages",
         "proposals",
+        "judge",
         "ledger",
         "portfolio",
         "attention",

@@ -347,7 +347,7 @@ def review_repo(
             ),
             scan_fn=scan_fn or sdk_scan,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - one repo's crash must not stop the sweep
         outcome.errors.append(f"review crashed: {type(exc).__name__}: {exc}")
         return outcome
     finally:
@@ -445,8 +445,10 @@ def _state_rows(st: RepoState) -> list[tuple[str, str]]:
         ("status", st.status if st.status == "ok" else f"**{st.status}**"),
         (
             "default",
-            f"`{st.default_branch}` @ `{(st.default_sha or '?')[:8]}` — local "
-            f"+{_count(st.local_ahead)}/−{_count(st.local_behind)}",
+            (
+                f"`{st.default_branch}` @ `{(st.default_sha or '?')[:8]}` — local "
+                f"+{_count(st.local_ahead)}/−{_count(st.local_behind)}"
+            ),
         ),
     ]
     head = f"`{st.head_branch}`"
@@ -502,8 +504,10 @@ def render_digest(
     lines = [
         f"# Portfolio sweep — {today}",
         "",
-        "Report only. Tick `[x]` to acknowledge a finding; the next sweep carries the tick "
-        "into `findings.json`. Lives in `.sounding/` — private repos' findings stay local.",
+        (
+            "Report only. Tick `[x]` to acknowledge a finding; the next sweep carries the tick "
+            "into `findings.json`. Lives in `.sounding/` — private repos' findings stay local."
+        ),
         "",
     ]
     findings = ledger["findings"]

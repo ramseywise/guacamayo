@@ -65,9 +65,8 @@ class FactsRun:
 
     Everything that reaches outside — git scan, region injection, ledger verdicts — is
     switched off by flag, so a call exercises exactly the parse -> upsert path. The
-    session source is patched at both read sites: the `__main__` guard
-    (`sessions.iter_sessions`) and factstore's module-bound name
-    (`factstore.iter_sessions`, bound at import).
+    session source is patched once, at `sessions.iter_sessions`: the `__main__` guard
+    and `ClaudeCodeTranscripts` both look it up there at call time.
     """
 
     def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,7 +80,6 @@ class FactsRun:
         """`git=True` runs the real git scan over an empty workspace — no repos, no
         network — so the caller is exercised against refresh()'s actual return shape."""
         self._monkeypatch.setattr(sessions, "iter_sessions", lambda _dir: session_list)
-        self._monkeypatch.setattr(factstore, "iter_sessions", lambda _dir: session_list)
         workspace = self.root / "workspace"
         workspace.mkdir(exist_ok=True)
         git_args = ["--workspace", str(workspace)] if git else ["--no-git"]

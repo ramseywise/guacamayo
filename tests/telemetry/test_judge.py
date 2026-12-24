@@ -319,3 +319,56 @@ def test_a_decided_finding_leaves_the_label_lists(tmp_path: Path) -> None:
     )
 
     assert loop_status.proposal_counts(root, rows)["evidence_ok"] == []
+
+
+def _decision(finding: str, outcome: str, report: str = "2026-12-24-retro-auto.md") -> str:
+    row = {
+        "action": "retro_proposal",
+        "target": {"report": report, "finding": finding},
+        "outcome": outcome,
+    }
+    return json.dumps(row) + "\n"
+
+
+def test_replay_judges_only_what_a_person_decided_and_counts_the_matches(tmp_path: Path) -> None:
+    root, log = _root(tmp_path)
+    # F1 accepted, F2 (person-only) accepted, F3b deferred: only F1 is comparable.
+    log.write_text(_decision("F1", "accepted") + _decision("F2", "accepted"))
+    with log.open("a") as fh:
+        fh.write(_decision("F3b", "deferred"))
+    backend = FakeJudge({"yes": 0.1, "no": 0.9})
+
+    judgements = retro_judge.replay(root, log, backend)
+
+    assert [(j.finding, j.label) for j in judgements] == [
+        ("F1", retro_judge.LABEL_NEEDS_FEEDBACK),
+        ("F2", retro_judge.LABEL_PERSON_ONLY),
+    ]
+    assert len(backend.orders) == 2  # F1 asked twice; F2 never asked
+    rows = _rows(log)
+    assert all(r["target"]["replay"] for r in rows if r["action"] == retro_judge.ACTION)
+    assert retro_judge.agreement(rows) == {
+        "compared": 1,
+        "agreed": 0,
+        "disagreed": ["2026-12-24-retro-auto.md F1: judge needs-feedback, person accepted"],
+        "minimum": retro_judge.MIN_AGREEMENT_SAMPLE,
+        "enough": False,
+    }
+    # A second replay has nothing left to ask.
+    assert retro_judge.replay(root, log, FakeJudge({"yes": 1.0, "no": 0.0})) == []
+
+
+def test_agreement_counts_a_rejection_the_judge_also_doubted(tmp_path: Path) -> None:
+    root, log = _root(tmp_path)
+    log.write_text(_decision("F1", "rejected"))
+    retro_judge.replay(root, log, FakeJudge({"yes": 0.2, "no": 0.8}))
+
+    result = retro_judge.agreement(_rows(log))
+
+    assert (result["compared"], result["agreed"], result["disagreed"]) == (1, 1, [])
+
+
+def test_agreement_with_no_judged_decision_compares_nothing() -> None:
+    rows = [json.loads(_decision("F1", "accepted"))]
+
+    assert retro_judge.agreement(rows)["compared"] == 0

@@ -21,17 +21,16 @@ from click.testing import CliRunner
 from review.cli import main
 from review.driver import (
     _DIMENSION_TO_REPORTER,
-    FINDINGS_SCHEMA,
     DriverConfig,
     DriverResult,
     ScanError,
     _scan_with_parse_retry,
     emit_findings_jsonl,
-    load_agent_prompt,
     merge_cluster,
     parse_scan_result,
     run_review,
 )
+from review.prompts import FINDINGS_SCHEMA, load_agent_prompt
 from review.schemas.models import (
     REPORTER_ID_PREFIX,
     Category,

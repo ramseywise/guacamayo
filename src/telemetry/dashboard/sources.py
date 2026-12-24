@@ -279,25 +279,6 @@ def _experiment_signals(experiment: Experiment) -> list[str]:
     return [clause.signal.strip().lower() for clause in parse_metric(experiment.metric)]
 
 
-def warn_unmapped_experiments(experiments: list[Experiment]) -> list[str]:
-    """Build-time check: which parsed experiments have no annotation mapping.
-
-    Returns the list of unmapped signal slugs (deduplicated, order preserved)
-    and logs one WARNING per slug so a newly added ledger experiment surfaces
-    instead of silently never appearing as an annotation. This is a warning,
-    not a failure — most ledger rows (absence/presence meta-signals) are
-    legitimately unchartable, so an unmapped signal is expected, not broken.
-    """
-    seen: dict[str, None] = {}
-    for exp in experiments:
-        for signal in _experiment_signals(exp):
-            if signal and signal not in LEDGER_METRIC_MAPPING:
-                seen.setdefault(signal, None)
-    for signal in seen:
-        log.warning("dashboard.ledger_signal_unmapped", signal=signal)
-    return list(seen)
-
-
 def parse_findings(path: Path) -> list[dict]:
     """Read review-findings JSONL, parse each line, return list of finding dicts.
 
