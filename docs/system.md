@@ -69,6 +69,15 @@ moves the same way once its due date has passed, as `failed`, or as `made-worse`
 reading moved away from its target while it was scored. It is the only change the loop applies
 unattended; every other finding stays a proposal. `uv run telemetry --recheck` scores the rows the
 archive calls `verified` again on today's data and prints what no longer holds; it writes nothing.
+When a row graduates, `--graduate` also stores its evidence in
+`.sounding/telemetry/graduation-evidence.json` (`src/telemetry/loop_evidence.py`): each signal
+before and after over windows of the same length, three such windows before the change, and
+the same signal on the repos the change did not reach. A row names the repos its change
+reaches with `scope: <repo>` in its Status cell; a row with no scope has no comparison group
+and the record says so. The facts job then runs `uv run telemetry --recheck --record`, which
+scores each graduated row again 4 and 8 weeks after it graduated and stores the result beside
+the original verdict. `uv run telemetry --loop-evidence` writes the public table,
+[loop-evidence.md](loop-evidence.md), from that record; no job writes it.
 Each job ends by writing `.sounding/telemetry/loop-status.json` (`uv run telemetry --loop-status`):
 every stage's last run, next due date and an `overdue` flag, plus the count of undecided retro proposals and the last auto-graduation.
 The same file carries one row per governed repo (sessions in the last 7 days, open sweep findings

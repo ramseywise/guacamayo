@@ -84,6 +84,8 @@ def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
         "--repo-owner": (_repo_owner, False),
         "--judge-proposals": (_run_judge_proposals, True),
         "--loop-status": (_run_loop_status, True),
+        "--loop-evidence": (_run_loop_evidence, True),
+        "--signal-docs": (_run_signal_docs, True),
         "--graduate": (_run_graduate, True),
         "--recheck": (_run_recheck, True),
         "--sweep": (_run_sweep, True),
@@ -103,8 +105,8 @@ def main() -> None:
             return
     print(
         "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
-        " | --repo-owner | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
-        " | --review-units] [options]",
+        " | --repo-owner | --loop-status | --graduate | --recheck | --loop-evidence"
+        " | --signal-docs | --judge-proposals | --parity | --review-units] [options]",
         file=sys.stderr,
     )
     raise SystemExit(2)
@@ -192,18 +194,25 @@ def _run_graduate() -> None:
         help="Fact store holding experiment_verdicts (default: librarian's, per D1)",
     )
     p.add_argument("--dry-run", action="store_true", help="Report the decisions, move nothing")
+    p.add_argument("--workspace", default="~/workspace")
+    p.add_argument(
+        "--evidence",
+        default=str(sounding / "telemetry" / "graduation-evidence.json"),
+        help="Where the before, after and comparison readings of a graduated row are kept",
+    )
     args = p.parse_args()
 
     store = Path(args.store).expanduser()
     if not store.exists():
         print(f"Graduation: skipped — fact store not found at {store}")
         return
+    today = datetime.now().astimezone().date()
     decisions = graduation.graduate(
         Path(args.ledger).expanduser(),
         Path(args.ledger_log).expanduser(),
         Path(args.actions_log).expanduser(),
         read_verdicts(store),
-        today=datetime.now().astimezone().date(),
+        today=today,
         dry_run=args.dry_run,
     )
     moved = [d for d in decisions if d.graduate]
@@ -212,6 +221,103 @@ def _run_graduate() -> None:
     for d in decisions:
         mark = verb if d.graduate else "kept"
         print(f"  {mark}: {d.row.date} {d.row.metric[:70]} — {d.reason}")
+    if moved and not args.dry_run:
+        _record_graduation_evidence(args, store, moved, today)
+
+
+def _record_graduation_evidence(args: Any, store: Path, moved: list[Any], today: Any) -> None:
+    """Store the before, after and comparison readings of each row that just graduated (#194).
+
+    The rows have already moved. A row whose evidence cannot be written is reported and
+    the command exits 1, so the scheduler logs it; the table then counts that row as
+    graduated without evidence.
+    """
+    from telemetry import loop_evidence
+
+    telemetry_dir = Path(args.actions_log).expanduser().parent
+    sources = _build_signal_sources(
+        store,
+        Path(args.workspace).expanduser(),
+        telemetry_dir / ".hook-log.jsonl",
+        telemetry_dir / ".hook-pass-log.jsonl",
+        Path(args.actions_log).expanduser(),
+    )
+    evidence_path = Path(args.evidence).expanduser()
+    failed = 0
+    for d in moved:
+        try:
+            loop_evidence.record(
+                evidence_path, loop_evidence.collect(d.row, d.verdict, sources, today)
+            )
+        except (OSError, ValueError) as exc:
+            failed += 1
+            print(f"  evidence not recorded: {d.row.date} {d.row.metric[:70]} — {exc}")
+    print(f"Graduation: evidence recorded for {len(moved) - failed} rows -> {evidence_path}")
+    if failed:
+        raise SystemExit(1)
+
+
+def _run_loop_evidence() -> None:
+    """Write `docs/loop-evidence.md` from the graduation evidence record (#194).
+
+    `--preview` prints, for each active row, the readings that would be recorded if it
+    graduated today, and writes nothing.
+    """
+    import argparse
+    from datetime import datetime
+
+    from telemetry import graduation, loop_evidence
+
+    sounding = Path(__file__).resolve().parents[2] / ".sounding"
+    p = argparse.ArgumentParser(description="Publish the evidence table for graduated rows")
+    p.add_argument("--evidence", default=str(sounding / "telemetry" / "graduation-evidence.json"))
+    p.add_argument("--actions-log", default=str(sounding / "telemetry" / "actions.jsonl"))
+    p.add_argument("--out", default=str(loop_evidence.DOC_PATH))
+    p.add_argument(
+        "--preview", action="store_true", help="Show active rows' readings; write nothing"
+    )
+    p.add_argument("--ledger", default=str(sounding / "tooling-ledger.md"))
+    p.add_argument(
+        "--store", default=str(Path("~/workspace/librarian/data/sessions.db").expanduser())
+    )
+    p.add_argument("--workspace", default="~/workspace")
+    args = p.parse_args()
+
+    today = datetime.now().astimezone().date()
+    private = {r.name for r in load_repos() if r.visibility == "private"}
+    actions_log = Path(args.actions_log).expanduser()
+    if args.preview:
+        telemetry_dir = actions_log.parent
+        sources = _build_signal_sources(
+            Path(args.store).expanduser(),
+            Path(args.workspace).expanduser(),
+            telemetry_dir / ".hook-log.jsonl",
+            telemetry_dir / ".hook-pass-log.jsonl",
+            actions_log,
+        )
+        ledger = Path(args.ledger).expanduser()
+        rows = [
+            loop_evidence.collect(row, "active, not graduated", sources, today)
+            for row in graduation.active_rows(ledger.read_text(encoding="utf-8"))
+        ]
+        print(loop_evidence.render_table(rows, private, today=today, preview=True))
+        return
+
+    rows = loop_evidence.load(Path(args.evidence).expanduser())
+    unrecorded = loop_evidence.graduated_without_evidence(rows, _read_jsonl(actions_log))
+    out = Path(args.out).expanduser()
+    out.write_text(
+        loop_evidence.render_table(rows, private, today=today, unrecorded=unrecorded),
+        encoding="utf-8",
+    )
+    print(f"Loop evidence: {len(rows)} graduated rows -> {out}")
+
+
+def _run_signal_docs() -> None:
+    """Write `docs/signals.md` from the signal registry; `--check` compares instead (#195)."""
+    from telemetry import signal_docs
+
+    raise SystemExit(signal_docs.main(sys.argv[1:]))
 
 
 def _run_recheck() -> None:
@@ -232,14 +338,23 @@ def _run_recheck() -> None:
         "--store", default=str(Path("~/workspace/librarian/data/sessions.db").expanduser())
     )
     p.add_argument("--workspace", default="~/workspace")
+    p.add_argument(
+        "--record",
+        action="store_true",
+        help="Store the 4- and 8-week rechecks of graduated rows that are due; print only those",
+    )
+    p.add_argument("--evidence", default=str(sounding / "telemetry" / "graduation-evidence.json"))
     args = p.parse_args()
 
     log_path = Path(args.ledger_log).expanduser()
     store = Path(args.store).expanduser()
+    telemetry_dir = sounding / "telemetry"
+    if args.record:
+        _record_due_rechecks(Path(args.evidence).expanduser(), store, args.workspace, telemetry_dir)
+        return
     if not log_path.exists() or not store.exists():
         print(f"Recheck: skipped — need both {log_path} and {store}")
         return
-    telemetry_dir = sounding / "telemetry"
     sources = _build_signal_sources(
         store,
         Path(args.workspace).expanduser(),
@@ -255,6 +370,39 @@ def _run_recheck() -> None:
         print(
             f"  {r.verdict or 'not scored'}: {r.date} {r.metric[:70] or r.change[:70]} — {r.evidence}"
         )
+
+
+def _record_due_rechecks(evidence: Path, store: Path, workspace: str, telemetry_dir: Path) -> None:
+    """Score and store the rechecks that are due, 4 and 8 weeks after each graduation (#194).
+
+    The sources are read only when a recheck is due, so the daily run costs nothing on
+    the other days.
+    """
+    from datetime import datetime
+
+    from telemetry import loop_evidence
+
+    today = datetime.now().astimezone().date()
+    rows = loop_evidence.load(evidence)
+    due = sum(len(loop_evidence.due_rechecks(row, today)) for row in rows)
+    if not due:
+        print(f"Recheck: none due ({len(rows)} graduated rows with evidence)")
+        return
+    if not store.exists():
+        print(f"Recheck: {due} due, skipped — fact store not found at {store}")
+        raise SystemExit(1)
+    sources = _build_signal_sources(
+        store,
+        Path(workspace).expanduser(),
+        telemetry_dir / ".hook-log.jsonl",
+        telemetry_dir / ".hook-pass-log.jsonl",
+        telemetry_dir / "actions.jsonl",
+    )
+    stored = loop_evidence.run_rechecks(evidence, sources, today)
+    print(f"Recheck: stored {len(stored)} -> {evidence}")
+    for entry, weeks in stored:
+        check = entry["rechecks"][str(weeks)]
+        print(f"  week {weeks}: {entry['date']} {entry['metric'][:70]} — {check['verdict']}")
 
 
 def _repo_owner() -> None:
@@ -540,9 +688,10 @@ def _score_verdicts(args: argparse.Namespace, store: Path) -> None:
     """Score every ledger experiment against the signal sources and append the verdicts."""
     from datetime import UTC, datetime
 
+    from telemetry import signals
     from telemetry.dashboard import parse_ledger
     from telemetry.factstore import append_verdicts
-    from telemetry.verdicts import score_metric
+    from telemetry.verdicts import parse_metric, score_metric
 
     ledger_path = Path(args.ledger).expanduser()
     ledger_log_path = Path(args.ledger_log).expanduser() if args.ledger_log else None
@@ -568,6 +717,9 @@ def _score_verdicts(args: argparse.Namespace, store: Path) -> None:
                 "metric": exp.metric,
                 "verdict": verdict.verdict,
                 "evidence": verdict.evidence,
+                # The calculation version of each signal read, so a later change of
+                # meaning shows as a break and not as a movement (#195).
+                "versions": signals.versions_text(c.signal for c in parse_metric(exp.metric)),
             }
         )
     appended = append_verdicts(verdict_rows, store, run_at)

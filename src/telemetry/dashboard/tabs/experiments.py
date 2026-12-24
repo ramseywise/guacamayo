@@ -32,6 +32,7 @@ from telemetry.dashboard.sources import (
 from telemetry.dashboard.style import (
     _truncate,
 )
+from telemetry.signals import same_calculation
 
 _STATUS_ORDER = {
     "confirmed": 0,
@@ -374,6 +375,22 @@ _TRAJECTORY_BADGE_CLASS = {
 }
 
 
+def _joiner(previous: dict[str, Any], current: dict[str, Any]) -> str:
+    """What joins two steps: an arrow, or a break where the calculation changed (#195).
+
+    Each verdict row carries the calculation version of the signals it read. Two steps
+    with different versions measured different things, so no arrow is drawn between them.
+    """
+    before, after = previous.get("versions"), current.get("versions")
+    if same_calculation(before, after):
+        return '<span class="verdict-arrow">&rarr;</span>'
+    return (
+        '<span class="verdict-break" title="calculation changed: '
+        f"{html.escape(str(before))} to {html.escape(str(after))}. "
+        'Readings on either side are not comparable.">&#8214; calculation changed &#8214;</span>'
+    )
+
+
 def _render_verdict_trajectories(verdict_rows: list[dict[str, Any]] | None) -> str:
     """Render one trajectory (date -> ordered verdict sequence) per experiment.
 
@@ -403,13 +420,17 @@ def _render_verdict_trajectories(verdict_rows: list[dict[str, Any]] | None) -> s
         """
         ordered = sorted(runs, key=lambda r: r.get("run_at") or "")
         shown = ordered[-_TRAJECTORY_MAX_STEPS:]
-        steps = '<span class="verdict-arrow">&rarr;</span>'.join(
-            f'<span class="verdict-step {_TRAJECTORY_BADGE_CLASS.get(r["verdict"], "exp-other")}" '
-            f'title="{html.escape(r.get("run_at", ""))}: '
-            f'{html.escape(_truncate(r.get("evidence", ""), _TRAJECTORY_EVIDENCE_CHARS))}">'
-            f"{html.escape(r['verdict'])}</span>"
-            for r in shown
-        )
+        steps = ""
+        for previous, r in zip([None, *shown], shown, strict=False):
+            if previous is not None:
+                steps += _joiner(previous, r)
+            steps += (
+                f'<span class="verdict-step '
+                f'{_TRAJECTORY_BADGE_CLASS.get(r["verdict"], "exp-other")}" '
+                f'title="{html.escape(r.get("run_at", ""))}: '
+                f'{html.escape(_truncate(r.get("evidence", ""), _TRAJECTORY_EVIDENCE_CHARS))}">'
+                f"{html.escape(r['verdict'])}</span>"
+            )
         if len(ordered) > len(shown):
             elided = len(ordered) - len(shown)
             steps = (

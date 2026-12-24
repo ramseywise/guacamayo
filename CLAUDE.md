@@ -66,6 +66,14 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 > overdue. Each move is a `graduate_ledger_row` row in `actions.jsonl`; `--graduate --dry-run`
 > prints every row's reason. `uv run telemetry --recheck` scores the archive's `verified` rows
 > again and changes nothing.
+> **A graduated row keeps its evidence** (#194): `--graduate` stores each moved row's before,
+> after, pre-change trend and comparison readings in
+> `.sounding/telemetry/graduation-evidence.json` (`src/telemetry/loop_evidence.py`). The
+> comparison group is the repos outside the row's `scope: <repo>` Status token; a row without
+> one states that it has none. The facts job then runs `--recheck --record`, which stores a
+> recheck 4 and 8 weeks after graduation. `uv run telemetry --loop-evidence` writes the public
+> table `docs/loop-evidence.md` and is run by hand, since no job writes a tracked file;
+> `--loop-evidence --preview` prints the readings of the active rows and writes nothing.
 > **A typed judge labels retro proposals; it decides nothing** (#182): the retro job runs
 > `uv run telemetry --judge-proposals` (`src/telemetry/judge.py`, `retro_judge.py`), which asks
 > one closed question of each undecided finding in the newest retro report (does the quoted
@@ -265,7 +273,7 @@ that stays on the diff.
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.
 
-**Signal registry.** `src/telemetry/signals.py` declares 75 signal names (38 `Signal()` entries + 37 `_UNOBSERVABLE`), 36 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
+**Signal registry.** `src/telemetry/signals.py` declares 75 signal names (38 `Signal()` entries + 37 `_UNOBSERVABLE`), 36 registered with resolvers. Each registered signal has a `Definition` in `signal_definitions.py` (what it reads, calculation, denominator, missing-data rule, rebuildable or not, calculation `version`); a test fails without one, `docs/signals.md` is rendered from it (`uv run telemetry --signal-docs`), and every verdict row stores the versions that produced it, so a streak or a trajectory breaks where a calculation changed (#195). Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
 
 ---
 

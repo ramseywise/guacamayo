@@ -52,18 +52,18 @@ class SignalSources:
     home: Path | None = None
     """The user's home, for `~/.claude/agents/`. None means user-level agents are not read."""
 
-    def since(self, start: str) -> SignalSources:
-        """Only the rows dated after `start` (YYYY-MM-DD).
+    def since(self, start: str, until: str | None = None) -> SignalSources:
+        """Only the rows dated after `start` (YYYY-MM-DD), and up to `until` when given.
 
         The start day itself is left out: a row dated that day may have come before
-        the change. Undated rows are left out too, since nothing places them after it.
+        the change. The `until` day is kept. Undated rows are left out too, since nothing
+        places them after the start.
         `branches` and repo files describe the present and have no history to cut.
         """
 
         def after(rows: list[dict[str, Any]], *columns: str) -> list[dict[str, Any]]:
-            return [
-                r for r in rows if str(next((r[c] for c in columns if r.get(c)), ""))[:10] > start
-            ]
+            dated = ((r, str(next((r[c] for c in columns if r.get(c)), ""))[:10]) for r in rows)
+            return [r for r, day in dated if day > start and (until is None or day <= until)]
 
         return replace(
             self,
@@ -77,6 +77,32 @@ class SignalSources:
             hook_pass_log=after(self.hook_pass_log, "ts"),
             actions=after(self.actions, "ts"),
         )
+
+
+@dataclass(frozen=True)
+class Definition:
+    """What one registered signal measures, stated so a reading can be checked (#195).
+
+    `version` is the calculation version. Raise it, and add a line to `changes`, whenever
+    the resolver's meaning changes: a different population, numerator, denominator or
+    threshold. A reading is stored with the version that produced it, and two readings
+    with different versions are not compared.
+    """
+
+    sources: str
+    """The events, columns or files the resolver reads."""
+    calculation: str
+    denominator: str
+    """What the value is divided by, or why it is a plain count."""
+    missing: str
+    """When the resolver returns None, and what it does with rows that lack the input."""
+    rebuildable: bool
+    """True when a past reading can be computed again from the session store alone."""
+    rebuild_note: str = ""
+    """Why not, or what a rebuild depends on. Required when `rebuildable` is False."""
+    version: int = 1
+    changes: tuple[str, ...] = ()
+    """One line per version after the first: `v2 (2026-12-24): what changed`."""
 
 
 @dataclass(frozen=True)
@@ -97,6 +123,13 @@ class Signal:
     remedy: str = ""
     snapshot: bool = False
     """True when the value describes the present, so a start date does not apply."""
+    definition: Definition | None = None
+    """Attached from `signal_definitions.DEFINITIONS`; required for a REGISTERED signal."""
+
+    @property
+    def version(self) -> int:
+        """The calculation version, or 0 for a signal that computes nothing."""
+        return self.definition.version if self.definition else 0
 
 
 def normalize(name: str) -> str:
