@@ -621,6 +621,121 @@ class _SkillTurns:
         self.current = slash.group(1) if slash else None
 
 
+# Skill runs. The same rules as librarian's session parser, split up here for the
+# complexity gate. Both write `skill_runs` to the one store, and a writer that lacked
+# it would blank the column (INSERT OR REPLACE).
+_SKILL_EXPANSION = "Base directory for this skill"
+_SLASH_COMMAND = re.compile(r"<command-name>/([\w:.-]+)</command-name>")
+
+SKILL_ORIGIN_USER = "user"
+SKILL_ORIGIN_MODEL = "model"
+
+
+def _names_skill(prompt: str, skill: str) -> bool:
+    """True when a prompt names the skill as a slash command (`/name` or `/plugin:name`)."""
+    short = re.escape(skill.rsplit(":", 1)[-1])
+    return bool(re.search(rf"(?:^|\s)/(?:[\w-]+:)?{short}(?![\w-])", prompt))
+
+
+def _failed_tool_calls(records: list[dict[str, Any]]) -> set[str]:
+    """Ids of the tool calls whose result came back as an error."""
+    failed: set[str] = set()
+    for record in records:
+        content = record.get("message", {}).get("content")
+        if record.get("type") != "user" or not isinstance(content, list):
+            continue
+        failed.update(
+            block["tool_use_id"]
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "tool_result"
+            and block.get("is_error")
+            and block.get("tool_use_id")
+        )
+    return failed
+
+
+def _skill_calls(content: object) -> Iterator[tuple[str | None, str]]:
+    """(call id, skill name) for each `Skill` tool call in an assistant message."""
+    if not isinstance(content, list):
+        return
+    for block in content:
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            name = block.get("input", {}).get("skill")
+            if block.get("name") == "Skill" and name:
+                yield block.get("id"), name
+
+
+@dataclass
+class _SkillRunCounter:
+    """Walks a transcript in order and counts skill runs by who started them."""
+
+    failed: set[str]
+    runs: dict[str, dict[str, int]] = field(default_factory=dict)
+    typed: str | None = None  # a slash command still waiting for its expansion
+    prompt: str = ""  # the human turn being answered
+    seen: set[str] = field(default_factory=set)
+
+    def add(self, name: str, origin: str) -> None:
+        counts = self.runs.setdefault(name, {SKILL_ORIGIN_USER: 0, SKILL_ORIGIN_MODEL: 0})
+        counts[origin] += 1
+
+    def human_turn(self, record: dict[str, Any]) -> None:
+        txt = _text(record.get("message", {}).get("content"))
+        if record.get("invokedSkill") or txt.lstrip().startswith(_SKILL_EXPANSION):
+            # A Skill tool call's expansion names the call it belongs to; that run is
+            # counted from the tool call itself.
+            if self.typed and not record.get("sourceToolUseID"):
+                self.add(self.typed, SKILL_ORIGIN_USER)
+            self.typed = None
+            return
+        command = _SLASH_COMMAND.search(txt)
+        if command:
+            self.typed = command.group(1)
+            return
+        if record.get("isMeta") or record.get("isCompactSummary"):
+            return
+        stripped = _TAGGED_SPAN.sub("", txt).strip()
+        if stripped:
+            self.prompt = stripped
+            self.typed = None
+
+    def assistant_turn(self, content: object) -> None:
+        for call_id, name in _skill_calls(content):
+            if call_id in self.seen or call_id in self.failed:
+                continue
+            if call_id:
+                self.seen.add(call_id)
+            named = _names_skill(self.prompt, name)
+            self.add(name, SKILL_ORIGIN_USER if named else SKILL_ORIGIN_MODEL)
+
+
+def _skill_runs(records: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Count the skills a session actually ran: {name: {"user": n, "model": n}}.
+
+    A run is one of two things in a transcript:
+      - a `Skill` tool call that did not come back as an error. It is user-started
+        when the prompt it answers names the skill as `/name`, model-started otherwise.
+      - a typed slash command (`<command-name>/name</command-name>`) followed by the
+        skill's expanded prompt. Always user-started. The expansion is what tells a
+        skill from a built-in command: `/model` and `/compact` have none.
+
+    `skill_invocations` (below, in parse_session) is not this: it matches any `/word`
+    in a prompt, so it counts file paths and skills merely mentioned.
+
+    Text inside tagged blocks (pasted content, reminders) and compaction summaries is
+    not the user's prompt, so a skill named only there counts as model-started.
+    """
+    counter = _SkillRunCounter(failed=_failed_tool_calls(records))
+    for record in records:
+        rtype = record.get("type")
+        if rtype == "user" and _is_human_turn(record):
+            counter.human_turn(record)
+        elif rtype == "assistant":
+            counter.assistant_turn(record.get("message", {}).get("content"))
+    return counter.runs
+
+
 def _skill_costs(records: list[dict[str, Any]]) -> dict[str, float]:
     """Assistant cost between a slash invocation and the next real user prompt,
     attributed to that skill."""
@@ -724,6 +839,7 @@ def parse_session(path: Path) -> dict[str, Any] | None:
         "agent_calls": len(agent_spawns),
         "agent_calls_model_set": sum(1 for a in agent_spawns if a.get("model")),
         "tool_sequence": tool_sequence,
+        "skill_runs": _skill_runs(records),
         "friction_labels": friction_labels,
         "friction_label_count": len(friction_labels),
         # Surface the session ran on (e.g. "claude-vscode"). Constant per session/CLI

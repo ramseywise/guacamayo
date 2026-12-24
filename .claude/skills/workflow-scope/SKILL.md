@@ -2,6 +2,8 @@
 name: workflow-scope
 description: "Triage orchestrator — reads a backlog issue, routes through research → plan → refine as subagents, exits when the plan is READY or reports what's blocking. One retry per stage; after that the main model resolves. Triggers on: /workflow-scope, 'scope this issue', 'triage #N', 'what does this need', 'take this to ready'."
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion
+stage: Scope
+family: workflow
 ---
 
 # /workflow-scope

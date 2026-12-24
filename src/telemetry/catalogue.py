@@ -42,7 +42,8 @@ class Entry:
 
 
 # Pipeline stage by name, used when a file's frontmatter has no `stage:`. First match wins.
-# Provisional (#184 Phase 4): the table is from the plan and has not been confirmed.
+# The workflow-* skills declare theirs (#184 Phase 4); proto-* is owned by galactus and still
+# goes by name.
 STAGES = ("Scope", "Plan", "Build", "Review")
 NO_STAGE = "No stage"
 _STAGE_BY_NAME: tuple[tuple[str, str], ...] = (

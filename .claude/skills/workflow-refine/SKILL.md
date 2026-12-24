@@ -3,6 +3,8 @@ name: workflow-refine
 description: "Batch refinement — takes backlog issues through trio triage, DoR gating, and priority sort. Reads all backlog-labeled GitHub Issues, fan-out researches each, applies PM/designer/EM framing, checks Definition of Ready, and labels passing items as ready. The bridge between /meta-retro (which produces backlog) and /workflow-plan (which scopes one ready item). Use when: 'refine backlog', 'triage issues', 'groom tickets', 'sprint plan', 'what's ready to work on', 'prioritize backlog', 'refinement pass', 'batch triage'. Aliases: /refine, /tix-groom, /sprint-plan."
 disable-model-invocation: true
 allowed-tools: Read Bash Grep Glob Agent Write Edit
+stage: Plan
+family: workflow
 ---
 
 You are running a batch refinement pass. The goal: move backlog issues to `ready` (or

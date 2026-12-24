@@ -1210,3 +1210,11 @@ def test_from_jsonl_reads_whatever_source_it_is_given(tmp_path: Path) -> None:
     assert json.loads(rows[0]["session_repos"]) == {"demo": 3}
     assert rows[0]["files_modified"] == 2
     validate_row(rows[0])
+
+
+def test_skill_runs_column_survives_the_writer_this_repo_owns(tmp_path: Path) -> None:
+    # librarian writes `skill_runs` to the same store. Rows are replaced whole, so a
+    # writer that did not carry the column blanked it on every run (2026-12-24).
+    from telemetry import factstore
+
+    assert factstore.ALL_COLUMNS["skill_runs"] is str

@@ -404,7 +404,7 @@ def render_skill_stages_region(
         "(<code>*-scope</code> and <code>*-research</code> are Scope; <code>*-plan</code>, "
         "<code>*-refine</code> and <code>proto-design</code> are Plan; <code>*-build</code>, "
         "<code>*-execute</code> and <code>proto-harden</code> are Build; <code>*-review</code> "
-        "is Review) and the family is the name's prefix. The name rule is provisional. "
+        "is Review) and the family is the name's prefix. "
         "Errors and interruptions are those of the sessions that ran a skill of the row, "
         "not of the skill alone, and a session that ran skills of two rows counts in both. "
         f"A row with fewer than {MIN_RUNS} runs shows its count only. Runs are every run "
