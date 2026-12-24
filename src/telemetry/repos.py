@@ -81,6 +81,19 @@ def load_repos(path: Path = REGISTRY_PATH) -> tuple[Repo, ...]:
     return tuple(repos)
 
 
+def load_owner(path: Path = REGISTRY_PATH) -> str:
+    """The GitHub account the governed repos live under: top-level `owner` in the registry.
+
+    Raises:
+        ValueError: the registry names no owner. A guessed account would send a `gh`
+            write to somebody else's repo, so there is no default.
+    """
+    owner = tomllib.loads(path.read_text()).get("owner")
+    if not isinstance(owner, str) or not owner.strip():
+        raise ValueError(f'{path.name}: no top-level `owner = "<github account>"`')
+    return owner.strip()
+
+
 def public_labels(visibilities: Iterable[tuple[str, str]]) -> dict[str, str]:
     """The label each repo gets on a public page, from (name, visibility) pairs.
 

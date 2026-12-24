@@ -138,6 +138,74 @@ for flag in --max-turns --max-budget-usd --disallowedTools \
 done
 rm -rf "${TMP}"
 
+# A spawn may write its own output and nothing git tracks or would track (#190). The
+# output is under .sounding/, git-ignored, so a clean spawn leaves `git status` as it was.
+git_repo() {
+    printf '.sounding/\nlogs/\ndata/\n' > "${REPO}/.gitignore"
+    mkdir -p "${REPO}/docs"
+    echo readme > "${REPO}/README.md"
+    echo board > "${REPO}/docs/dashboard.html"
+    git -C "${REPO}" init -q
+    git -C "${REPO}" add -A
+    git -C "${REPO}" -c user.name=t -c user.email=t@example.com commit -qm init
+}
+setup
+git_repo
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'"
+tick; code=$?
+check "clean spawn in a git checkout: acted" acted "$(last outcome)"
+check "clean spawn in a git checkout: exit 0" 0 "${code}"
+rm -rf "${TMP}"
+
+setup
+git_repo
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; echo edited >> '${REPO}/README.md'"
+tick; code=$?
+check "spawn edits a tracked file: outcome is failed" failed "$(last outcome)"
+check "spawn edits a tracked file: reason names the file" yes \
+    "$(last reason | grep -q 'working tree changed during the spawn: .*README.md' && echo yes || echo no)"
+check "spawn edits a tracked file: tick fails" 1 "${code}"
+check "spawn edits a tracked file: no success stamp" no "$(exists "${STAMP}")"
+rm -rf "${TMP}"
+
+setup
+git_repo
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; echo new > '${REPO}/scripts-new.sh'"
+tick
+check "spawn adds an untracked file: outcome is failed" failed "$(last outcome)"
+rm -rf "${TMP}"
+
+setup
+git_repo
+echo dirty >> "${REPO}/README.md"
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; echo more >> '${REPO}/README.md'"
+tick
+check "spawn edits an already-modified file: outcome is failed" failed "$(last outcome)"
+rm -rf "${TMP}"
+
+setup
+git_repo
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; cd '${REPO}' && \
+git -c user.name=t -c user.email=t@example.com commit -qm sneaky --allow-empty"
+tick
+check "spawn commits: outcome is failed" failed "$(last outcome)"
+rm -rf "${TMP}"
+
+setup
+git_repo
+echo dirty >> "${REPO}/README.md"
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; mkdir -p '${REPO}/data'; echo refreshed > '${REPO}/data/dashboard.html'"
+tick
+check "a dirty tree before the spawn, and a refreshed local page, are not failures" acted "$(last outcome)"
+rm -rf "${TMP}"
+
+setup
+git_repo
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'; echo real > '${REPO}/docs/dashboard.html'"
+tick
+check "spawn rewrites the tracked sample page: outcome is failed" failed "$(last outcome)"
+rm -rf "${TMP}"
+
 # No `claude -p` call in the script may bypass run_skill, where the bounds live.
 # shellcheck disable=SC2016  # ${bin} is the script's text, matched literally
 check "one claude -p call site, inside run_skill" 1 \

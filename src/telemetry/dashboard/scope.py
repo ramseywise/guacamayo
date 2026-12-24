@@ -14,11 +14,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from telemetry.catalogue import OTHER, primary_repo, sessions_by_repo
+from telemetry.catalogue import OTHER, primary_repo, sessions_by_repo, skill_runs
 from telemetry.dashboard.series import (
     GROUP_NO_EDITS,
     GROUP_TOOLING,
     _work_sessions,
+    session_group,
     session_groups,
 )
 from telemetry.factstore import read_all
@@ -74,6 +75,11 @@ def render_scope_line(
         label = "Other (no registered repo)" if name == OTHER else labels[name]
         parts.append(f"{html.escape(label)} {count:,} ({recent[name]:,})")
     groups = session_groups(everything)
+    # A session that changed no file is not always idle: wake, insights and review runs
+    # edit nothing. Counted here so the size of that group is not read as empty sessions.
+    ran_skill = sum(
+        1 for row in everything if session_group(row) == GROUP_NO_EDITS and skill_runs(row)
+    )
     refreshed = f" Refreshed {html.escape(today)}." if today else ""
     return (
         '<p class="card-note scope-line"><b>Scope:</b> '
@@ -81,7 +87,7 @@ def render_scope_line(
         f"{html.escape(newest)} across {len(repos)} registered repos and Other, "
         f"{sum(recent.values()):,} in the last {RECENT_DAYS} days (in brackets). "
         f"{' \u00b7 '.join(parts)}. Sessions not counted in any tile: "
-        f"{groups[GROUP_NO_EDITS]:,} with no edits, "
+        f"{groups[GROUP_NO_EDITS]:,} with no edits ({ran_skill:,} of them ran a skill), "
         f"{groups[GROUP_TOOLING]:,} with config-only edits.{refreshed} "
         f"{html.escape(tail)}</p>"
     )

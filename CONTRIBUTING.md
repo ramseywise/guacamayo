@@ -60,6 +60,19 @@ The repository is under the [MIT licence](LICENSE), and contributions are accept
 The wake and handover sequence began as Puffin, a shared experiment credited under "Origin"
 in the README.
 
-## Conduct and security
+## Conduct
 
-See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and [SECURITY.md](SECURITY.md).
+This project follows the [Contributor Covenant, version 2.1](https://www.contributor-covenant.org/version/2/1/code_of_conduct/)
+in issues, pull requests and discussions. Be respectful, disagree with ideas and not with
+people, and do not publish anyone's private information.
+
+To report someone's behaviour, contact the maintainer
+([@ramseywise](https://github.com/ramseywise)) privately, using the contact details on
+that GitHub profile. Do not open a public issue for a conduct report. Reports are kept
+confidential.
+
+## Security
+
+Report a vulnerability privately through
+[GitHub's security advisories](https://github.com/ramseywise/guacamayo/security/advisories/new),
+not in a public issue.

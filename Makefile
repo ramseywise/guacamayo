@@ -1,6 +1,6 @@
 -include ~/.claude/Makefile.common
 
-.PHONY: help lint test install review-lint review-test hygiene hygiene-dry hygiene-apply clean-worktrees gate dead-code demo
+.PHONY: help lint test install review-lint review-test hygiene hygiene-dry hygiene-apply clean-worktrees gate dead-code demo sample
 
 help:  ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -43,6 +43,9 @@ gate:  ## Complexity baseline + Markdown links + types (exit 0 clean, 1 findings
 
 demo:  ## Build a sample dashboard from made-up sessions (no API key, no other repo)
 	uv run python scripts/make_demo.py
+
+sample:  ## Rebuild the tracked sample page, docs/dashboard.html, from made-up sessions
+	uv run python scripts/make_demo.py --publish
 
 dead-code:  ## Report possibly unused code (vulture). A report, never a gate
 	-uvx vulture src --min-confidence 60

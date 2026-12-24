@@ -111,11 +111,15 @@ NULLABLE_COLUMNS: dict[str, type] = {
     "errors_tool": int,
     "errors_unknown": int,
     "bash_antipatterns": int,
-    # Agent fan-out and tool order. librarian writes the same three columns to the same
+    # Agent fan-out, tool order and skill runs. librarian writes the same four columns to the same
     # store with INSERT OR REPLACE, so a copy that lacked them would blank them.
     "agent_calls": int,
     "agent_calls_model_set": int,  # of those, calls passing an explicit `model`
     "tool_sequence": str,  # JSON list of steps in call order; Bash as `Bash:git add`
+    # {skill: {"user": n, "model": n}}: every run and who started it. "{}" means the
+    # transcript was read and no skill ran; NULL means it was never read for this.
+    # librarian writes the same column; counts are complete from catalogue.SKILL_RUNS_SINCE.
+    "skill_runs": str,
 }
 
 # `attributionAgent` (the subagent-type name) is emitted only by CLI 2.1.201+.

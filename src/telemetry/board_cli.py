@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from telemetry.errors import EmptyInputError
-from telemetry.repos import load_repos
+from telemetry.repos import load_owner, load_repos
 
 # Every governed repo, from repos.toml — the one list (see telemetry/repos.py). A repo
 # missing from a checker's private copy would be silently unchecked.
@@ -35,7 +35,7 @@ def _gh_failed(kind: str, repo: str, why: str) -> list[dict[str, Any]]:
 
 
 def _gh_list(
-    kind: str, repo: str, owner: str, state: str, fields: str, limit: int = _GH_LIST_LIMIT
+    kind: str, repo: str, owner: str | None, state: str, fields: str, limit: int = _GH_LIST_LIMIT
 ) -> list[dict[str, Any]]:
     """Run `gh <kind> list` for one repo and return the parsed rows.
 
@@ -49,6 +49,7 @@ def _gh_list(
 
     if not shutil.which("gh"):
         return _gh_failed(kind, repo, "gh not installed")
+    owner = owner or load_owner()
     try:
         out = subprocess.run(
             [
@@ -86,7 +87,7 @@ def _gh_list(
     return payload
 
 
-def _fetch_issues_with_bodies(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
+def _fetch_issues_with_bodies(repo: str, owner: str | None = None) -> list[dict[str, Any]]:
     """Open issues including `body`, which `loop.collect_issues` does not request.
 
     Separate call rather than widening loop's `--json` set: that function feeds the
@@ -106,7 +107,7 @@ def _fetch_issues_with_bodies(repo: str, owner: str = "ramseywise") -> list[dict
     ]
 
 
-def _fetch_open_prs(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
+def _fetch_open_prs(repo: str, owner: str | None = None) -> list[dict[str, Any]]:
     """Open PRs with title + body, for resolving `in-review` against real PRs."""
     return [
         {
@@ -120,7 +121,7 @@ def _fetch_open_prs(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]
     ]
 
 
-def _fetch_prs_for_board(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
+def _fetch_prs_for_board(repo: str, owner: str | None = None) -> list[dict[str, Any]]:
     """All PRs (open + merged) for board column derivation.
 
     Unlike `_fetch_open_prs` (which feeds `--consistency`), this fetches `--state all`
@@ -393,7 +394,7 @@ def _run_board() -> None:
                 else:
                     try:
                         probe = subprocess.run(
-                            ["gh", "repo", "view", f"ramseywise/{repo}"],
+                            ["gh", "repo", "view", f"{load_owner()}/{repo}"],
                             capture_output=True,
                             text=True,
                             timeout=15,
@@ -418,7 +419,7 @@ def _run_board() -> None:
                 else:
                     try:
                         probe = subprocess.run(
-                            ["gh", "repo", "view", f"ramseywise/{repo}"],
+                            ["gh", "repo", "view", f"{load_owner()}/{repo}"],
                             capture_output=True,
                             text=True,
                             timeout=15,

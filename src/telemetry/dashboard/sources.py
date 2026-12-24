@@ -327,7 +327,6 @@ KNOWN_HOOKS = (
     "memory_duplication_guard",
     "memory_route_guard",
     "pip_guard",
-    "review-verdict-gate",
     "risky_git_guard",
     "secrets_scan",
     "task_complete_check",

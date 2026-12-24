@@ -36,6 +36,7 @@ import structlog
 
 from telemetry.board import ProposedAction
 from telemetry.consistency import _CLOSES_RE, BranchFact
+from telemetry.repos import load_owner
 
 log = structlog.get_logger(__name__)
 
@@ -249,7 +250,7 @@ def auto_close_merged(
     branch_facts: list[BranchFact],
     prs: list[dict[str, Any]],
     *,
-    owner: str = "ramseywise",
+    owner: str | None = None,
     dry_run: bool = False,
     actions_log: Path = _DEFAULT_ACTIONS_LOG,
 ) -> dict[str, Any]:
@@ -368,7 +369,7 @@ def auto_close_merged(
                 "close",
                 str(issue_num),
                 "--repo",
-                f"{owner}/{repo}",
+                f"{owner or load_owner()}/{repo}",
                 "--comment",
                 comment,
             ],
@@ -431,7 +432,7 @@ def auto_fix_label(
     proposal: ProposedAction,
     current_labels: list[str],
     *,
-    owner: str = "ramseywise",
+    owner: str | None = None,
     dry_run: bool = False,
     actions_log: Path = _DEFAULT_ACTIONS_LOG,
 ) -> dict[str, Any]:
@@ -510,7 +511,7 @@ def auto_fix_label(
                     "edit",
                     str(issue_num),
                     "--repo",
-                    f"{owner}/{repo}",
+                    f"{owner or load_owner()}/{repo}",
                     "--remove-label",
                     label,
                 ],
@@ -613,7 +614,7 @@ def run_eligible_actions(
     prs: list[dict[str, Any]],
     records: list[Any] | None = None,
     *,
-    owner: str = "ramseywise",
+    owner: str | None = None,
     dry_run: bool = False,
     actions_log: Path = _DEFAULT_ACTIONS_LOG,
 ) -> list[dict[str, Any]]:

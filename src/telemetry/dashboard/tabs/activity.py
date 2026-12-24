@@ -25,6 +25,7 @@ from telemetry.catalogue import (
     NO_STAGE,
     OTHER,
     SKILL,
+    SKILL_RUNS_SINCE,
     STAGES,
     Entry,
     Usage,
@@ -350,9 +351,10 @@ def _stage_table(rows: list[dict[str, Any]], entries: tuple[Entry, ...], since: 
             body += f'{head}<td colspan="4">not enough runs to compare</td></tr>'
             continue
         errors = sum(int(r.get("tool_error_count") or 0) for r in sessions)
+        cost = _fmt_value(group["cost"], "cost") if group["cost"] else "not attributed"
         stops = sum(int(r.get("user_interruptions") or 0) for r in sessions)
         body += (
-            f"{head}<td>{_fmt_value(group['cost'], 'cost')}</td><td>{len(sessions):,}</td>"
+            f"{head}<td>{cost}</td><td>{len(sessions):,}</td>"
             f"<td>{errors / len(sessions):.1f}</td><td>{stops / len(sessions):.2f}</td></tr>"
         )
     note = (
@@ -402,11 +404,14 @@ def render_skill_stages_region(
         "(<code>*-scope</code> and <code>*-research</code> are Scope; <code>*-plan</code>, "
         "<code>*-refine</code> and <code>proto-design</code> are Plan; <code>*-build</code>, "
         "<code>*-execute</code> and <code>proto-harden</code> are Build; <code>*-review</code> "
-        "is Review) and the family is the name's prefix. The name rule is provisional. "
+        "is Review) and the family is the name's prefix. "
         "Errors and interruptions are those of the sessions that ran a skill of the row, "
         "not of the skill alone, and a session that ran skills of two rows counts in both. "
-        f"A row with fewer than {MIN_RUNS} runs shows its count only. Review findings are "
-        "not recorded per skill run and have no column.</p>"
+        f"A row with fewer than {MIN_RUNS} runs shows its count only. Runs are every run "
+        f"of a skill, typed or started by the model, from {SKILL_RUNS_SINCE}; before that "
+        "date only typed slash commands were recorded, so earlier counts are low. Cost is "
+        "the cost of the typed runs alone. Review findings are not recorded per skill run "
+        "and have no column.</p>"
         f'<div class="win-toggle" role="group" aria-label="Time window">{buttons}</div>'
         f"{panels}</div>"
     )

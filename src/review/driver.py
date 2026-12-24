@@ -940,8 +940,14 @@ async def _run_review_async(
     # --- Stage 4b: branch attribution join ---
     # Applied once after dedup so every merged finding carries an attribution field.
     # One git diff call + one git rev-list call for the whole sweep.
+    # The base is the one scope detection used, local main included, so the file set and
+    # the verdict are computed against the same commit (#190). A local base is safe here:
+    # a `pre_existing` finding on a reviewed file is re-marked `unknown` just below.
     merged_findings = _keep_reviewed_files_in_verdict(
-        attribute_findings(merged_findings, config.repo), files
+        attribute_findings(
+            merged_findings, config.repo, resolve_base_ref(config.repo, include_local=True)
+        ),
+        files,
     )
 
     # --- Stage 5: fingerprint + sweep persistence ---

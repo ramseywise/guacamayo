@@ -42,7 +42,8 @@ class Entry:
 
 
 # Pipeline stage by name, used when a file's frontmatter has no `stage:`. First match wins.
-# Provisional (#184 Phase 4): the table is from the plan and has not been confirmed.
+# The workflow-* skills declare theirs (#184 Phase 4); proto-* is owned by galactus and still
+# goes by name.
 STAGES = ("Scope", "Plan", "Build", "Review")
 NO_STAGE = "No stage"
 _STAGE_BY_NAME: tuple[tuple[str, str], ...] = (
@@ -85,6 +86,7 @@ def _declared(path: Path) -> dict[str, str]:
 # Identity and meta skills are left out: counting them once inflated the figure from
 # 4.9% to 36% (feedback-log 2026-08-20, C5). The proto-* family and workflow-build joined
 # on 2026-12-24 (#184): galactus work runs through them, and was scored as no guardrail.
+# The metric reads `skill_runs` (below), so a skill the model started counts too.
 GUARDRAIL_SKILLS = frozenset(
     {
         "workflow-execute",
@@ -104,7 +106,7 @@ def is_guardrail_skill(name: str) -> bool:
 
 @dataclass(frozen=True)
 class Usage:
-    """Runs of one name in the store."""
+    """Runs of one name in the store. `cost` is 0.0 when no run had cost attributed to it."""
 
     runs: int
     cost: float
@@ -213,22 +215,53 @@ def _loads(raw: Any, default: Any) -> Any:
     return value if isinstance(value, type(default)) else default
 
 
+# Runs per skill are complete from this date: librarian's sync fills `skill_runs` from the
+# transcripts it still has (librarian #230). Before it, and in a store without the column,
+# the only record of a skill is `skill_costs`, which sees typed slash commands alone.
+SKILL_RUNS_SINCE = "2026-11-25"
+
+
+def skill_runs(row: dict[str, Any]) -> dict[str, int]:
+    """Runs per skill name in one session.
+
+    `skill_runs` counts every run, typed or started by the model. Where the column is NULL
+    or absent the session falls back to `skill_costs`: one run per name that carries cost,
+    which misses every skill the model started. A name with cost and no counted run (a
+    built-in command such as `/model`) keeps its one run, so its cost stays on the page.
+    """
+    costed = dict.fromkeys(_loads(row.get("skill_costs"), {}), 1)
+    raw = row.get("skill_runs")
+    if raw is None:
+        return costed
+    counted = {
+        str(name): _as_int(by.get("user")) + _as_int(by.get("model"))
+        for name, by in _loads(raw, {}).items()
+        if isinstance(by, dict)
+    }
+    return {**costed, **{name: n for name, n in counted.items() if n > 0}}
+
+
 def skill_usage(
     rows: Iterable[dict[str, Any]],
     since: str | None = None,
     aliases: dict[str, str] | None = None,
 ) -> dict[str, Usage]:
-    """Runs, cost and last run per skill name, from each session's `skill_costs`."""
+    """Runs, cost and last run per skill name.
+
+    Runs come from `skill_runs` (see there); cost comes from `skill_costs`, which attributes
+    cost to typed slash commands only, so a skill can have runs and no cost.
+    """
     aliases = aliases or {}
     acc: dict[str, list[Any]] = {}
     for row in rows:
         day = str(row.get("date") or "")
         if since and day < since:
             continue
-        for name, cost in _loads(row.get("skill_costs"), {}).items():
+        costs = _loads(row.get("skill_costs"), {})
+        for name, runs in skill_runs(row).items():
             entry = acc.setdefault(aliases.get(name, name), [0, 0.0, ""])
-            entry[0] += 1
-            entry[1] += float(cost or 0)
+            entry[0] += runs
+            entry[1] += float(costs.get(name) or 0)
             entry[2] = max(entry[2], day)
     return {name: Usage(*vals) for name, vals in acc.items()}
 

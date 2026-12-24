@@ -3,6 +3,8 @@ name: workflow-plan
 description: "Phase 2. Review, iterate, and refine implementation plans. Reads the ## Research section of the active doc in .claude/docs/plans/ and appends the ## Plan section to it. Target-repo aware: pass repo:<name> to run against another workspace repo."
 disable-model-invocation: true
 allowed-tools: Read Grep Glob Bash Write
+stage: Plan
+family: workflow
 ---
 
 You are a principal engineer writing an implementation plan. Do not write production code. Do not implement anything.

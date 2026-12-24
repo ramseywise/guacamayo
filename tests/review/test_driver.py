@@ -33,6 +33,7 @@ from review.driver import (
 from review.prompts import FINDINGS_SCHEMA, load_agent_prompt
 from review.schemas.models import (
     REPORTER_ID_PREFIX,
+    Attribution,
     Category,
     Claim,
     CommentType,
@@ -825,6 +826,51 @@ class TestTypedReport:
             tmp_path, {"correctness": [make_finding_dict("CR-001", merge_impact="blocker")]}
         )
         assert result.merge_decision == MergeDecision.REQUEST_CHANGES
+
+
+class TestAttributionBase:
+    def test_attribution_uses_the_local_base_that_scope_used(self, tmp_path: Path) -> None:
+        """A checkout with no remote: scope falls back to local main, and so must attribution.
+
+        Before #190 the file set came from the local base while every finding was
+        ``unknown``, so the verdict and the files it was computed over disagreed.
+        """
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                cwd=tmp_path,
+                check=True,
+                capture_output=True,
+            )
+
+        git("init", "-q", "-b", "main")
+        git("add", "foo.py", "other.py")
+        git("commit", "-qm", "base")
+        git("checkout", "-qb", "feature")
+        (tmp_path / "foo.py").write_text("y = 2\n" + "x = 1\n" * 30)
+        git("commit", "-qam", "change foo")
+
+        config = DriverConfig(
+            repo=tmp_path, reviews_dir=tmp_path / "reviews", save_sweep=False, model="haiku"
+        )
+        config.agents_dir = tmp_path / "agents"
+        config.agents_dir.mkdir()
+        result = run_review(
+            config,
+            scan_fn=make_fake_scan(
+                {
+                    "correctness": [
+                        make_finding_dict("CR-001", path="foo.py", title="On the new line"),
+                        make_finding_dict("CR-002", path="other.py", title="Outside the change"),
+                    ]
+                }
+            ),
+        )
+
+        by_path = {f.location.files[0].path: f.attribution for f in result.findings}
+        assert by_path["foo.py"] == Attribution.INTRODUCED
+        assert by_path["other.py"] == Attribution.PRE_EXISTING
 
 
 # ---------------------------------------------------------------------------

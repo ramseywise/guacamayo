@@ -40,7 +40,8 @@ only what the "what the page takes" table below allows.
 | `repos.toml` | guacamayo | hand-edited | Public |
 | `.sounding/queue.md` | guacamayo | `/meta-dream` | Public |
 | `.sounding/refs` | guacamayo | `/meta-dream` | Public |
-| `docs/dashboard.html` | guacamayo | `telemetry --facts` | Public, built from non-public data |
+| `docs/dashboard.html` | guacamayo | `make sample` | Public, built from made-up sessions |
+| `data/dashboard.html` | guacamayo | `telemetry --facts` | Private, built from the sources below |
 
 ## Ownership rules
 
@@ -55,9 +56,14 @@ only what the "what the page takes" table below allows.
 
 ## What the page takes
 
-`docs/dashboard.html` is the one public file built from non-public data. The table is the
-prose form of the dashboard's `sources` in `src/telemetry/datasets.py`; a test checks
-that the two agree.
+No tracked file is built from non-public data. `docs/dashboard.html` is the page layout
+filled with numbers from made-up sessions (`make sample`). The page built from the real
+store is `data/dashboard.html`, which is git-ignored; `telemetry --facts` makes it from the
+layout and never writes the tracked file.
+
+The local page is still the one that gets shown to other people, so it declares what it
+takes from each source. The table is the prose form of the dashboard's `sources` in
+`src/telemetry/datasets.py`; a test checks that the two agree.
 
 | Source | Takes | What is shown |
 |--------|-------|---------------|
@@ -116,7 +122,9 @@ does one thing: it keeps a private repo off the page. It does not look for perso
 
 Workspace totals (commits, lines, PRs summed over all repos) include private repos. They
 name no repo. `test_tracked_dashboard_does_not_name_a_private_repo` reads the committed
-page and fails if a private repo's name appears anywhere in it.
+page and fails if a private repo's name appears anywhere in it, and
+`test_tracked_dashboard_is_the_sample_page` fails if it is not the sample.
 
-Versions of `docs/dashboard.html` committed before 2026-12-23 contain a private repo's
-cost and commit figures. They remain in git history.
+Versions of `docs/dashboard.html` committed before 2026-12-24 were built from real
+sessions, and those before 2026-12-23 contain a private repo's cost and commit figures.
+They remain in git history.

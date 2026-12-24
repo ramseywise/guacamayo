@@ -2,6 +2,8 @@
 name: workflow-build
 description: "Build orchestrator — takes a READY plan doc through execute → review → fix loop until approved or escalated. Chains build-scout agents for each stage. Triggers on: /workflow-build, 'build this', 'ship #N', 'execute and review'."
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion
+stage: Build
+family: workflow
 ---
 
 # /workflow-build

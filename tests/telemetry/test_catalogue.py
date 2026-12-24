@@ -16,6 +16,7 @@ from telemetry.catalogue import (
     missing_clones,
     primary_repo,
     sessions_by_repo,
+    skill_runs,
     skill_usage,
 )
 from telemetry.dashboard.scope import render_scope_line
@@ -162,6 +163,40 @@ def test_skill_usage_folds_aliases_and_keeps_the_last_run() -> None:
     assert "wake" not in used
 
 
+def test_skill_usage_counts_every_run_where_the_store_recorded_them() -> None:
+    rows = [
+        # Runs recorded: three review runs the model started, none with cost attributed.
+        {
+            "date": "2026-12-01",
+            "skill_costs": "{}",
+            "skill_runs": json.dumps({"proto-review": {"user": 0, "model": 3}}),
+        },
+        # A typed run carries cost; a built-in command has cost and no counted run.
+        {
+            "date": "2026-12-02",
+            "skill_costs": json.dumps({"proto-review": 4.0, "model": 1.0}),
+            "skill_runs": json.dumps({"proto-review": {"user": 1, "model": 1}}),
+        },
+        # The transcript was read and no skill ran.
+        {"date": "2026-12-03", "skill_costs": "{}", "skill_runs": "{}"},
+        # Runs unknown: fall back to one run per name with cost.
+        {
+            "date": "2026-10-01",
+            "skill_costs": json.dumps({"proto-review": 2.0}),
+            "skill_runs": None,
+        },
+    ]
+
+    used = skill_usage(rows)
+
+    assert (used["proto-review"].runs, used["proto-review"].cost) == (6, 6.0)
+    assert (used["model"].runs, used["model"].cost) == (1, 1.0)
+    assert skill_runs(rows[0]) == {"proto-review": 3}
+    assert skill_runs(rows[2]) == {}
+    assert skill_runs({"skill_costs": json.dumps({"plan": 1.0})}) == {"plan": 1}
+    assert skill_runs({"skill_runs": "not json", "skill_costs": None}) == {}
+
+
 def test_agent_usage_counts_spawns_and_takes_cost_from_child_rows_in_any_order() -> None:
     child = {
         "date": "2026-07-02",
@@ -288,7 +323,7 @@ def test_the_scope_line_counts_every_work_session_once(tmp_path: Path) -> None:
 
     assert "3 work sessions from 2026-07-01 to 2026-09-02 across 2 registered repos" in line
     assert "2 in the last 30 days" in line
-    assert "1 with no edits, 0 with config-only edits" in line
+    assert "1 with no edits (0 of them ran a skill), 0 with config-only edits" in line
     assert "a 1 (0)" in line
     assert "private repo 1 (1)" in line
     assert "Other (no registered repo) 1 (1)" in line

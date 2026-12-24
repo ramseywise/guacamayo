@@ -1,6 +1,6 @@
 """Markers and the safe write for the dashboard page.
 
-Every auto-refreshed region in `docs/dashboard.html` sits between a pair of HTML
+Every auto-refreshed region of the page (`docs/dashboard.html` is its layout) sits between a pair of HTML
 comments. This module owns the marker names and the two functions that write
 between them; it renders nothing itself.
 """

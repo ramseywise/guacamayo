@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 from telemetry.board_cli import _run_board, _run_consistency
 from telemetry.errors import EmptyInputError
 from telemetry.log_config import configure_logging
-from telemetry.repos import load_repos, publishable
+from telemetry.repos import load_owner, load_repos, publishable
 
 
 def _assert_store_fresh(store: Path, days: int = 30) -> None:
@@ -81,6 +81,7 @@ def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
         "--consistency": (_run_consistency, True),
         "--board": (_run_board, True),
         "--list-repos": (_list_repos, False),
+        "--repo-owner": (_repo_owner, False),
         "--judge-proposals": (_run_judge_proposals, True),
         "--loop-status": (_run_loop_status, True),
         "--graduate": (_run_graduate, True),
@@ -102,7 +103,7 @@ def main() -> None:
             return
     print(
         "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
-        " | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
+        " | --repo-owner | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
         " | --review-units] [options]",
         file=sys.stderr,
     )
@@ -256,6 +257,11 @@ def _run_recheck() -> None:
         )
 
 
+def _repo_owner() -> None:
+    """Print the GitHub account the governed repos live under, for bash callers."""
+    print(load_owner())
+
+
 def _list_repos() -> None:
     """Print `name<TAB>path` per governed repo, for bash callers (hygiene.sh)."""
     for repo in load_repos():
@@ -398,14 +404,23 @@ def _facts_parser(repo_root: Path) -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--context-dashboard",
-        default=str(repo_root / "docs" / "dashboard.html"),
+        default=str(repo_root / "data" / "dashboard.html"),
         help=(
-            "Path to the shared dashboard.html for region injection. "
+            "Path to the page to fill: git-ignored, made from --layout when it is missing "
+            "or the layout has changed. "
             "Telemetry injects only the regions it owns (REVIEW-FINDINGS, "
             "EXPERIMENTS-LIFECYCLE, LOOP-CLOSURE, INPUT-TOKENS, SKILL-ECONOMICS, "
             "TOOL-TRENDS, FRICTION-REGROUP, SKILL-EVALS, LOOP); all other regions "
             "and hand-written "
             "content are left untouched."
+        ),
+    )
+    p.add_argument(
+        "--layout",
+        default=str(repo_root / "docs" / "dashboard.html"),
+        help=(
+            "The tracked page layout. It holds sample numbers (`make sample`) and is "
+            "never written by this command."
         ),
     )
     p.add_argument("--stale-days", type=int, default=3)
@@ -602,8 +617,11 @@ def _inject_dashboard(
         render_regions,
     )
     from telemetry.dashboard.registry import RegionInputs, build_renderers
+    from telemetry.layout import seed_page
 
     ctx_path = Path(args.context_dashboard).expanduser()
+    if seed_page(Path(args.layout).expanduser(), ctx_path):
+        print(f"Page made from the layout: {ctx_path}", flush=True)
     if not ctx_path.exists():
         print(f"dashboard not found, skipping injection: {ctx_path}", flush=True)
         return {}

@@ -31,4 +31,4 @@ logs/
 # Mobile mirror of ~/.claude/refs (stack conventions).
 !.sounding/refs/
 !.sounding/refs/**
-# dashboard moved to docs/dashboard.html (GUA-164); no longer in .sounding/
+# the real dashboard is data/dashboard.html (ignored with data/); docs/dashboard.html is the sample

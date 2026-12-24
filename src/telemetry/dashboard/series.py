@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from telemetry.catalogue import is_guardrail_skill
+from telemetry.catalogue import is_guardrail_skill, skill_runs
 from telemetry.factstore import (
     read_all,
 )
@@ -281,11 +281,7 @@ def _execution_skill_compliance_pct(bucket: _Bucket) -> float | None:
     exec_rows = [r for r in bucket if r.get("session_intent") == "execution"]
     if not exec_rows:
         return None
-    with_skills = sum(
-        1
-        for r in exec_rows
-        if any(is_guardrail_skill(n) for n in json.loads(r.get("skill_costs") or "{}"))
-    )
+    with_skills = sum(1 for r in exec_rows if any(is_guardrail_skill(n) for n in skill_runs(r)))
     return round(100 * with_skills / len(exec_rows), 2)
 
 

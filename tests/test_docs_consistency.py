@@ -17,7 +17,6 @@ from telemetry import signals
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS = [
     "README.md",
-    "AGENTS.md",
     "CLAUDE.md",
     "src/telemetry/README.md",
     "docs/architecture/overview.md",
@@ -44,7 +43,6 @@ _CLAIMS: list[tuple[str, str, int]] = [
 # check passes on a doc it no longer reads anything from.
 _STATED: dict[str, set[str]] = {
     "README.md": set(),
-    "AGENTS.md": {"declared", "registered"},
     "CLAUDE.md": {"declared", "registered", "unobservable", "entries"},
     "src/telemetry/README.md": {"declared", "registered", "needs-collection", "unobservable"},
     "docs/architecture/overview.md": {
@@ -110,7 +108,7 @@ def test_the_count_checks_can_fail() -> None:
     ]
 
 
-@pytest.mark.parametrize("doc", ["README.md", "AGENTS.md", "src/telemetry/README.md"])
+@pytest.mark.parametrize("doc", ["README.md", "CONTRIBUTING.md", "src/telemetry/README.md"])
 def test_relative_markdown_links_resolve(doc: str) -> None:
     path = REPO_ROOT / doc
     targets = re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", path.read_text())
@@ -123,5 +121,5 @@ def test_relative_markdown_links_resolve(doc: str) -> None:
 
 
 def test_docs_do_not_name_the_retired_dashboard_path() -> None:
-    for doc in ["AGENTS.md", "src/telemetry/README.md"]:
+    for doc in ["README.md", "src/telemetry/README.md"]:
         assert "context-dashboard.html" not in (REPO_ROOT / doc).read_text(), doc

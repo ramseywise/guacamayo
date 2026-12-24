@@ -51,6 +51,12 @@ BOARD_PATH = REPO_ROOT / ".sounding" / "telemetry" / "board.json"
 # takes the most recently changed and the rest wait for the next sweep.
 MAX_REVIEW_FILES = 40
 
+# Spend ceiling for one sweep, across every repo. The driver caps each SDK query, but
+# 12 dimensions over 7 repos had no total (#190). Checked between repos: the repo that
+# crosses the line finishes, the ones after it are skipped and wait for the next sweep.
+# The 2026-12-22 sweep spent $10.20 over 54 queries, so this is about four of those.
+MAX_SWEEP_BUDGET_USD = 40.0
+
 _SKIP_NAMES = frozenset(
     {"uv.lock", "poetry.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock"}
 )
@@ -283,6 +289,9 @@ class ReviewOutcome:
     errors: list[str] = field(default_factory=list)
     completed: bool = False
     skipped_reason: str | None = None
+    # What the SDK reported spending on this repo's review; a query that reported no
+    # cost counts as 0.
+    cost_usd: float = 0.0
 
 
 def _finding_dict(f: SweepFinding) -> dict[str, Any]:
@@ -336,21 +345,21 @@ def review_repo(
     if add.returncode != 0:
         outcome.errors.append(f"worktree add: {add.stderr.strip()}")
         return outcome
+    config = DriverConfig(
+        repo=checkout,
+        files=outcome.files,
+        reviews_dir=sweeps_dir / "reviews",
+        static_analysis=False,
+        findings_path=sweeps_dir / "review-findings.jsonl",
+    )
     try:
-        result = run_review(
-            DriverConfig(
-                repo=checkout,
-                files=outcome.files,
-                reviews_dir=sweeps_dir / "reviews",
-                static_analysis=False,
-                findings_path=sweeps_dir / "review-findings.jsonl",
-            ),
-            scan_fn=scan_fn or sdk_scan,
-        )
+        result = run_review(config, scan_fn=scan_fn or sdk_scan)
     except Exception as exc:  # noqa: BLE001 - one repo's crash must not stop the sweep
         outcome.errors.append(f"review crashed: {type(exc).__name__}: {exc}")
         return outcome
     finally:
+        # A crashed review has still spent what its finished queries cost.
+        outcome.cost_usd = sum(u.cost_usd or 0.0 for u in config.usage)
         _git(repo.path, "worktree", "remove", "--force", str(checkout))
 
     outcome.findings = [_finding_dict(finding_to_sweep_finding(f)) for f in result.findings]
@@ -572,8 +581,14 @@ def run_sweep(
     board_path: Path = BOARD_PATH,
     gh: Callable[[Path, list[str]], list[dict[str, Any]] | str] = gh_json,
     scan_fn: ScanFn | None = None,
+    max_budget_usd: float | None = MAX_SWEEP_BUDGET_USD,
 ) -> Path:
-    """Run both passes and write `<today>.state.json`, `findings.json`, `<today>.md`."""
+    """Run both passes and write `<today>.state.json`, `findings.json`, `<today>.md`.
+
+    `max_budget_usd` is the ceiling on review spend for the whole sweep (None: no
+    ceiling). Once it is reached, the remaining repos get the state pass only; their
+    review is reported as skipped and their cursor stays where it was.
+    """
     sweeps_dir.mkdir(parents=True, exist_ok=True)
     ledger_path = sweeps_dir / "findings.json"
     ledger = load_ledger(ledger_path)
@@ -585,11 +600,23 @@ def run_sweep(
 
     states: dict[str, RepoState] = {}
     outcomes: dict[str, ReviewOutcome] = {}
+    spent = 0.0
     for repo in repos:
         print(f"[sweep] {repo.name}: state", file=sys.stderr)
         st = collect_state(repo, board_path=board_path, gh=gh)
         states[repo.name] = st
         if not (review and repo.review and st.default_sha):
+            continue
+        if max_budget_usd is not None and spent >= max_budget_usd:
+            print(f"[sweep] {repo.name}: review skipped, budget reached", file=sys.stderr)
+            # Not completed and no findings: the ledger and the cursor are left alone,
+            # so the next sweep reviews the same commits.
+            outcomes[repo.name] = ReviewOutcome(
+                skipped_reason=(
+                    f"sweep budget reached (${spent:.2f} spent of ${max_budget_usd:.2f});"
+                    " waits for the next sweep"
+                )
+            )
             continue
         print(f"[sweep] {repo.name}: review", file=sys.stderr)
         cursor = ledger["cursors"].get(repo.name, {})
@@ -603,6 +630,7 @@ def run_sweep(
             scan_fn=scan_fn,
         )
         outcomes[repo.name] = outcome
+        spent += outcome.cost_usd
         update_ledger(ledger, repo.name, outcome, today)
         # Advance only past a clean review: an errored dimension may have missed things,
         # and the next sweep should look at the same commits again.
@@ -613,6 +641,8 @@ def run_sweep(
                 "waiting": outcome.waiting,
             }
 
+    if outcomes:
+        print(f"[sweep] review spend: ${spent:.2f}", file=sys.stderr)
     write_text_atomic(
         sweeps_dir / f"{today}.state.json",
         json.dumps({"date": today, "repos": [asdict(s) for s in states.values()]}, indent=2) + "\n",
@@ -631,6 +661,12 @@ def main() -> None:
     )
     p.add_argument("--days", type=int, default=30, help="First-review lookback (default 30)")
     p.add_argument("--date", default=None, help="Override today's date (YYYY-MM-DD)")
+    p.add_argument(
+        "--max-budget-usd",
+        type=float,
+        default=MAX_SWEEP_BUDGET_USD,
+        help=f"Review spend ceiling for the whole sweep (default {MAX_SWEEP_BUDGET_USD:g})",
+    )
     args = p.parse_args()
 
     repos = list(load_repos())
@@ -641,5 +677,11 @@ def main() -> None:
             sys.exit(f"not in repos.toml: {', '.join(sorted(unknown))}")
         repos = [r for r in repos if r.name in wanted]
     today = args.date or datetime.datetime.now(tz=datetime.UTC).date().isoformat()
-    digest = run_sweep(repos, today=today, review=not args.no_review, days=args.days)
+    digest = run_sweep(
+        repos,
+        today=today,
+        review=not args.no_review,
+        days=args.days,
+        max_budget_usd=args.max_budget_usd,
+    )
     print(digest)
