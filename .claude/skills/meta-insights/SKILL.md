@@ -303,25 +303,28 @@ those dead paths; if the command below fails, check `librarian/pyproject.toml`
     Rank by cost-weighted impact. The single biggest lever goes first.
 
 12. **Persist summary** — write the machine-readable output to
-    `~/workspace/guacamayo/.sounding/insights/insights-log.md` (append a new dated section at the top — do NOT overwrite):
+    `~/workspace/guacamayo/.sounding/insights/insights-log.md` (append one new dated section at the end of the file; never
+    prepend, re-sort or overwrite). The header shape and the append rules are defined once, in
+    `.claude/agents/persistence.md`; readers find the newest run by the date in the `## ` header,
+    so file order does not matter and a different header makes the run invisible:
 
     ```markdown
-    # Insights Summary — [date]
+    ## YYYY-MM-DD (N sessions, START to END)
 
-    ## Numbers
+    ### Numbers
     [key metrics as a table]
 
-    ## Model Distribution
+    ### Model Distribution
     [model: message count, cost-weight share]
 
-    ## Skill Economics
+    ### Skill Economics
     [skill: invocations, cost-weight share, context contribution]
 
-    ## Skill Coverage
+    ### Skill Coverage
     [never-explicitly-invoked: global list, repo list (with repo names)]
     [typo'd/unresolved invocations worth fixing]
 
-    ## Skill Candidate Patterns
+    ### Skill Candidate Patterns
 
     [Threshold: 5 sessions, min sequence length: 3, max: 5]
     [A candidate edits a file (Write/Edit) and has a step that is neither an edit nor
@@ -341,7 +344,7 @@ those dead paths; if the command below fails, check `librarian/pyproject.toml`
     State `[Patterns over threshold: len(patterns); reported: len(top)]`, then for each
     entry of `top` only, emit:
 
-    ### Candidate: [step1→step2→...→stepN] (n=N)
+    #### Candidate: [step1→step2→...→stepN] (n=N)
     - Count: K sessions
     - Sessions: [id1, id2, ...]
 
@@ -355,19 +358,19 @@ those dead paths; if the command below fails, check `librarian/pyproject.toml`
     Note: session IDs are the stable cross-reference to JSONL; /meta-retro Step 1.5
     uses them to sample sessions for spot-checking. Do not substitute session dates.
 
-    ## Experiment Verdicts
+    ### Experiment Verdicts
     [the experiment table from step 10]
 
-    ## Failure Attribution
+    ### Failure Attribution
     [category table from Step 9 — counts and %, summed from the errors_* columns;
      example per category only where the run's tool_errors breakdown supplies one]
     [remediation notes per non-zero non-unknown category]
     [flag: transient vs code indistinguishable until parser emits retry sequences]
 
-    ## Recommendations
+    ### Recommendations
     [the ranked recommendations from step 11]
 
-    ## Trends
+    ### Trends
     [comparison to previous run if prior summary exists — what improved, what worsened]
     ```
 

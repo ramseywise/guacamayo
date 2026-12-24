@@ -35,6 +35,8 @@ jobs:
       - run: uv sync --group dev
       - run: uv run python scripts/lint_gate.py
       - run: uv run python scripts/check_md_links.py
+      - name: Types (mypy with the pydantic plugin; debt list in pyproject.toml)
+        run: uv run mypy
       # The pre-commit hooks that keep .sounding/, .env and plan files out of this
       # public repo run only where `pre-commit install` ran. This repeats them on the
       # tracked tree, and runs the secrets scan the same way.

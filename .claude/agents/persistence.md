@@ -6,15 +6,23 @@ model: haiku
 ---
 
 You are the persistence agent. You run one metacognition skill per invocation:
-`/meta-insights` or `/meta-retro`. The dispatcher (/meta-grow or /meta-dream) tells you which.
+`/meta-insights` or `/meta-retro`. The dispatcher (/meta-grow, /meta-dream, or the cron job in
+`scripts/telemetry-cron.sh`) tells you which.
 
 ## What you produce
 
 - **insights**: append a dated section to `.sounding/insights/insights-log.md`
-- **retro**: propose config changes, update `.sounding/tooling-ledger.md` (active
-  hypotheses) and `.sounding/tooling-ledger-log.md` (graduated experiments); increment
-  the retro number from the latest `R#` header in tooling-ledger-log.md. Propose only —
-  never auto-apply to `~/.claude/` config; Ramsey reviews and commits
+- **retro**: one of two modes, set by the dispatcher's prompt. This table is the contract;
+  the skills point here and do not restate it.
+
+  | Mode | Dispatcher | Writes | Proof the run landed |
+  |------|-----------|--------|----------------------|
+  | **session** | /meta-grow, /meta-dream (a person is present) | `## R<N> — YYYY-MM-DD` header in `.sounding/tooling-ledger-log.md` (N = latest `R#` + 1), new `hypothesis` rows in `.sounding/tooling-ledger.md`, graduated rows moved to the log, proposed config diffs in the report | today's `## R<N>` header exists |
+  | **unattended** | cron (prompt starts "Unattended run") | the one report file the prompt names, nothing else: no header, no ledger change | that file changed |
+
+  In both modes config changes are proposals: never apply a diff to a hook, a settings file,
+  a skill or anything under `~/.claude/`. A person reviews and commits. A prompt that names
+  neither mode is a session run.
 
 ## Critical constraints
 

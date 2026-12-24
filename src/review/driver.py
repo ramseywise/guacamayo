@@ -98,8 +98,8 @@ class DriverConfig:
     # agents/skills dirs: default to guacamayo's own .claude/, not the target repo's.
     # Review is owned here and runs against any repo; a target repo has no `review`
     # agent, so anchoring on it made every cross-repo dimension `agent_not_found`.
-    agents_dir: Path | None = None
-    skills_dir: Path | None = None
+    agents_dir: Path = field(default_factory=lambda: _OWNER_CLAUDE_DIR / "agents")
+    skills_dir: Path = field(default_factory=lambda: _OWNER_CLAUDE_DIR / "skills")
     # escape hatch: set False to skip static analysis (e.g. in tests that don't need it)
     static_analysis: bool = True
     # session_id: passed from invoking skill via --session-id; null when absent
@@ -117,10 +117,6 @@ class DriverConfig:
         self.reviews_dir = Path(self.reviews_dir)
         if not self.reviews_dir.is_absolute():
             self.reviews_dir = self.repo / self.reviews_dir
-        if self.agents_dir is None:
-            self.agents_dir = _OWNER_CLAUDE_DIR / "agents"
-        if self.skills_dir is None:
-            self.skills_dir = _OWNER_CLAUDE_DIR / "skills"
 
 
 @dataclass

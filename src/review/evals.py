@@ -682,7 +682,8 @@ def _arms_table(index: dict[str, Case], rows: list[dict], arms: list[tuple[str, 
     for arm, model in arms:
         mine = _of_arm(rows, arm, model)
         repeats = len({r["repeat"] for r in mine})
-        out.append(_arm_row(f"{arm} ({model}, {repeats} run)", summarise(index, mine)))
+        per_run = "1 run" if repeats == 1 else f"per run, {repeats} runs"
+        out.append(_arm_row(f"{arm} ({model}, {per_run})", summarise(index, mine)))
         if repeats > 1:
             merged = summarise(index, union_rows(mine))
             out.append(_arm_row(f"{arm} ({model}, {repeats} runs combined)", merged))

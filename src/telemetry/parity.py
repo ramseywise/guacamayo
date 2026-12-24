@@ -573,10 +573,10 @@ def units_main() -> None:
         json.dump(out, sys.stdout, indent=2)
         return
     for name, entry in out.items():
-        units = entry["units"]
-        assert isinstance(units, list)
-        print(f"## {name}: {len(units)} units, {entry['skipped']} paths not reviewed")
+        listed = entry["units"]
+        assert isinstance(listed, list)
+        print(f"## {name}: {len(listed)} units, {entry['skipped']} paths not reviewed")
         if entry.get("error"):
             print(f"- {entry['error']}")
-        for u in units:
+        for u in listed:
             print(f"- {u['name']} ({len(u['files'])} files, {u['kb']} KB)")

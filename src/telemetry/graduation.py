@@ -244,21 +244,26 @@ def _decide_streak(
         return Decision(row, False, f"last scored {last_day.isoformat()}: scoring has stopped")
     span = (last_day - first_day).days
     confirmed = word == VERDICT_CONFIRMED
-    since = (
-        {"confirmed_since": first_day.isoformat(), "confirmed_runs": len(streak)}
-        if confirmed
-        else {}
-    )
+    since_day = first_day.isoformat() if confirmed else ""
+    since_runs = len(streak) if confirmed else 0
     if span < STREAK_SPAN_DAYS:
         reason = f"{word} for {span} of {STREAK_SPAN_DAYS} days (since {first_day.isoformat()})"
-        return Decision(row, False, reason, **since)
+        return Decision(row, False, reason, confirmed_since=since_day, confirmed_runs=since_runs)
 
     held = (
         f"{word} on {len(streak)} runs in a row, {first_day.isoformat()} to {last_day.isoformat()}"
     )
     evidence = str(streak[0].get("evidence", ""))
     if confirmed:
-        return Decision(row, True, held, evidence=evidence, verdict=ARCHIVE_VERIFIED, **since)
+        return Decision(
+            row,
+            True,
+            held,
+            evidence=evidence,
+            verdict=ARCHIVE_VERIFIED,
+            confirmed_since=since_day,
+            confirmed_runs=since_runs,
+        )
     closing = _closing_verdict(row, [v for v in history if v.get("metric") == row.metric], today)
     if isinstance(closing, str):
         return Decision(row, False, closing)

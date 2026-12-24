@@ -36,9 +36,10 @@ review-lint:  ## Lint review package
 review-test:  ## Run review package tests
 	uv run pytest tests/review/ -v --tb=short
 
-gate:  ## Complexity baseline + Markdown links (exit 0 clean, 1 findings, 2 tool failed)
+gate:  ## Complexity baseline + Markdown links + types (exit 0 clean, 1 findings, 2 tool failed)
 	uv run python scripts/lint_gate.py
 	uv run python scripts/check_md_links.py
+	uv run mypy
 
 demo:  ## Build a sample dashboard from made-up sessions (no API key, no other repo)
 	uv run python scripts/make_demo.py

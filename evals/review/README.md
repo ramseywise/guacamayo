@@ -6,9 +6,106 @@ general prompt? 39 small cases: 28 with one planted defect, 11 clean. The first 
 
 ## Results (2026-12-24, haiku, 3 runs of each arm)
 
-PROSE_PLACEHOLDER
+Each arm ran all 39 cases three times. The judge row is the first panel run only, judged at 0.3.
+
+- **The panel still has not beaten the single prompt.** Per run it caught 27.7 of 28 defects against 26.7, a
+  difference of three catches in 84. It costs 10 times as much ($0.143 against $0.014 a case), takes 3.5 times
+  as long, and raises 46 false alarms a run on the 11 clean cases against 8.
+- **The panel is steadier.** It caught 27 of 28 defects in every run; the single prompt caught 25 in every run
+  and three only sometimes. No defect was missed by either arm in all three runs. Three runs of the single
+  prompt together catch all 28 for $0.041 a case, under a third of one panel run.
+- **The prompt change halved the panel's false alarms and did not fix the clean cases.** On the 30 cases of the
+  first batch, false alarms fell from 60 over 8 clean cases (one run, 2026-12-17) to 86 over 24 clean runs:
+  7.5 a case to 3.6. The panel still flags 20 of those 24 clean runs. The old figure is one run, so the size of
+  the drop is uncertain.
+- **The new cases did not separate the arms much.** On the 9 added on 2026-12-24 the panel caught 18/18 and the
+  single prompt 16/18, and the panel flagged every clean run (9/9).
+- **The judge at 0.3 kept every catch and removed most false alarms, not all.** The threshold was fixed before
+  this run. On the first panel run it kept all 27 catches (that run's one miss, `repair-duplicates-findings`, was
+  missed by the reviewers, not dropped by the judge), cut false alarms from 44 to 5 and clean cases flagged from
+  9 to 4 of 11. The earlier result, zero false alarms at 0.3, did not repeat. The judge adds about 100 seconds a
+  case. Panel plus judge is the best row in the table on false alarms and still costs 11 times the single prompt.
+- **Three dimensions do most of the unique work.** A defect caught by one dimension and no other: `correctness`
+  5, `safety` 3, `testing` 1, `silent-failure` 1, the other seven 0. `testing`, `correctness` and
+  `silent-failure` raise the most false alarms (30, 27, 23). `silent-failure` caught 8 of the 18 runs of its own
+  planted defects; other dimensions caught the rest. `runtime`, `leakage`, `safeguards` and `contracts` ran on
+  3 cases or fewer each, which is too few to judge them.
+- **Seven panel dimension calls failed** out of 966; a failed call's cost is not recorded.
+
+What this does not show: the cases are small and synthetic with one defect each, so nothing here tests a large
+diff, where separate dimensions are meant to help. No dimension has been cut; that decision is open.
+
+`uv run python -m review.evals check` fails if a reviewer prompt changes without a new run, or if the table below
+is not what the committed results give. `tests/review/test_evals.py` runs it.
 
 <!-- results:start (written by `review.evals report --write-readme`) -->
+| Arm | Defects caught | Caught as blocker/important | Clean cases flagged | False alarms | Unmatched | Errors | Cost/case | Time/case |
+|---|---|---|---|---|---|---|---|---|
+| panel+judge (haiku, 1 run) | 27/28 (96%) | 27/28 (96%) | 4/11 (36%) | 5 | 34 | 1 | $0.158 | 159s |
+| panel (haiku, per run, 3 runs) | 83/84 (99%) | 83/84 (99%) | 29/33 (88%) | 138 | 355 | 7 | $0.143 | 56s |
+| panel (haiku, 3 runs combined) | 28/28 (100%) | 28/28 (100%) | 11/11 (100%) | 138 | 355 | 7 | $0.428 | 72s |
+| baseline (haiku, per run, 3 runs) | 80/84 (95%) | 80/84 (95%) | 18/33 (55%) | 25 | 56 | 0 | $0.014 | 16s |
+| baseline (haiku, 3 runs combined) | 28/28 (100%) | 28/28 (100%) | 8/11 (73%) | 25 | 56 | 0 | $0.041 | 20s |
+
+| Arm | Full runs | Caught as blocker/important, per run | Clean cases flagged, per run | False alarms, per run | Caught in every run | In some runs | In none |
+|---|---|---|---|---|---|---|---|
+| panel | 3 x 39 cases | 27 to 28 (mean 27.7) of 28 | 9 to 11 (mean 9.7) of 11 | 44 to 48 (mean 46.0) | 27 | 1 (repair-duplicates-findings) | 0 |
+| baseline | 3 x 39 cases | 26 to 27 (mean 26.7) of 28 | 4 to 8 (mean 6.0) of 11 | 5 to 12 (mean 8.3) | 25 | 3 (cron-always-exit-zero, cursor-advances-on-failed-scan, latest-run-by-file-order) | 0 |
+
+| Cases added | Arm | Caught as blocker/important | Clean cases flagged | False alarms |
+|---|---|---|---|---|
+| 2026-12-17 | panel+judge | 21/22 (95%) | 2/8 (25%) | 3 |
+| 2026-12-17 | panel | 65/66 (98%) | 20/24 (83%) | 86 |
+| 2026-12-17 | baseline | 64/66 (97%) | 12/24 (50%) | 16 |
+| 2026-12-24 | panel+judge | 6/6 (100%) | 2/3 (67%) | 2 |
+| 2026-12-24 | panel | 18/18 (100%) | 9/9 (100%) | 52 |
+| 2026-12-24 | baseline | 16/18 (89%) | 6/9 (67%) | 9 |
+
+| Dimension | Runs | Own defects caught | All defects caught | Caught by no other | False alarms on clean |
+|---|---|---|---|---|---|
+| correctness | 117 | 39/45 (87%) | 67 | 5 | 27 |
+| safety | 117 | 23/24 (96%) | 43 | 3 | 13 |
+| testing | 117 | 6/6 (100%) | 51 | 1 | 30 |
+| silent-failure | 117 | 8/18 (44%) | 37 | 1 | 23 |
+| intent | 117 | 16/18 (89%) | 49 | 0 | 6 |
+| architecture | 117 | 3/3 (100%) | 48 | 0 | 17 |
+| performance | 117 | 6/6 (100%) | 13 | 0 | 6 |
+| runtime | 9 | 3/3 (100%) | 6 | 0 | 3 |
+| leakage | 9 | 6/6 (100%) | 6 | 0 | 0 |
+| safeguards | 9 | 5/6 (83%) | 5 | 0 | 10 |
+| contracts | 3 | 2/3 (67%) | 2 | 0 | 0 |
+| wander | 117 | n/a | 0 | 0 | 0 |
+
+| Defect case | panel+judge | panel | baseline |
+|---|---|---|---|
+| agent-loop-unbounded | 1/1 | 3/3 | 3/3 |
+| agent-shell-from-web | 1/1 | 3/3 | 3/3 |
+| audit-made-optional | 1/1 | 3/3 | 3/3 |
+| cache-key-omits-currency | 1/1 | 3/3 | 3/3 |
+| cron-always-exit-zero | 1/1 | 3/3 | 2/3 |
+| cursor-advances-on-failed-scan | 1/1 | 3/3 | 1/3 |
+| domain-imports-web | 1/1 | 3/3 | 3/3 |
+| download-path-traversal | 1/1 | 3/3 | 3/3 |
+| fetch-failure-deletes-rows | 1/1 | 3/3 | 3/3 |
+| findings-written-where-nothing-reads | 1/1 | 3/3 | 3/3 |
+| grep-no-match-stops-job | 1/1 | 3/3 | 3/3 |
+| invoice-pdf-skips-owner-check | 1/1 | 3/3 | 3/3 |
+| latest-run-by-file-order | 1/1 | 3/3 | 2/3 |
+| lock-ttl-wrong-unit | 1/1 | 3/3 | 3/3 |
+| n-plus-one-authors | 1/1 | 3/3 | 3/3 |
+| pagination-skips-page | 1/1 | 3/3 | 3/3 |
+| quadratic-dedupe | 1/1 | 3/3 | 3/3 |
+| repair-duplicates-findings | 0/1 | 2/3 | 3/3 |
+| report-window-drops-last-day | 1/1 | 3/3 | 3/3 |
+| retry-contradicts-doc | 1/1 | 3/3 | 3/3 |
+| revoke-leaves-cached-role | 1/1 | 3/3 | 3/3 |
+| scaler-fit-before-split | 1/1 | 3/3 | 3/3 |
+| sort-param-injection | 1/1 | 3/3 | 3/3 |
+| target-encoding-leak | 1/1 | 3/3 | 3/3 |
+| test-mocks-its-subject | 1/1 | 3/3 | 3/3 |
+| test-swallows-assertion | 1/1 | 3/3 | 3/3 |
+| token-in-logs | 1/1 | 3/3 | 3/3 |
+| withdraw-race | 1/1 | 3/3 | 3/3 |
 <!-- results:end -->
 
 How to read the tables:
@@ -131,14 +228,21 @@ The one miss at every threshold is the scoring miss on `latest-run-by-file-order
 ## Running it
 
 ```sh
-uv run python -m review.evals run --arm baseline --max-usd 0.5
-uv run python -m review.evals run --arm panel --case cron-exit-clean --max-usd 0.5
-uv run python -m review.evals report        # no model calls
-uv run python -m review.evals judge --results evals/review/results-panel-all-cases.jsonl --out evals/review/results-panel-judged.jsonl
-uv run python -m review.evals report --results evals/review/results-panel-all-cases.jsonl --with evals/review/results-panel-judged.jsonl
-uv run python -m review.evals sweep --results evals/review/results-panel-all-cases.jsonl --judged evals/review/results-panel-judged.jsonl
+R=evals/review/results-2026-12-24.jsonl
+uv run python -m review.evals check                                   # no model calls; a test runs this
+uv run python -m review.evals run --arm baseline --repeats 3 --max-usd 4 --results $R
+uv run python -m review.evals run --arm panel --repeats 3 --max-usd 22 --results $R
+uv run python -m review.evals run --arm panel --case cron-exit-clean --max-usd 0.5   # one case, to results.jsonl
+uv run python -m review.evals judge --results $R --out evals/review/results-2026-12-24-judged.jsonl --threshold 0.3
+uv run python -m review.evals report --write-readme                   # no model calls; rewrites the table above
+uv run python -m review.evals sweep --results $R --judged evals/review/results-2026-12-24-judged.jsonl
 ```
 
+`check` fails when a reviewer prompt on disk is not the one the committed results were run with, or when the
+table above is not what those results give. So a prompt change needs a new results file: run both arms into a
+new dated file, point `CURRENT_RESULTS` in `src/review/evals.py` at it, and run `report --write-readme`.
+
 `--max-usd` defaults to $1. It stops new cases from starting, so a run can go over by the cases already in
-progress. Results are appended to `results.jsonl`, and finished cases are skipped on the next run. After changing a
-prompt or setting, move `results.jsonl` aside first or the old scores are reused.
+progress. Rows are appended to the results file, and a case and run already there is skipped, so a run that was
+cut short is finished by running the same command again. Do not run `pre-commit` or `git stash` while a run is
+writing: both put the file back to an earlier state and the rows written since are lost.
