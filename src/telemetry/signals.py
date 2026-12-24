@@ -640,8 +640,9 @@ def _skill_candidate_count(src: SignalSources) -> float | None:
     when every session has a NULL ``tool_sequence`` (pre-migration state) —
     distinguishes "no data yet" from a genuine zero (no candidates found).
 
-    Detection parameters match the insights-log section: threshold=3 sessions,
+    Detection parameters match the insights-log section: threshold=5 sessions,
     N-gram length 3–5 steps, execution-intent only, zero Skill invocations.
+    A pattern must edit a file and have a step that is neither an edit nor routine.
     See ``telemetry/skill_candidates.py`` for the full logic and design notes.
     """
     if not src.sessions:
@@ -1044,7 +1045,7 @@ _ENTRIES: list[Signal] = [
         KIND_SESSION,
         _skill_candidate_count,
         "Count of reported skill candidates, at most 10: step sequences (length 3–5) over the "
-        "detection threshold (≥3 execution sessions, no skill invocation). "
+        "detection threshold (≥5 execution sessions, no skill invocation). "
         "Zero = no candidates; positive = retro finding warranted. "
         "None = pre-migration (all tool_sequence rows NULL — not a genuine zero). "
         "Reads the tool_sequence column.",

@@ -323,7 +323,9 @@ those dead paths; if the command below fails, check `librarian/pyproject.toml`
 
     ## Skill Candidate Patterns
 
-    [Threshold: 3 sessions, min sequence length: 3, max: 5]
+    [Threshold: 5 sessions, min sequence length: 3, max: 5]
+    [A candidate edits a file (Write/Edit) and has a step that is neither an edit nor
+    routine: git add/status/diff and `uv run` alone never make one]
     [Execution sessions analyzed: N (intent=execution, Skill=0, tool_sequence non-NULL)]
     [Sessions excluded (meta/unlabelled/pre-migration): M]
 
@@ -343,7 +345,7 @@ those dead paths; if the command below fails, check `librarian/pyproject.toml`
     - Count: K sessions
     - Sessions: [id1, id2, ...]
 
-    If no patterns crossed the threshold: `[No patterns found above threshold=3 in this window]`
+    If no patterns crossed the threshold: `[No patterns found above threshold=5 in this window]`
 
     If `tool_sequence` is NULL for all sessions in the window, or the column is absent from
     the store entirely (pre-LIB-125 migration — `detect_skill_candidates` reads it via
