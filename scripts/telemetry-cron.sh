@@ -415,6 +415,15 @@ if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "retro" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Judge the newest retro report's proposals (#182, src/telemetry/retro_judge.py): one
+# small Haiku call pair per finding that has no label and no decision yet, so a day
+# with nothing new makes no call. It labels findings for the wake list and applies
+# nothing. Never changes the exit code; a failure is a `failed` row in actions.jsonl.
+if [ "${MODE}" = "retro" ]; then
+    run_step judge-proposals uv run telemetry --judge-proposals || true
+fi
+
+# ---------------------------------------------------------------------------
 # Loop status. Rewritten after the spawns above so it shows what they just did.
 # Never changes the exit code: a job must not fail on its own report.
 case "${MODE}" in

@@ -74,12 +74,18 @@ def main() -> None:
         _run_board()
     elif "--list-repos" in sys.argv:
         _list_repos()
+    elif "--judge-proposals" in sys.argv:
+        sys.argv.remove("--judge-proposals")
+        _run_judge_proposals()
     elif "--loop-status" in sys.argv:
         sys.argv.remove("--loop-status")
         _run_loop_status()
     elif "--graduate" in sys.argv:
         sys.argv.remove("--graduate")
         _run_graduate()
+    elif "--recheck" in sys.argv:
+        sys.argv.remove("--recheck")
+        _run_recheck()
     elif "--sweep" in sys.argv:
         sys.argv.remove("--sweep")
         from telemetry.sweep import main as sweep_main
@@ -88,7 +94,7 @@ def main() -> None:
     else:
         print(
             "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
-            " | --loop-status | --graduate] [options]",
+            " | --loop-status | --graduate | --recheck | --judge-proposals] [options]",
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -119,6 +125,32 @@ def _run_loop_status() -> None:
         f"(undecided proposals: {status['proposals']['undecided']}, "
         f"overdue: {', '.join(overdue) or 'none'})"
     )
+
+
+def _run_judge_proposals() -> None:
+    """Label each finding of the newest unattended retro report: is it backed by its
+    evidence? (`telemetry/retro_judge.py`.) Labels only; it decides and applies nothing."""
+    import argparse
+
+    from telemetry import judge, retro_judge
+
+    sounding = Path(__file__).resolve().parents[2] / ".sounding"
+    p = argparse.ArgumentParser(description="Judge the newest retro report's proposals")
+    p.add_argument("--sounding-root", default=str(sounding))
+    p.add_argument("--dry-run", action="store_true", help="Ask the judge, log nothing")
+    args = p.parse_args()
+
+    root = Path(args.sounding_root).expanduser()
+    try:
+        judgements = retro_judge.judge_report(
+            root, root / "telemetry" / "actions.jsonl", judge.default_judge(), dry_run=args.dry_run
+        )
+    except judge.JudgeError as exc:
+        print(f"Judge: failed: {exc}")
+        raise SystemExit(1) from None
+    print(f"Judge: labelled {len(judgements)} retro proposals")
+    for j in judgements:
+        print(f"  {j.finding}: {j.label} ({j.reason})")
 
 
 def _run_graduate() -> None:
@@ -164,6 +196,49 @@ def _run_graduate() -> None:
     for d in decisions:
         mark = verb if d.graduate else "kept"
         print(f"  {mark}: {d.row.date} {d.row.metric[:70]} — {d.reason}")
+
+
+def _run_recheck() -> None:
+    """Score the archive's `verified` rows again on today's data and print the result.
+
+    Report only (#180): the archive is append-only, and a row that no longer holds is
+    for `/meta-retro` to reopen, with this output as its evidence.
+    """
+    import argparse
+    from collections import Counter
+
+    from telemetry import graduation
+
+    sounding = Path(__file__).resolve().parents[2] / ".sounding"
+    p = argparse.ArgumentParser(description="Re-score archived verified ledger rows")
+    p.add_argument("--ledger-log", default=str(sounding / "tooling-ledger-log.md"))
+    p.add_argument(
+        "--store", default=str(Path("~/workspace/librarian/data/sessions.db").expanduser())
+    )
+    p.add_argument("--workspace", default="~/workspace")
+    args = p.parse_args()
+
+    log_path = Path(args.ledger_log).expanduser()
+    store = Path(args.store).expanduser()
+    if not log_path.exists() or not store.exists():
+        print(f"Recheck: skipped — need both {log_path} and {store}")
+        return
+    telemetry_dir = sounding / "telemetry"
+    sources = _build_signal_sources(
+        store,
+        Path(args.workspace).expanduser(),
+        telemetry_dir / ".hook-log.jsonl",
+        telemetry_dir / ".hook-pass-log.jsonl",
+        telemetry_dir / "actions.jsonl",
+    )
+    rows = graduation.recheck_verified(log_path.read_text(encoding="utf-8"), sources)
+    tally = Counter(r.verdict or "cannot be re-scored" for r in rows)
+    summary = ", ".join(f"{n} {word}" for word, n in tally.most_common())
+    print(f"Recheck: {len(rows)} archived verified rows — {summary or 'none'}")
+    for r in rows:
+        print(
+            f"  {r.verdict or 'not scored'}: {r.date} {r.metric[:70] or r.change[:70]} — {r.evidence}"
+        )
 
 
 def _list_repos() -> None:

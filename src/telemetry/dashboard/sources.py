@@ -162,10 +162,13 @@ def _status_key(status: str) -> str:
 CONFIRMED_STATUSES = frozenset(
     {"confirmed", "verified", "partial-verified", "fixed-pending-commit"}
 )
-FAILED_STATUSES = frozenset({"failed"})
+# `made-worse` is a failure whose reading also moved away from its target (#180).
+FAILED_STATUSES = frozenset({"failed", "made-worse"})
 INCONCLUSIVE_STATUSES = frozenset({"inconclusive"})
 OPEN_STATUSES = frozenset({"hypothesis", "trending", "applied", "fixed"})
-EXCLUDED_STATUSES = frozenset({"superseded", "dropped", "duplicate"})
+# `failed-lever-gone` closes a row whose lever was removed: a verdict about the lever,
+# not about the change, so it is no failure of the experiment.
+EXCLUDED_STATUSES = frozenset({"superseded", "dropped", "duplicate", "failed-lever-gone"})
 
 
 @dataclass(frozen=True)

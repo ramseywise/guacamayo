@@ -2,10 +2,15 @@
 
 An active tooling-ledger row is moved to `tooling-ledger-log.md` as `verified` when
 its typed verdict has read `confirmed` on registered signals for
-`STREAK_SPAN_DAYS`, which is two insights runs in a row. Every move writes a
-`graduate_ledger_row` row to `actions.jsonl`. Nothing else is auto-applied: a row
-that fails, trends, names an unregistered signal or whose lever was never applied
-stays where it is, for `/meta-retro` to propose on.
+`STREAK_SPAN_DAYS`, which is two insights runs in a row. A row that has read `failed`
+for as long is moved too, once its due date has passed: as `failed`, or as
+`made-worse` when its reading moved away from the target while it was scored (#180).
+Before that rule a failing row stayed in the active ledger until a person closed it,
+so the archive recorded successes on its own and failures only at a retro.
+
+Every move writes a `graduate_ledger_row` row to `actions.jsonl`. Nothing else is
+auto-applied: a row that trends, names an unregistered signal or whose lever was
+never applied stays where it is, for `/meta-retro` to propose on.
 
 The verdicts come from the `experiment_verdicts` table, which `telemetry --facts`
 appends to on every run. This module scores nothing itself, so it cannot graduate a
@@ -16,7 +21,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +29,8 @@ import structlog
 
 from telemetry import actions, signals
 from telemetry.atomic import write_text_atomic
-from telemetry.verdicts import VERDICT_CONFIRMED, parse_metric
+from telemetry.signals import SignalSources
+from telemetry.verdicts import VERDICT_CONFIRMED, VERDICT_FAILED, parse_metric, score_metric
 
 log = structlog.get_logger(__name__)
 
@@ -40,12 +46,23 @@ STREAK_SPAN_DAYS = 4
 # and a streak that ended a month ago says nothing about today.
 FRESH_WITHIN_DAYS = 2
 
+# What the archive's Verdict cell says. `made-worse` is a failure whose reading also
+# moved away from its target; the Experiments tab counts both against the hit rate.
+ARCHIVE_VERIFIED = "verified"
+ARCHIVE_FAILED = "failed"
+ARCHIVE_MADE_WORSE = "made-worse"
+
+# A row with no `due <date>` in its Status is due this long after it was written:
+# the ledger's own convention of two retro rounds.
+DEFAULT_DUE_DAYS = 10
+
 # Not `## R<N>`: loop_status reads those headers as retro rounds.
 SECTION_PREFIX = "## Auto-graduated — "
 _SECTION_NOTE = (
     "Moved here by `uv run telemetry --graduate`, not by a retro round: each row's "
-    f"typed verdict read `confirmed` on registered signals for {STREAK_SPAN_DAYS} days "
-    "or more. Each move is a `graduate_ledger_row` row in `actions.jsonl`."
+    f"typed verdict read the same on registered signals for {STREAK_SPAN_DAYS} days or "
+    "more: `confirmed` for a `verified` row, `failed` past the due date for a `failed` "
+    "or `made-worse` row. Each move is a `graduate_ledger_row` row in `actions.jsonl`."
 )
 _LOG_TABLE_HEADER = "| Date | Change | Area | Verdict | Evidence |\n|---|---|---|---|---|"
 
@@ -53,6 +70,7 @@ _ROW = re.compile(r"^\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|\s*$")
 _ROW_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The ledger's own convention: a row whose lever is only proposed stays a hypothesis.
 _LEVER_NOT_APPLIED = re.compile(r"\bPROPOSED\b|(?i:\bnot (?:yet )?(?:applied|deployed)\b)")
+_DUE = re.compile(r"\b(?:due|by) (\d{4}-\d{2}-\d{2})\b")
 
 
 @dataclass(frozen=True)
@@ -77,6 +95,8 @@ class Decision:
     evidence: str = ""
     confirmed_since: str = ""
     confirmed_runs: int = 0
+    # The archive's Verdict cell for a row that moves: one of the ARCHIVE_* words.
+    verdict: str = ""
 
 
 def active_rows(ledger_text: str) -> list[LedgerRow]:
@@ -116,8 +136,70 @@ def _not_eligible(row: LedgerRow) -> str | None:
     return None
 
 
+def due_date(row: LedgerRow) -> date:
+    """When *row* has to be decided: its `due <date>`, or the default after its start."""
+    for cell in (row.status, row.metric):
+        if m := _DUE.search(cell):
+            try:
+                return date.fromisoformat(m.group(1))
+            except ValueError:
+                continue
+    return date.fromisoformat(row.date) + timedelta(days=DEFAULT_DUE_DAYS)
+
+
+def _reading(verdict_row: dict[str, Any], signal: str) -> float | None:
+    """The value the scorer wrote for *signal* in this run's evidence, if it wrote one."""
+    m = re.search(re.escape(signal) + r"=(-?\d+(?:\.\d+)?)", str(verdict_row.get("evidence", "")))
+    return float(m.group(1)) if m else None
+
+
+def _moved_away(row: LedgerRow, runs: list[dict[str, Any]]) -> str | None:
+    """How a failing ratio moved away from its target over *runs* (oldest first), or None.
+
+    Only a one-clause `ratio:` row is read. A ratio is a rate, so two readings compare.
+    A count since the start date only grows, and would read as worse on every row.
+    """
+    clauses = parse_metric(row.metric)
+    if len(clauses) != 1 or clauses[0].metric_type != "ratio" or clauses[0].comparator is None:
+        return None
+    first, last = (_reading(run, clauses[0].signal) for run in (runs[0], runs[-1]))
+    if first is None or last is None:
+        return None
+    worse = last > first if clauses[0].comparator == "below" else last < first
+    if not worse:
+        return None
+    return f"{first:g}% on {_run_day(runs[0])} to {last:g}% on {_run_day(runs[-1])}"
+
+
+def _streak(history: list[dict[str, Any]], row: LedgerRow) -> list[dict[str, Any]]:
+    """The newest runs that all read the newest verdict on the row's metric, newest first.
+
+    It stops at the first run that read something else, or that scored a different
+    metric: a rewritten row starts again.
+    """
+    wanted = history[-1].get("verdict")
+    streak: list[dict[str, Any]] = []
+    for verdict in reversed(history):
+        if verdict.get("verdict") != wanted or verdict.get("metric") != row.metric:
+            break
+        streak.append(verdict)
+    return streak
+
+
+def _closing_verdict(
+    row: LedgerRow, same_metric: list[dict[str, Any]], today: date
+) -> tuple[str, str] | str:
+    """`(archive verdict, extra reason)` for a row that failed its span, or why it waits."""
+    due = due_date(row)
+    if today <= due:
+        return f"failing, and not yet due: archived as failed if it still fails after {due}"
+    if moved := _moved_away(row, same_metric):
+        return ARCHIVE_MADE_WORSE, f"; past its due date {due}; moved away from its target, {moved}"
+    return ARCHIVE_FAILED, f"; past its due date {due}"
+
+
 def decide(row: LedgerRow, verdicts: list[dict[str, Any]], today: date) -> Decision:
-    """Whether *row* graduates today. `verdicts` is the whole verdict table, oldest first."""
+    """Whether *row* leaves the ledger today. `verdicts` is the whole verdict table."""
     if reason := _not_eligible(row):
         return Decision(row, False, reason)
 
@@ -130,42 +212,51 @@ def decide(row: LedgerRow, verdicts: list[dict[str, Any]], today: date) -> Decis
         return Decision(row, False, "never scored")
     history.sort(key=lambda v: str(v["run_at"]))
 
-    # The streak ends at the newest run and stops at the first run that was not
-    # `confirmed`, or that scored a different metric: a rewritten row starts again.
-    streak: list[dict[str, Any]] = []
-    for verdict in reversed(history):
-        if verdict.get("verdict") != VERDICT_CONFIRMED or verdict.get("metric") != row.metric:
-            break
-        streak.append(verdict)
     newest = history[-1]
-    if not streak:
-        if newest.get("metric") != row.metric:
-            return Decision(row, False, "not scored since its metric was rewritten")
-        return Decision(row, False, f"latest verdict is {newest.get('verdict')}")
+    if newest.get("metric") != row.metric:
+        return Decision(row, False, "not scored since its metric was rewritten")
+    word = str(newest.get("verdict"))
+    if word not in (VERDICT_CONFIRMED, VERDICT_FAILED):
+        reason = f"latest verdict is {word}"
+        if today > (due := due_date(row)):
+            reason += f"; overdue since {due}, so it needs a decision at the next retro"
+        return Decision(row, False, reason)
 
+    return _decide_streak(row, history, word, today)
+
+
+def _decide_streak(
+    row: LedgerRow, history: list[dict[str, Any]], word: str, today: date
+) -> Decision:
+    """The decision for a row whose newest verdict, *word*, is confirmed or failed."""
+    streak = _streak(history, row)
     last_day = _run_day(streak[0])
     first_day = _run_day(streak[-1])
     assert last_day and first_day  # history keeps only rows with a readable run_at
     if (today - last_day).days > FRESH_WITHIN_DAYS:
         return Decision(row, False, f"last scored {last_day.isoformat()}: scoring has stopped")
     span = (last_day - first_day).days
-    if span < STREAK_SPAN_DAYS:
-        return Decision(
-            row,
-            False,
-            f"confirmed for {span} of {STREAK_SPAN_DAYS} days (since {first_day.isoformat()})",
-            confirmed_since=first_day.isoformat(),
-            confirmed_runs=len(streak),
-        )
-    return Decision(
-        row,
-        True,
-        f"confirmed on {len(streak)} runs in a row, "
-        f"{first_day.isoformat()} to {last_day.isoformat()}",
-        evidence=str(streak[0].get("evidence", "")),
-        confirmed_since=first_day.isoformat(),
-        confirmed_runs=len(streak),
+    confirmed = word == VERDICT_CONFIRMED
+    since = (
+        {"confirmed_since": first_day.isoformat(), "confirmed_runs": len(streak)}
+        if confirmed
+        else {}
     )
+    if span < STREAK_SPAN_DAYS:
+        reason = f"{word} for {span} of {STREAK_SPAN_DAYS} days (since {first_day.isoformat()})"
+        return Decision(row, False, reason, **since)
+
+    held = (
+        f"{word} on {len(streak)} runs in a row, {first_day.isoformat()} to {last_day.isoformat()}"
+    )
+    evidence = str(streak[0].get("evidence", ""))
+    if confirmed:
+        return Decision(row, True, held, evidence=evidence, verdict=ARCHIVE_VERIFIED, **since)
+    closing = _closing_verdict(row, [v for v in history if v.get("metric") == row.metric], today)
+    if isinstance(closing, str):
+        return Decision(row, False, closing)
+    archive_verdict, extra = closing
+    return Decision(row, True, held + extra, evidence=evidence, verdict=archive_verdict)
 
 
 def _cell(text: str) -> str:
@@ -178,7 +269,7 @@ def _log_row(decision: Decision) -> str:
     evidence = f"`{_cell(row.metric)}` — auto-graduated: {decision.reason}."
     if decision.evidence:
         evidence += f" Last reading: {_cell(decision.evidence)}."
-    return f"| {row.date} | {row.change} | {row.area} | verified | {evidence} |"
+    return f"| {row.date} | {row.change} | {row.area} | {decision.verdict} | {evidence} |"
 
 
 def _append_to_log(log_text: str, rows: list[str], today: date) -> str:
@@ -228,11 +319,67 @@ def graduate(
                 "experiment": decision.row.change[:120],
                 "date": decision.row.date,
                 "metric": decision.row.metric,
+                "verdict": decision.verdict,
             },
             actions.OUTCOME_ACTED,
             decision.reason,
             decision.evidence,
         )
         actions._append_action_log(record, actions_log, dry_run=False)
-        log.info("graduation.row_graduated", date=decision.row.date, metric=decision.row.metric)
+        log.info(
+            "graduation.row_graduated",
+            date=decision.row.date,
+            metric=decision.row.metric,
+            verdict=decision.verdict,
+        )
     return decisions
+
+
+# --- Re-check of what the archive calls verified (#180) -------------------------------
+
+_ARCHIVED_METRIC = re.compile(r"^`([^`]+)`")
+
+
+@dataclass(frozen=True)
+class Recheck:
+    """One archived `verified` row scored again on today's data."""
+
+    date: str
+    change: str
+    metric: str
+    verdict: str  # a VERDICT_* word, or "" when the row cannot be scored again
+    evidence: str
+
+
+def recheck_verified(log_text: str, sources: SignalSources) -> list[Recheck]:
+    """Score every archived `verified` row again, on the data since its start date.
+
+    A row is scored only when its Evidence cell opens with the typed metric and every
+    signal in it is registered. The rest come back with an empty verdict and the reason:
+    they were verified by a person reading a file or a count, and nothing can repeat that.
+    This reads the archive and changes nothing in it.
+    """
+    out: list[Recheck] = []
+    for line in log_text.splitlines():
+        m = _ROW.match(line)
+        if not m:
+            continue
+        day, change, _area, verdict, evidence = (m.group(i).strip() for i in range(1, 6))
+        if not _ROW_DATE.match(day) or verdict.strip("*").lower() != ARCHIVE_VERIFIED:
+            continue
+        found = _ARCHIVED_METRIC.match(evidence)
+        metric = found.group(1) if found else ""
+        clauses = parse_metric(metric)
+        if not clauses:
+            out.append(Recheck(day, change, metric, "", "no typed metric in the Evidence cell"))
+            continue
+        states = {c.signal: signals.state_of(c.signal) for c in clauses}
+        blocked = [
+            f"`{name}` is {state}" for name, state in states.items() if state != signals.REGISTERED
+        ]
+        if blocked:
+            out.append(Recheck(day, change, metric, "", "; ".join(blocked)))
+            continue
+        scored = score_metric(metric, sources, since=day)
+        out.append(Recheck(day, change, metric, scored.verdict, scored.evidence))
+    return out

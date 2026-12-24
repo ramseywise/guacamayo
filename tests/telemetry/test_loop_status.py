@@ -76,7 +76,7 @@ def test_missing_files_mean_never_not_an_error(sounding: Path) -> None:
     assert status["stages"]["retro"]["last_report"] is None
     assert status["stages"]["capture"] == {"last": None, "age_days": None}
     assert status["proposals"]["undecided"] == 0
-    assert status["ledger"] == {"active": 0, "last_graduation": None}
+    assert status["ledger"] == {"active": 0, "overdue": [], "last_graduation": None}
 
 
 def test_a_deferred_proposal_stays_undecided(sounding: Path) -> None:
@@ -95,6 +95,10 @@ def test_a_deferred_proposal_stays_undecided(sounding: Path) -> None:
         "decided": 1,
         "deferred": 1,
         "undecided": 2,
+        "evidence_ok": [],
+        "needs_feedback": [],
+        "person_only": [],
+        "unjudged": ["F2", "F6b"],
     }
 
 
@@ -164,6 +168,13 @@ def test_write_creates_the_file_and_its_folder(tmp_path: Path) -> None:
     path = loop_status.write(sounding)
     assert path == sounding / "telemetry" / "loop-status.json"
     status = json.loads(path.read_text())
-    assert set(status) == {"collected_at", "stages", "proposals", "ledger"}
+    assert set(status) == {
+        "collected_at",
+        "stages",
+        "proposals",
+        "ledger",
+        "portfolio",
+        "attention",
+    }
     assert set(status["stages"]) == {"capture", "insights", "feedback", "retro"}
     assert status["stages"]["feedback"]["manual"] is True

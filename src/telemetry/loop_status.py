@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from telemetry import portfolio
 from telemetry.atomic import write_text_atomic
+from telemetry.repos import Repo, load_repos
 
 STATUS_FILENAME = "loop-status.json"
 
@@ -144,7 +147,17 @@ def proposal_counts(sounding_root: Path, rows: list[dict[str, Any]]) -> dict[str
     """
     reports = sorted((sounding_root / "insights").glob("*-retro-auto.md"))
     if not reports:
-        return {"report": None, "findings": 0, "decided": 0, "deferred": 0, "undecided": 0}
+        return {
+            "report": None,
+            "findings": 0,
+            "decided": 0,
+            "deferred": 0,
+            "undecided": 0,
+            "evidence_ok": [],
+            "needs_feedback": [],
+            "person_only": [],
+            "unjudged": [],
+        }
     report = reports[-1]
     findings = set(_FINDING.findall(_read(report)))
     outcome_by_finding: dict[str, str] = {}
@@ -158,13 +171,28 @@ def proposal_counts(sounding_root: Path, rows: list[dict[str, Any]]) -> dict[str
             outcome_by_finding[str(target.get("finding"))] = str(row.get("outcome"))
     decided = {f for f in findings if outcome_by_finding.get(f) in ("accepted", "rejected")}
     deferred = {f for f in findings if outcome_by_finding.get(f) == "deferred"}
+    from telemetry import retro_judge
+
+    judged = retro_judge.labels(report.name, rows)
+    waiting = sorted(findings - decided)
     return {
         "report": report.name,
         "findings": len(findings),
         "decided": len(decided),
         "deferred": len(deferred),
         "undecided": len(findings) - len(decided),
+        # The judge's label on each finding still waiting (`telemetry --judge-proposals`).
+        "evidence_ok": [f for f in waiting if _label(judged, f) == retro_judge.LABEL_EVIDENCE_OK],
+        "needs_feedback": [
+            f for f in waiting if _label(judged, f) == retro_judge.LABEL_NEEDS_FEEDBACK
+        ],
+        "person_only": [f for f in waiting if _label(judged, f) == retro_judge.LABEL_PERSON_ONLY],
+        "unjudged": [f for f in waiting if f not in judged],
     }
+
+
+def _label(judged: dict[str, dict[str, Any]], finding: str) -> str | None:
+    return judged.get(finding, {}).get("label")
 
 
 def _age_days(day: str | None, today: date) -> int | None:
@@ -180,7 +208,12 @@ def _due(day: str | None, after_days: int, today: date) -> tuple[str | None, boo
     return next_due.isoformat(), today > next_due
 
 
-def collect(sounding_root: Path, store: Path | None = None, now: datetime | None = None) -> dict:
+def collect(
+    sounding_root: Path,
+    store: Path | None = None,
+    now: datetime | None = None,
+    repos: tuple[Repo, ...] | None = None,
+) -> dict:
     """Every stage's last run, next due date and waiting work, as one JSON-ready dict.
 
     `overdue` means the scheduler should have run the stage by now and has not: the
@@ -213,14 +246,9 @@ def collect(sounding_root: Path, store: Path | None = None, now: datetime | None
     retro_due, retro_overdue = _due(report_day, RETRO_DUE_AFTER_DAYS, today)
     applied = last_retro_round(sounding_root)
 
-    ledger = sounding_root / "tooling-ledger.md"
-    active = 0
-    if ledger.exists():
-        from telemetry.dashboard.sources import parse_ledger
+    ledger_rows, overdue_rows = _ledger_rows(sounding_root / "tooling-ledger.md", today)
 
-        active = len(parse_ledger(ledger))
-
-    return {
+    status: dict[str, Any] = {
         "collected_at": now.isoformat(timespec="seconds"),
         "stages": {
             "capture": capture,
@@ -248,8 +276,47 @@ def collect(sounding_root: Path, store: Path | None = None, now: datetime | None
             },
         },
         "proposals": proposal_counts(sounding_root, rows),
-        "ledger": {"active": active, "last_graduation": last_graduation(rows)},
+        "ledger": {
+            "active": len(ledger_rows),
+            "overdue": overdue_rows,
+            "last_graduation": last_graduation(rows),
+        },
+        "portfolio": portfolio.collect(
+            sounding_root,
+            repos if repos is not None else load_repos(),
+            _session_rows(store),
+            ledger_rows,
+            rows,
+            today,
+        ),
     }
+    status["attention"] = portfolio.attention(status)
+    return status
+
+
+def _session_rows(store: Path | None) -> list[dict[str, Any]]:
+    if store is None or not store.exists():
+        return []
+    from telemetry.factstore import read_all
+
+    try:
+        return read_all(store)
+    except (OSError, ValueError, sqlite3.Error):
+        return []
+
+
+def _ledger_rows(ledger: Path, today: date) -> tuple[list[str], list[dict[str, str]]]:
+    """(text of each active ledger row, the rows past their due date). A row is past
+    due whether or not it has ever been scored: either way it needs a decision."""
+    from telemetry import graduation
+
+    active = graduation.active_rows(_read(ledger))
+    overdue = [
+        {"change": row.change, "due": due.isoformat()}
+        for row in active
+        if today > (due := graduation.due_date(row))
+    ]
+    return [f"{row.change} {row.metric} {row.status}" for row in active], overdue
 
 
 def write(sounding_root: Path, store: Path | None = None) -> Path:

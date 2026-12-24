@@ -12,6 +12,7 @@ module back; callers import `telemetry.dashboard.registry` directly.
 from __future__ import annotations
 
 import functools
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,6 +73,8 @@ from telemetry.dashboard.tabs.session_health import (
 from telemetry.factstore import read_verdicts
 from telemetry.gitstore import read_issues
 from telemetry.loop import collect_plan_docs
+from telemetry.loop_status import STATUS_FILENAME
+from telemetry.portfolio import render_attention_strip, render_portfolio_card
 
 # Regions the v2 board declares but no longer displays. Context Health ends at tool
 # failures there, and the windowed COST-EFFICIENCY region absorbed the token/KPI cards.
@@ -158,15 +161,27 @@ def _plane_counts(i: RegionInputs) -> dict[str, str]:
     )
 
 
+def _loop_health_top(store: Path, sounding_root: Path) -> str:
+    """The needs-attention strip, the stage cards, then the per-repo table. The strip
+    and the table read loop-status.json as written: the page derives nothing itself."""
+    try:
+        status = json.loads((sounding_root / "telemetry" / STATUS_FILENAME).read_text())
+    except (OSError, json.JSONDecodeError):
+        status = None
+    return (
+        render_attention_strip(status)
+        + render_pipeline_health_region(store, sounding_root=sounding_root)
+        + render_portfolio_card(status)
+    )
+
+
 Renderer = Callable[[RegionInputs], str]
 
 REGIONS: dict[str, Renderer] = {
     "REVIEW-FINDINGS": lambda i: render_review_findings_region(i.review_findings),
     "EXPERIMENTS-LIFECYCLE": lambda i: render_experiments_region(i.experiments or None, i.store),
     "LOOP-CLOSURE": lambda i: render_loop_closure_card(i.ledger_log_or_default),
-    "PIPELINE-HEALTH": lambda i: render_pipeline_health_region(
-        i.store, sounding_root=i.ledger.parent
-    ),
+    "PIPELINE-HEALTH": lambda i: _loop_health_top(i.store, i.ledger.parent),
     "SCOPE-DECISIONS": lambda i: render_scope_decisions_region(
         i.telemetry_dir / "scope-decisions.jsonl"
     ),

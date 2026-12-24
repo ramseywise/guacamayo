@@ -78,4 +78,6 @@ jobs:
             plutil -lint "$plist"
             count=$((count + 1))
           done
-          test "$count" -eq 4
+          # One rendered file per job template; a fixed number broke when the retro job was added.
+          expected=$(ls scripts/*.plist | wc -l | tr -d " ")
+          test "$count" -eq "$expected"

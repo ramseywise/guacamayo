@@ -89,8 +89,8 @@ retro jobs each refresh it. Do not re-derive these dates from the logs: the nudg
 and the dashboard all read this file so that they cannot disagree.
 
 ```bash
-jq '{collected_at, stages: (.stages | map_values(del(.last_spawn))), proposals, ledger}' \
-  .sounding/telemetry/loop-status.json
+jq '{collected_at, stages: (.stages | map_values(del(.last_spawn))), proposals, ledger, attention,
+     issue_proposals: .portfolio.issue_proposals}' .sounding/telemetry/loop-status.json
 ```
 
 - **Absent, or `collected_at` older than a day**: run `uv run telemetry --loop-status` and read
@@ -103,6 +103,13 @@ jq '{collected_at, stages: (.stages | map_values(del(.last_spawn))), proposals, 
   human gate and has no due date; report its `age_days` otherwise.
 - **`proposals.undecided` > 0**: there are retro findings waiting for a decision. The
   "Retro proposals" step below presents them.
+- **`attention` is not empty**: it is the loop's own list of what is waiting or has stopped,
+  across every governed repo. Put each line under **Needs your input** as written; do not
+  re-derive it. An empty list is a result: say `Loop: nothing waiting.`
+- **`ledger.overdue` is not empty**: each row needs a decision this session (graduate, rewrite
+  the metric, or drop), through `/meta-retro`.
+- **`issue_proposals` is not empty**: the "Sweep blockers proposed as issues" step below
+  presents them.
 Skim `.sounding/state/*.md` — per-workstream cross-repo state; their **Open** sections feed the queue alongside plan docs. When a pick-up point belongs to another repo, offer to draft the prompt or spawn an agent scoped there.
 
 ### GitHub Issues board (cross-repo)
@@ -286,6 +293,12 @@ jq -r 'select(.action=="retro_proposal") | [.target.report, .target.finding, .ou
   and the proposed ledger dispositions as one item. Mark any finding whose target is under
   `~/.claude/`, a hook, or a settings file as **needs explicit approval**. Older undecided
   reports are superseded by the newest: say how many, do not list them.
+- **Show the judge's label beside each finding**, from `proposals` in `loop-status.json`:
+  `evidence_ok`, `needs_feedback`, `person_only` and `unjudged` each list finding ids.
+  `evidence-ok` means a small model read the quoted evidence as supporting the proposal;
+  `needs-feedback` means it did not, so suggest `/meta-feedback` before accepting;
+  `person-only` was never judged. The label is advice: it never stands in for the decision,
+  and an `evidence-ok` finding is still asked about.
 
 Ask for accept / reject / defer per finding, in the same pass as the board proposals. Append
 one line per decision to `.sounding/telemetry/actions.jsonl`:
@@ -296,6 +309,23 @@ one line per decision to `.sounding/telemetry/actions.jsonl`:
 
 Accepted in-repo findings are applied in-session and staged, never committed. An accepted
 ledger disposition is applied through `/meta-retro` (it writes the `## R<N>` header first).
+
+### Sweep blockers proposed as issues
+
+`portfolio.issue_proposals` in `loop-status.json` lists each sweep blocker that has stayed open
+for more than two sweeps and that nobody has accepted or rejected as an issue. Empty: say
+nothing. Otherwise list `repo`, `title`, `file:line`, `first_seen` and `sweeps_open`, and ask
+accept / reject / defer in the same pass as the proposals above.
+
+- **Accept**: `gh issue create` in that repo, with the finding's title, location and the sweep
+  dates. A private repo's finding goes only into that repo's own issue, never into another
+  repo's issue, a plan in a public repo, or the dashboard.
+- **Any answer**: append one line to `.sounding/telemetry/actions.jsonl`. An accepted or
+  rejected proposal is not listed again; a deferred one is.
+
+```json
+{"ts": "ISO-8601-UTC", "action": "sweep_issue_proposal", "target": {"key": "<key>", "repo": "<repo>"}, "outcome": "accepted|rejected|deferred", "reason": ""}
+```
 
 ### PRs updated since last wake
 

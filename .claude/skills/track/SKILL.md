@@ -251,5 +251,8 @@ for line in Path('.sounding/tooling-ledger.md').read_text().splitlines():
 ```
 
 Every overdue row gets a decision this round: graduate it (to
-`tooling-ledger-log.md`), rewrite its metric, or drop it. Leaving it is not one of
+`tooling-ledger-log.md`, as `verified`, `failed`, or `made-worse` when the reading moved
+away from the target), rewrite its metric, or drop it with the reason. A new due date is not
+a decision. `uv run telemetry --graduate` already archives a row that has read `failed` for
+4 days past its due date, so what is left here is trending, unscored or not yet applied. Leaving it is not one of
 the options — that is the behaviour this skill exists to end.

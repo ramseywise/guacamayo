@@ -39,6 +39,7 @@ _STATUS_ORDER = {
     "partial-verified": 0,
     "fixed-pending-commit": 0,
     "failed": 1,
+    "made-worse": 1,
     "trending": 2,
     "hypothesis": 3,
     "applied": 3,
@@ -47,6 +48,7 @@ _STATUS_ORDER = {
     "superseded": 5,
     "dropped": 5,
     "duplicate": 5,
+    "failed-lever-gone": 5,
 }
 
 
@@ -81,6 +83,8 @@ def render_experiments_card(
         "partial-verified": ("partial", "var(--good)"),
         "fixed-pending-commit": ("fixed", "var(--good)"),
         "failed": ("failed", "var(--bad)"),
+        "made-worse": ("made worse", "var(--bad)"),
+        "failed-lever-gone": ("lever gone", "var(--text-3)"),
         "inconclusive": ("inconclusive", "var(--warn)"),
         "hypothesis": ("open", "var(--text-3)"),
         "trending": ("trending", "var(--text-3)"),
@@ -143,6 +147,30 @@ _GRAD_ROW = re.compile(r"^\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|([^|]+)\|", re.M
 _RETRO_HEAD = re.compile(r"^## (R\d+)\b.*$", re.MULTILINE)
 
 
+# Archive verdict word (by prefix, first match wins) -> the closure card's bucket.
+# `failed-lever-gone` is about the lever, not the change, so it counts as superseded.
+_CLOSURE_BUCKETS = (
+    (("verified", "confirmed"), "verified"),
+    (("failed-lever-gone", "superseded"), "superseded"),
+    (("made-worse",), "made-worse"),
+    (("failed",), "failed"),
+)
+
+
+def _closure_bucket(verdict_cell: str) -> str:
+    """The bucket one archive Verdict cell counts in; "" for a header or an empty cell."""
+    cell = verdict_cell.strip().lower()
+    word = re.sub(r"[^a-z/-]", "", cell.split()[0]) if cell else ""
+    if not word or word.startswith(("verdict", "---")):
+        return ""
+    if "verified" in word and "failed" in word:  # "verified/failed" rollup cell
+        return "rollup"
+    for prefixes, bucket in _CLOSURE_BUCKETS:
+        if word.startswith(prefixes):
+            return bucket
+    return "inconclusive"
+
+
 def render_loop_closure_card(log_path: Path) -> str:
     """Graduation throughput from the append-only tooling-ledger archive.
 
@@ -156,29 +184,14 @@ def render_loop_closure_card(log_path: Path) -> str:
 
     verdicts: Counter[str] = Counter()
     for _date_cell, _change, _area, verdict_cell, _evidence in _GRAD_ROW.findall(text):
-        word = (
-            re.sub(r"[^a-z/]", "", verdict_cell.strip().lower().split()[0])
-            if verdict_cell.strip()
-            else ""
-        )
-        if not word or word.startswith(("verdict", "---")):
-            continue
-        if "verified" in word and "failed" in word:  # "verified/failed" rollup cell
-            verdicts["rollup"] += 1
-        elif word.startswith(("verified", "confirmed")):
-            verdicts["verified"] += 1
-        elif word.startswith("failed"):
-            verdicts["failed"] += 1
-        elif word.startswith("superseded"):
-            verdicts["superseded"] += 1
-        else:
-            verdicts["inconclusive"] += 1
+        if bucket := _closure_bucket(verdict_cell):
+            verdicts[bucket] += 1
 
     graduated = sum(verdicts.values())
     if not graduated:
         return ""
     rounds = len(_RETRO_HEAD.findall(text))
-    called = verdicts["verified"] + verdicts["failed"]
+    called = verdicts["verified"] + verdicts["failed"] + verdicts["made-worse"]
     hit_rate = verdicts["verified"] / called * 100 if called else 0.0
     # An archive with rows but no `## R<n>` header has no rounds to average over.
     per_round = f"{graduated / rounds:.1f}" if rounds else "—"
@@ -195,6 +208,8 @@ def render_loop_closure_card(log_path: Path) -> str:
         f'{verdicts["verified"]}</span><span class="label">verified</span></div>'
         f'<div class="stat"><span class="value" style="color:var(--bad)">'
         f'{verdicts["failed"]}</span><span class="label">failed</span></div>'
+        f'<div class="stat"><span class="value" style="color:var(--bad)">'
+        f'{verdicts["made-worse"]}</span><span class="label">made worse</span></div>'
         f'<div class="stat"><span class="value">{hit_rate:.0f}%</span>'
         f'<span class="label">hit rate (of called)</span></div>'
         f'<div class="stat"><span class="value">{rounds}</span>'
@@ -203,8 +218,9 @@ def render_loop_closure_card(log_path: Path) -> str:
         f'<span class="label">per round</span></div></div>'
         '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'
         "A failed experiment still closes the loop — it is a question answered. "
-        "Hit rate counts only verified/failed; inconclusive and superseded rows are "
-        "excluded from the denominator.</p></div>"
+        "Hit rate is verified out of verified, failed and made worse. Inconclusive and "
+        "superseded rows, and rows closed because their lever was removed, are left out "
+        "of it.</p></div>"
     )
 
 

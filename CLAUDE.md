@@ -51,9 +51,28 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 > **The loop applies one change unattended** (2026-12-24, #187): after `--facts`, the facts job
 > runs `uv run telemetry --graduate` (`src/telemetry/graduation.py`), which moves an active
 > ledger row to `tooling-ledger-log.md` as `verified` once its typed verdict has read
-> `confirmed` on registered signals for 4 days (two insights runs). A row that fails, trends,
-> names an unregistered signal or says its lever is not applied stays put. Each move is a
-> `graduate_ledger_row` row in `actions.jsonl`; `--graduate --dry-run` prints every row's reason.
+> `confirmed` on registered signals for 4 days (two insights runs). A row that has read `failed`
+> for as long moves too, once its due date has passed: as `failed`, or as `made-worse` when a
+> `ratio:` reading moved away from its target (#180). A row that trends, names an unregistered
+> signal or says its lever is not applied stays put; a trending row past due is reported as
+> overdue. Each move is a `graduate_ledger_row` row in `actions.jsonl`; `--graduate --dry-run`
+> prints every row's reason. `uv run telemetry --recheck` scores the archive's `verified` rows
+> again and changes nothing.
+> **A typed judge labels retro proposals; it decides nothing** (#182): the retro job runs
+> `uv run telemetry --judge-proposals` (`src/telemetry/judge.py`, `retro_judge.py`), which asks
+> one closed question of each undecided finding in the newest retro report (does the quoted
+> evidence support the proposal?), twice with the options reversed, and writes a
+> `judge_retro_proposal` row in `actions.jsonl`: `evidence-ok` at 0.7 or above,
+> `needs-feedback` below it, `person-only` (never asked) for a finding that targets a hook, a
+> settings file or an identity file. The backend is Haiku through the `claude` CLI on the plan;
+> `TELEMETRY_JUDGE=jev` uses Jev and needs `TYPESAFE_API_KEY`. The labels are advisory.
+> **Loop status covers every governed repo** (#187 Phase 4): `loop-status.json` also carries
+> `portfolio` (per repo in `repos.toml`: sessions in 7 days, open sweep findings and blockers,
+> open experiments; `src/telemetry/portfolio.py`), `ledger.overdue`, and `attention`, the list of
+> what is waiting on a person or has stopped. A sweep blocker open for more than two sweeps
+> appears in `portfolio.issue_proposals`; `/meta-wake` asks before any issue is created. The
+> Loop Health tab opens with the attention list and ends with the per-repo table; a private
+> repo's findings and attention lines are counted there, never shown.
 
 The dashboard (`docs/dashboard.html`) is the shared artifact connecting all skills — /meta-wake reads it, /meta-grow refreshes it, /meta-dream finalizes it. Seven tabs: **Overview** (system architecture diagram), **Cost & Efficiency**, **Session Health**, **Context Health**, **Loop Health** (pipeline stage liveness — last-fire timestamps for capture/insights/feedback/retro/config + pending hypothesis count; populated by `render_pipeline_health_region()`), **Experiments**, **Retro** (graduation rate). Auto-updates via `uv run telemetry --facts`. Full tab descriptions in `README.md §The Dashboard`.
 
