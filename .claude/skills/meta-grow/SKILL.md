@@ -124,14 +124,14 @@ Whether or not the marker is present, always spawn insights below.
 Always spawn `/meta-insights` as a background agent. This keeps `insights-log.md` fresh so signals below and `/meta-wake` reads are never stale.
 
 ```
-Agent(agentType: "persistence", model: "haiku", run_in_background: true)
+Agent(subagent_type: "persistence", model: "haiku", run_in_background: true)
 prompt: |
   Repo: ~/workspace/guacamayo
   Task: Run /meta-insights. Append a new dated section to .sounding/insights/insights-log.md.
 ```
 
 The append-only constraints (Edit tool only, exact header shape, EOF append, longer-file
-invariant) live in `.claude/agents/persistence.md` — the agentType loads them; do not
+invariant) live in `.claude/agents/persistence.md` — the agent type loads them; do not
 re-inline them here. (The history that earned them: a quoting bug in `cat "$(cat ...)"`
 destroyed insights-log.md once; `git restore` destroyed it a second time.)
 
@@ -192,7 +192,7 @@ Don't wait for it — continue with signal reads below using existing data. The 
   precisely because /meta-grow spawns it *itself* (Step 4a). Do the same for the retro.
 
   ```
-  Agent(agentType: "persistence", model: "sonnet", run_in_background: false)
+  Agent(subagent_type: "persistence", model: "sonnet", run_in_background: false)
   prompt: |
     Repo: ~/workspace/guacamayo
     Task: Run /meta-retro. Read .sounding/insights/insights-log.md for latest insights
@@ -201,7 +201,7 @@ Don't wait for it — continue with signal reads below using existing data. The 
   ```
 
   The retro contract (ledger targets, R# increment, propose-only, never commit) lives in
-  `.claude/agents/persistence.md` — the agentType loads it.
+  `.claude/agents/persistence.md` — the agent type loads it.
 
   **Then verify it landed — the agent's success report is not evidence.**
 

@@ -116,8 +116,9 @@ _ENTRIES: list[Signal] = [
         KIND_SESSION,
         _execution_skill_compliance_pct,
         "Percent of execution sessions that invoked at least one guardrail skill "
-        "(workflow-execute/review, code-review/debug/refactor). Identity and meta "
-        "skills are excluded (feedback-log 2026-08-20, C5).",
+        "(workflow-execute/build/review, code-review/debug/refactor, any proto-*). "
+        "Identity and meta skills are excluded (feedback-log 2026-08-20, C5). proto-* and "
+        "workflow-build count from 2026-12-24: readings before and after are not comparable.",
     ),
     Signal(
         "top-session-cost-concentration",

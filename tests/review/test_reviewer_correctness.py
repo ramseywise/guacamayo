@@ -385,6 +385,25 @@ class TestReporterIdentity:
         assert "wander" in repairs[0][1]
         assert [f.reporter for f in result.findings] == [Reporter.CORRECTNESS]
 
+    @pytest.mark.parametrize("repair_result", ["scan_error", "still_invalid"])
+    def test_failed_repair_keeps_the_findings_pass_one_validated(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, repair_result: str
+    ) -> None:
+        """One malformed finding must not take a valid blocker down with it."""
+        mislabelled = {**_finding(), "id": "WD-001", "reporter": "wander"}
+
+        async def repair(dim, files, config, errors):
+            if repair_result == "scan_error":
+                return ScanError(dimension=dim, subtype="timeout", detail="repair timed out")
+            return [mislabelled]
+
+        monkeypatch.setattr("review.driver._repair_scan", repair)
+        result = run_review(
+            _config(repo, files=["app.py"]), scan_fn=_scan([_finding(), mislabelled])
+        )
+        assert [f.reporter for f in result.findings] == [Reporter.CORRECTNESS]
+        assert [e.dimension for e in result.errors] == ["correctness"]
+
 
 class TestSweepProvenance:
     def test_sweep_records_what_produced_it(self, repo: Path) -> None:

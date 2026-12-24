@@ -25,7 +25,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from telemetry.repos import Repo
+from telemetry.repos import Repo, mentions_private, public_labels
 
 SESSION_WINDOW_DAYS = 7
 # A blocker is proposed as an issue once it has been open for more sweeps than this.
@@ -246,7 +246,7 @@ def _portfolio_lines(portfolio: dict[str, Any]) -> list[str]:
 
 
 def _public(line: str, private: set[str]) -> bool:
-    return not any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", line) for name in private)
+    return not mentions_private(line, private)
 
 
 def render_attention_strip(status: dict[str, Any] | None) -> str:
@@ -311,6 +311,7 @@ def render_portfolio_card(status: dict[str, Any] | None) -> str:
     rows = portfolio.get("repos") or []
     if not rows:
         return ""
+    labels = public_labels((row["repo"], row["visibility"]) for row in rows)
     body = ""
     for row in rows:
         private = row["visibility"] == "private"
@@ -318,7 +319,7 @@ def render_portfolio_card(status: dict[str, Any] | None) -> str:
         blockers = "private" if private else str(row["open_blockers"])
         if not row["reviewed"]:
             findings = blockers = "not reviewed"
-        name = html.escape(row["repo"]) + ("" if row["cloned"] else " (not cloned)")
+        name = html.escape(labels[row["repo"]]) + ("" if row["cloned"] else " (not cloned)")
         body += (
             f"<tr><td>{name}</td><td>{row['sessions_7d']}</td><td>{findings}</td>"
             f"<td>{blockers}</td><td>{row['open_experiments']}</td></tr>"
@@ -328,10 +329,10 @@ def render_portfolio_card(status: dict[str, Any] | None) -> str:
         '<div class="card"><div class="card-title">Loop by repo</div>'
         '<p class="card-note">Every repo in <code>repos.toml</code>. Findings and blockers '
         "are the open rows of the portfolio sweep's ledger.</p>"
-        "<table><thead><tr><th>Repo</th>"
+        '<div class="table-view"><table><thead><tr><th>Repo</th>'
         f"<th>Sessions ({window}d)</th><th>Open findings</th><th>Open blockers</th>"
         "<th>Experiments</th></tr></thead>"
-        f"<tbody>{body}</tbody></table>"
+        f"<tbody>{body}</tbody></table></div>"
         '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'
         f"{len(rows)} repos; last sweep {html.escape(str(portfolio.get('last_sweep') or 'never'))}"
         f" ({portfolio.get('sweeps', 0)} sweeps on record). Experiments are the active ledger "

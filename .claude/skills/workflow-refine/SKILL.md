@@ -29,7 +29,7 @@ in parallel — the point is breadth, not depth.
 Each agent gets this prompt shape:
 
 ```
-Agent(model: "haiku", run_in_background: true)
+Agent(subagent_type: "general-purpose", model: "haiku", run_in_background: true)
 prompt: |
   Research this issue for a refinement pass. You are investigating feasibility,
   scope, and approach — not implementing.

@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from telemetry.actions import (
     auto_close_merged,
     auto_fix_label,
@@ -107,6 +109,32 @@ class TestAutoCloseMergedNegative:
         logged = json.loads(lines[0])
         assert logged["outcome"] == "declined"
         assert logged["action"] == "auto_close_merged"
+
+    @pytest.mark.parametrize(
+        "pr_fields",
+        [
+            {"state": "OPEN"},
+            {"state": "CLOSED", "merged_at": None},
+            {"state": "MERGED", "merged_at": "2026-08-01T00:00:00Z", "head_ref": "GUA-7-other"},
+        ],
+    )
+    def test_declined_when_the_closing_pr_is_not_this_branch_merged(
+        self, tmp_path: Path, pr_fields: dict[str, Any]
+    ) -> None:
+        """NEGATIVE TEST: "Closes #42" in an unmerged or unrelated PR closes nothing."""
+        log_path = tmp_path / "actions.jsonl"
+
+        with patch("telemetry.actions.subprocess.run") as mock_run:
+            rec = auto_close_merged(
+                _proposal(),
+                branch_facts=[_branch_fact(is_ancestor=True)],
+                prs=[{**_pr(), **pr_fields}],
+                actions_log=log_path,
+            )
+
+        assert rec["outcome"] == "declined", f"Expected declined, got: {rec}"
+        assert "no merged PR body" in rec["reason"]
+        mock_run.assert_not_called()
 
     def test_declined_when_no_closes_in_pr_body(self, tmp_path: Path) -> None:
         """NEGATIVE TEST: no Closes #N in any PR body → declined, no gh call."""

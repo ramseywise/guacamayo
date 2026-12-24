@@ -23,6 +23,16 @@ ACTIVE_REPOS: tuple[str, ...] = tuple(r.name for r in load_repos())
 
 _GH_LIST_LIMIT = 100
 
+# Every `gh <kind> list` call that failed in this process, as {"repo", "reason"}.
+# `_gh_list` returns [] on failure, which reads the same as "nothing open"; this is
+# how a caller tells the two apart and names the repos its report does not cover.
+_GH_FETCH_FAILURES: list[dict[str, str]] = []
+
+
+def _gh_failed(kind: str, repo: str, why: str) -> list[dict[str, Any]]:
+    _GH_FETCH_FAILURES.append({"repo": repo, "reason": f"gh {kind} fetch failed: {why}"})
+    return []
+
 
 def _gh_list(
     kind: str, repo: str, owner: str, state: str, fields: str, limit: int = _GH_LIST_LIMIT
@@ -38,7 +48,7 @@ def _gh_list(
     import subprocess
 
     if not shutil.which("gh"):
-        return []
+        return _gh_failed(kind, repo, "gh not installed")
     try:
         out = subprocess.run(
             [
@@ -59,14 +69,14 @@ def _gh_list(
             timeout=60,
             check=False,
         )
-    except (subprocess.SubprocessError, OSError):
-        return []
+    except (subprocess.SubprocessError, OSError) as exc:
+        return _gh_failed(kind, repo, type(exc).__name__)
     if out.returncode != 0 or not out.stdout.strip():
-        return []
+        return _gh_failed(kind, repo, f"exit {out.returncode}")
     try:
         payload = json.loads(out.stdout)
     except json.JSONDecodeError:
-        return []
+        return _gh_failed(kind, repo, "output was not JSON")
     if len(payload) >= limit:
         print(
             f"WARNING: gh {kind} list for {owner}/{repo} returned {len(payload)} rows, "
@@ -614,6 +624,7 @@ def _run_consistency() -> None:
     prs: list[dict[str, Any]] = []
     repo_roots: dict[str, Path] = {}
     branch_facts: list[BranchFact] = []
+    _GH_FETCH_FAILURES.clear()
     for repo in repos:
         root = workspace / repo
         if root.is_dir():
@@ -621,6 +632,10 @@ def _run_consistency() -> None:
             branch_facts.extend(_collect_branch_facts(repo, root))
         issues.extend(_fetch_issues_with_bodies(repo))
         prs.extend(_fetch_open_prs(repo))
+    # A repo whose fetch failed contributes no issues, so it can raise no finding.
+    # Named here and in the report, as `_run_board` does: a report that leaves it out
+    # presents an unchecked repo as a clean one.
+    skipped_repos = [dict(row) for row in _GH_FETCH_FAILURES]
 
     if not issues:
         exc = EmptyInputError(
@@ -658,6 +673,7 @@ def _run_consistency() -> None:
         repos_checked=list(repo_roots),
         unmatchable_plans=unmatchable_plans,
     )
+    report["skipped_repos"] = skipped_repos
 
     out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -674,3 +690,6 @@ def _run_consistency() -> None:
         f"Coverage: {len(issues)} issues across {len(repo_roots)} repos; "
         f"{unmatchable_plans} plans join to no issue"
     )
+    if skipped_repos:
+        names = ", ".join(sorted({row["repo"] for row in skipped_repos}))
+        print(f"WARNING: not checked, gh fetch failed: {names}", file=sys.stderr)

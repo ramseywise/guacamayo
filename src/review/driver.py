@@ -98,8 +98,8 @@ class DriverConfig:
     # agents/skills dirs: default to guacamayo's own .claude/, not the target repo's.
     # Review is owned here and runs against any repo; a target repo has no `review`
     # agent, so anchoring on it made every cross-repo dimension `agent_not_found`.
-    agents_dir: Path | None = None
-    skills_dir: Path | None = None
+    agents_dir: Path = field(default_factory=lambda: _OWNER_CLAUDE_DIR / "agents")
+    skills_dir: Path = field(default_factory=lambda: _OWNER_CLAUDE_DIR / "skills")
     # escape hatch: set False to skip static analysis (e.g. in tests that don't need it)
     static_analysis: bool = True
     # session_id: passed from invoking skill via --session-id; null when absent
@@ -117,10 +117,6 @@ class DriverConfig:
         self.reviews_dir = Path(self.reviews_dir)
         if not self.reviews_dir.is_absolute():
             self.reviews_dir = self.repo / self.reviews_dir
-        if self.agents_dir is None:
-            self.agents_dir = _OWNER_CLAUDE_DIR / "agents"
-        if self.skills_dir is None:
-            self.skills_dir = _OWNER_CLAUDE_DIR / "skills"
 
 
 @dataclass
@@ -722,13 +718,17 @@ async def _settle_dimension(
             file=sys.stderr,
         )
         repaired_raw = await _repair_scan(dim, files, config, "\n".join(dim_errors[:5]))
+        # A failed repair keeps what pass 1 already validated, as the ScanError path
+        # above does. Dropping it lost a real blocker behind one malformed finding;
+        # the dimension is still reported as failed.
         if isinstance(repaired_raw, ScanError):
             repaired_raw.dimension = dim
-            return [], repaired_raw, failed(f"repair failed: {repaired_raw.subtype}")
+            return findings, repaired_raw, failed(f"repair failed: {repaired_raw.subtype}")
 
         # Re-validate repaired findings. The repair re-scans the same files in full,
         # so its output replaces pass 1 rather than adding to it — appending would
         # double every finding that was already valid before the repair.
+        pass_one = findings
         findings, repair_errors = _validate_findings(repaired_raw, reporter)
         if repair_errors:
             scan_err = ScanError(
@@ -736,7 +736,7 @@ async def _settle_dimension(
                 subtype="validation_error",
                 detail="\n".join(repair_errors[:5]),
             )
-            return [], scan_err, failed("validation failed after repair")
+            return pass_one, scan_err, failed("validation failed after repair")
 
     return findings, None, ReporterDispatchEntry(reporter=reporter, status="completed")
 
@@ -778,6 +778,31 @@ def _trend_markdown(config: DriverConfig) -> str:
     if not (prev_sweep and curr_sweep):
         return ""
     return render_trend_report(build_trend_report(prev_sweep, curr_sweep))
+
+
+def _keep_reviewed_files_in_verdict(
+    findings: list[ReviewFinding], reviewed: list[str]
+) -> list[ReviewFinding]:
+    """Re-mark ``pre_existing`` findings on a file this run was asked to review.
+
+    ``pre_existing`` means the branch did not touch the file, and such findings never
+    reach the verdict. That is right for a context file a reporter wandered into, and
+    wrong for a file in the review's own scope: ``--files`` on an unchanged file, or
+    the whole-tree fallback when the diff is empty, returned ``approve`` whatever was
+    found. Those findings become ``unknown``, which blocks.
+    """
+    scope = {name.removeprefix("./") for name in reviewed}
+    out: list[ReviewFinding] = []
+    for finding in findings:
+        first = finding.location.files[0] if finding.location.files else None
+        if (
+            finding.attribution == Attribution.PRE_EXISTING
+            and first is not None
+            and first.path.removeprefix("./") in scope
+        ):
+            finding = finding.model_copy(update={"attribution": Attribution.UNKNOWN})
+        out.append(finding)
+    return out
 
 
 def _build_report(
@@ -915,7 +940,9 @@ async def _run_review_async(
     # --- Stage 4b: branch attribution join ---
     # Applied once after dedup so every merged finding carries an attribution field.
     # One git diff call + one git rev-list call for the whole sweep.
-    merged_findings = attribute_findings(merged_findings, config.repo)
+    merged_findings = _keep_reviewed_files_in_verdict(
+        attribute_findings(merged_findings, config.repo), files
+    )
 
     # --- Stage 5: fingerprint + sweep persistence ---
     if config.save_sweep:

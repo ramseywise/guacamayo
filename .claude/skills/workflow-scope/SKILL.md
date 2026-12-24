@@ -110,7 +110,7 @@ attempt. Two tries means the problem needs judgment, not repetition.
 ### Research stage (if routed)
 
 ```
-Agent(model: "sonnet", run_in_background: false)
+Agent(subagent_type: "plan-refine-scout", run_in_background: false)
 prompt: |
   Repo: <repo-path>
   Issue: #<N> — <title>
@@ -125,7 +125,7 @@ prompt: |
 ### Plan stage
 
 ```
-Agent(model: "sonnet", run_in_background: false)
+Agent(subagent_type: "plan-refine-scout", run_in_background: false)
 prompt: |
   Repo: <repo-path>
   Issue: #<N> — <title>
@@ -141,7 +141,7 @@ prompt: |
 ### Refine stage
 
 ```
-Agent(model: "sonnet", run_in_background: false)
+Agent(subagent_type: "plan-refine-scout", run_in_background: false)
 prompt: |
   Repo: <repo-path>
   Issue: #<N> — <title>

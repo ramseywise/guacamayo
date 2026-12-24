@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from telemetry.catalogue import Entry
 from telemetry.dashboard import (
     inject_regions,
     render_friction_regroup_card,
@@ -92,11 +93,15 @@ def test_render_skill_economics_card_with_data(tmp_path: Path) -> None:
         [_row("j1", skill_costs=json.dumps({"wake": 500.0, "grow": 200.0}))],
         store,
     )
-    result = render_skill_economics_card(store)
+    entries = (
+        Entry("meta-wake", "skill", "guacamayo", False),
+        Entry("meta-grow", "skill", "guacamayo", False),
+    )
+    result = render_skill_economics_card(store, entries=entries)
     assert result
     assert "agent economics" in result
-    assert "wake" in result
-    assert "grow" in result
+    assert "<code>meta-wake</code>" in result, "the pre-rename name folds into the current one"
+    assert "<code>meta-grow</code>" in result
 
 
 def test_render_skill_economics_card_no_data(tmp_path: Path) -> None:
@@ -403,7 +408,7 @@ def test_pipeline_health_feedback_never_run_is_grey_not_red(tmp_path: Path) -> N
 
     cell = _feedback_cell(fragment)
     assert "never run" in cell
-    assert "manual gate — not yet run" in cell
+    assert "not yet run" in cell
     assert "var(--text-3)" in cell
     assert "✗" not in cell
 
@@ -414,8 +419,33 @@ def test_pipeline_health_feedback_fresh_run_is_green(tmp_path: Path) -> None:
 
     cell = _feedback_cell(render_pipeline_health_region(_pipeline_store(tmp_path)))
     assert "✓" in cell
-    assert "manual gate" in cell
+    assert "covers the newest insights run" in cell
     assert "never run" not in cell
+
+
+def test_pipeline_health_feedback_behind_insights_is_yellow(tmp_path: Path) -> None:
+    """A run from today is not green while a newer insights section is unchecked."""
+    _write_feedback_log(tmp_path, f"# Feedback Run — {_utc_today().isoformat()}\n")
+    insights = tmp_path / ".sounding" / "insights" / "insights-log.md"
+    insights.parent.mkdir(parents=True, exist_ok=True)
+    insights.write_text("## 2099-01-01\n")
+
+    cell = _feedback_cell(render_pipeline_health_region(_pipeline_store(tmp_path)))
+    assert "⚠" in cell
+    assert "insights 2099-01-01 not yet checked" in cell
+
+
+def test_pipeline_health_feedback_failed_spawn_is_red(tmp_path: Path) -> None:
+    """A failed unattended run shows red even beside a fresh hand-written record."""
+    _write_feedback_log(tmp_path, f"# Feedback Run — {_utc_today().isoformat()}\n")
+    actions = tmp_path / ".sounding" / "telemetry" / "actions.jsonl"
+    actions.write_text(
+        '{"action": "spawn_feedback", "outcome": "failed", "reason": "claude exited 1"}\n'
+    )
+
+    cell = _feedback_cell(render_pipeline_health_region(_pipeline_store(tmp_path)))
+    assert "✗" in cell
+    assert "last auto-run failed: claude exited 1" in cell
 
 
 def test_pipeline_health_feedback_stale_run_is_red(tmp_path: Path) -> None:

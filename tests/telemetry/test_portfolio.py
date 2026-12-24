@@ -241,7 +241,8 @@ def test_the_repo_table_withholds_a_private_repos_findings() -> None:
     out = portfolio.render_portfolio_card(_page_status())
 
     assert "<td>alpha</td><td>4</td><td>17</td><td>3</td><td>1</td>" in out
-    assert "<td>secret</td><td>4</td><td>private</td><td>private</td><td>1</td>" in out
+    assert "<td>private repo</td><td>4</td><td>private</td><td>private</td><td>1</td>" in out
+    assert "secret" not in out
     assert "2 repos" in out
     assert portfolio.render_portfolio_card(None) == ""
 

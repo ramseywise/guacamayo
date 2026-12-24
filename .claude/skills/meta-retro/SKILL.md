@@ -72,6 +72,16 @@ frontmatter matches the directory name. Mismatches break `/slash` dispatch silen
 
 Read what exists; skip gracefully what doesn't. Note which sources you actually used.
 
+0. **Feedback record**: read the newest `# Feedback Run` section of
+   `~/workspace/guacamayo/.sounding/telemetry/feedback-log.md` before the insights log. It
+   holds a verdict per insights claim, checked against the raw transcripts. Give each finding
+   in Step 2 a `Feedback verdict:` line (`CONFIRMED`, `OVERSTATED`, `INVERTED`, `PHANTOM`,
+   `UNMEASURABLE`, or `not checked`). Propose no enforcement for a `PHANTOM` or `INVERTED`
+   claim, and use the measured number, not the stated one, for an `OVERSTATED` claim. If the
+   run is older than the newest insights section, say so at the top of the report: those
+   claims are unverified. A run marked `(unattended)` was made by the retro job; its
+   verdicts are advice.
+
 1. **Insights summary**: read `~/workspace/guacamayo/.sounding/insights/insights-log.md` first
    (written by `/meta-insights` — contains experiment verdicts, recommendations, model/skill/tool
    economics, and trends). If it doesn't exist or is stale (>7 days), fall back to running

@@ -10,6 +10,7 @@ from typing import Any
 from telemetry.dashboard.charts import (
     _dual_chart_svg,
 )
+from telemetry.dashboard.scope import Column, render_by_repo_card
 from telemetry.dashboard.series import (
     JULY_BOUNDARY,
     Point,
@@ -161,10 +162,29 @@ def _cost_efficiency_panel(rows: list[dict[str, Any]], store: Path, cutoff: str 
             f"{breach}</div>"
         )
 
+    def _cost(mine: list[dict[str, Any]]) -> float:
+        return sum(float(r.get("cost_units") or 0) for r in mine)
+
+    by_repo = render_by_repo_card(
+        rows,
+        (
+            Column("Cost units", lambda mine: f"{_cost(mine) / 1e6:,.1f}M"),
+            Column(
+                "Share of cost",
+                lambda mine: f"{100 * _cost(mine) / total_cost:.0f}%" if total_cost else "\u2014",
+            ),
+            Column("Turns", lambda mine: f"{sum(int(r.get('human_turns') or 0) for r in mine):,}"),
+        ),
+        "The three headline figures above, per repo. A session's whole cost goes to one "
+        "repo here; the Repo effort card further down splits a session across the repos "
+        "it touched, so the two tables differ. The charts below cannot be filtered by repo.",
+    )
+
     return (
         f'<div class="ikpi-grid four" style="grid-template-columns:repeat(3,1fr)">{headline}</div>\n'
+        + by_repo
         # Row 1: cost + cache
-        '<div class="card-row">'
+        + '<div class="card-row">'
         + _chart(
             "Cost per session",
             "Lower is better. Solid = p50, dashed = p90.",

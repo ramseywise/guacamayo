@@ -12,6 +12,7 @@ from typing import Any
 from telemetry.dashboard.charts import (
     trend_7d,
 )
+from telemetry.dashboard.scope import Column, render_by_repo_card
 from telemetry.dashboard.series import (
     _CONTEXT_LIMIT,
     _percentile,
@@ -29,6 +30,12 @@ from telemetry.dashboard.style import (
 from telemetry.factstore import (
     read_all,
 )
+
+_BY_REPO_HEADERS = {
+    "user_interruptions": "Interruptions",
+    "tool_error_count": "Tool failures",
+    "bash_antipatterns": "Bash antipatterns",
+}
 
 
 def _session_health_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None) -> str:
@@ -101,9 +108,34 @@ def _session_health_panel(rows: list[dict[str, Any]], store: Path, cutoff: str |
         f"column; tool failures and interruptions over all {n:,}.</p>"
     )
 
+    def _median_turns(mine: list[dict[str, Any]]) -> str:
+        vals = [float(r["human_turns"]) for r in mine if r.get("human_turns") is not None]
+        return f"{_percentile(vals, 50):,.0f}" if vals else "\u2014"
+
+    def _per_session(column: str) -> Column:
+        def cell(mine: list[dict[str, Any]]) -> str:
+            scored = [r for r in mine if r.get(column) is not None]
+            if not scored:
+                return "\u2014"
+            total = sum(int(r[column]) for r in scored)
+            return f"{total:,} ({total / len(scored):.1f} per session)"
+
+        return Column(_BY_REPO_HEADERS[column], cell)
+
+    by_repo = render_by_repo_card(
+        rows,
+        (
+            Column("Turns / session (median)", _median_turns),
+            _per_session("user_interruptions"),
+            _per_session("tool_error_count"),
+            _per_session("bash_antipatterns"),
+        ),
+        "The four headline figures above, per repo. The charts below cannot be filtered by repo.",
+    )
+
     return (
         f'<div class="ikpi-grid four">{headline}</div>\n'
-        f"{fence}"
+        f"{fence}{by_repo}"
         '<div style="border-top:1px solid var(--border);margin:28px 0 20px"></div>\n'
         '<h3 style="font-size:15px;font-weight:600;margin-bottom:16px">'
         "Session Profile</h3>\n" + _session_health_viz(rows, n)

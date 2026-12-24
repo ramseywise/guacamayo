@@ -22,6 +22,8 @@ from telemetry.factstore import (
 def _fmt_value(value: float, unit: str) -> str:
     if unit == "pct":
         return f"{value:.0f}%"
+    if unit == "tokens" and abs(value) >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
     if unit == "tokens" and abs(value) >= 1000:
         return f"{value / 1000:.0f}k"
     if unit == "cost" and abs(value) >= 1_000_000:

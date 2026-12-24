@@ -26,6 +26,7 @@ leftover=$(git worktree list --porcelain 2>/dev/null \
 
 removed=0
 kept=0
+recent=0
 for wt in $leftover; do
   case "$wt" in
     */.worktrees/*|*/agent-*)
@@ -36,6 +37,17 @@ for wt in $leftover; do
       if [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then
         echo "Kept worktree with uncommitted changes: $wt"
         kept=$((kept + 1))
+        continue
+      fi
+      # A clean worktree is not proof its agent is done: one that has only read so
+      # far, or has committed everything, is clean too. SubagentStop fires for every
+      # agent, so leave anything touched in the last ${WORKTREE_MIN_AGE_MINS:-120}
+      # minutes to its owner.
+      # WORKTREE_MIN_AGE_MINS=0 turns the age check off.
+      if [ "${WORKTREE_MIN_AGE_MINS:-120}" -gt 0 ] \
+        && [ -n "$(find "$wt" -maxdepth 2 -mmin -"${WORKTREE_MIN_AGE_MINS:-120}" 2>/dev/null | head -1)" ]; then
+        echo "Kept recent worktree (may belong to a running agent): $wt"
+        recent=$((recent + 1))
         continue
       fi
       if git worktree remove "$wt" 2>/dev/null; then
@@ -50,6 +62,10 @@ if [ "$removed" -gt 0 ]; then
 fi
 if [ "$kept" -gt 0 ]; then
   echo "Left $kept worktree(s) in place — uncommitted work."
+fi
+
+if [ "$recent" -gt 0 ]; then
+  echo "Left $recent recent worktree(s) in place — remove with: make clean-worktrees"
 fi
 
 exit 0

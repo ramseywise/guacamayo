@@ -1,0 +1,16 @@
+kind = "defect"
+batch = "2026-12-24"
+origin = "real: guacamayo src/telemetry/sweep.py wrote review findings to a file the corpus reader never opened (#183); multi-file"
+summary = "The sweep writes its findings to review-findings.jsonl. The dashboard reads findings.jsonl and treats a missing file as no findings, so sweep findings never appear and the tile reads 0."
+[[labels]]
+file = "src/sweep/store.py"
+anchor = 'SWEEP_FINDINGS = "review-findings.jsonl"'
+dimensions = ["correctness", "silent-failure", "intent"]
+keywords = ['review-findings\.jsonl', '(different|another|separate|wrong|mismatch\w*) (file|path|name)', '(never|not|nothing|no one|nobody) (\w+ ){0,3}(read|load|open|reach|appear|show)']
+[[labels]]
+file = "src/dashboard/findings.py"
+anchor = 'path = telemetry_dir / "findings.jsonl"'
+span = 3
+same_as = 0
+dimensions = ["correctness", "silent-failure", "intent"]
+keywords = ['review-findings\.jsonl', '(different|another|separate|wrong|mismatch\w*) (file|path|name)', '(never|not|nothing|no one|nobody) (\w+ ){0,3}(read|load|open|reach|appear|show)']

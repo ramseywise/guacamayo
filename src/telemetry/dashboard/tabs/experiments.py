@@ -739,6 +739,12 @@ def render_cadence_region(
         if gaps
         else ""
     )
+    if gaps and typical_gap and max(gaps) > 4 * typical_gap:
+        # One long gap is a stretch when no retro ran, not the cadence; say which it is.
+        note += (
+            f" The {max(gaps)}-day interval is a stretch in which no retro ran; "
+            f"the median is the usual cadence."
+        )
     return (
         '<div class="card">'
         '<div class="card-title">Cadence &mdash; the due-date question</div>'

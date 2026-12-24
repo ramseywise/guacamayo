@@ -94,7 +94,7 @@ loop: a figure is a claim until you can see what it was computed over.
 
 | Module | Role |
 |--------|------|
-| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--judge-proposals` |
+| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--parity` / `--review-units` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--judge-proposals` |
 | `board_cli.py` | The `--board` and `--consistency` commands and their `gh` collection |
 | `factstore.py` | SQLite read/write for the session fact store (upsert on `session_id`), schema and migrations |
 | `sessions.py` | Transcript parsing → session facts; the `Transcripts` protocol and its one implementation, `ClaudeCodeTranscripts` |

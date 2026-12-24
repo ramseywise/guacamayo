@@ -11,7 +11,13 @@ _HERE = Path(__file__).parent
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="telemetry-cron.sh needs jq")
 @pytest.mark.parametrize(
-    "script", ["test_insights_spawn.sh", "test_retro_spawn.sh", "test_spawn_failures.sh"]
+    "script",
+    [
+        "test_insights_spawn.sh",
+        "test_feedback_spawn.sh",
+        "test_retro_spawn.sh",
+        "test_spawn_failures.sh",
+    ],
 )
 def test_cron_spawn_script(script: str) -> None:
     result = subprocess.run(

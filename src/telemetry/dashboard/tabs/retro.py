@@ -182,11 +182,10 @@ def render_insights_region(report_path: Path | None, *, today: str | None = None
     would be one more thing to keep in sync.
     """
     if report_path is None or not report_path.exists():
-        return (
-            '<div class="card"><div class="card-title">Daily insights</div>'
-            '<p class="card-note">No insights report found. Run <code>/meta-insights</code> '
-            "to generate one.</p></div>"
-        )
+        # /meta-insights writes its report under .sounding/, which is never published, so
+        # an absent report is the normal state of the page. A card telling the reader to
+        # run the skill would never clear (docs/architecture/ownership.md).
+        return ""
 
     raw = report_path.read_text(encoding="utf-8")
 

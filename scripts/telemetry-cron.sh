@@ -12,9 +12,11 @@
 #                  .sounding/telemetry/board.json so /wake reads state instead
 #                  of re-running gh sweeps. RunAtLoad so a reboot populates it
 #                  immediately rather than leaving a 10-minute hole.
-#   retro  daily — starts /meta-retro unattended when no retro report is newer
-#                  than 7 days. Its own job since 2026-12-24: a retro runs for
-#                  minutes, and inside the board job it held up the board tick.
+#   retro  daily — starts /meta-feedback unattended when the insights log is
+#                  newer than the last feedback run, then /meta-retro when no
+#                  retro report is newer than 7 days. Its own job since
+#                  2026-12-24: a retro runs for minutes, and inside the board
+#                  job it held up the board tick.
 #   sweep  weekly — portfolio sweep: state + code review of every repo in
 #                  repos.toml, digest to .sounding/sweeps/. The review runs the
 #                  agent SDK on the plan, so ANTHROPIC_API_KEY is unset first.
@@ -114,15 +116,29 @@ case "${MODE}" in
         SWEEP_DIR="${REPO_DIR}/.sounding/telemetry"
         SWEEP_LOCK="${SWEEP_DIR}/sweep.lock"
         SWEEP_STAMP="${SWEEP_DIR}/stamps/sweep-$(date '+%Y-%m-%d')"
+        SWEEP_TIMEOUT_SECS="${TELEMETRY_SWEEP_TIMEOUT_SECS:-14400}"
+        SWEEP_DECLINED=""
         mkdir -p "${SWEEP_DIR}/stamps"
+        # A sweep killed mid-run (sleep, reboot, kill -9) leaves its lock behind, and a
+        # bare mkdir then skipped every later sweep for good. The limit is longer than
+        # the sweep's own timeout, so a live sweep's lock is never taken.
+        if [ -d "${SWEEP_LOCK}" ] && find "${SWEEP_LOCK}" -maxdepth 0 -mmin +300 2>/dev/null | grep -q .; then
+            log "sweep: stale lock (over 300m old), reclaiming"
+            rmdir "${SWEEP_LOCK}" 2>/dev/null || true
+        fi
         if [ -f "${SWEEP_STAMP}" ]; then
             log "sweep: already ran today (stamp exists), skipping"
         elif ! mkdir "${SWEEP_LOCK}" 2>/dev/null; then
+            # Recorded below, once record_decline_once is defined: a skipped sweep
+            # that leaves no row looks the same as a sweep that was never due.
             log "sweep: lockfile held, skipping"
+            SWEEP_DECLINED="lockfile_held"
         else
             # Stamp only a sweep that finished: stamping first marked a failed sweep
-            # as done, and it could not be rerun until the next day.
-            if run_step sweep uv run telemetry --sweep; then
+            # as done, and it could not be rerun until the next day. The alarm bounds
+            # a hung sweep, which would otherwise hold the lock until it went stale.
+            if run_step sweep perl -e 'alarm shift; exec @ARGV or exit 127' \
+                "${SWEEP_TIMEOUT_SECS}" uv run telemetry --sweep; then
                 touch "${SWEEP_STAMP}"
             else
                 EXIT_CODE=$?
@@ -150,6 +166,17 @@ log "--- run finished (exit ${EXIT_CODE})"
 #     Delete that file to retry the same day.
 TELEMETRY_DIR="${REPO_DIR}/.sounding/telemetry"
 SPAWN_TIMEOUT_SECS="${TELEMETRY_SPAWN_TIMEOUT_SECS:-3600}"
+# Bounds on every unattended spawn (#190). The alarm caps wall time; these cap turns
+# and spend, and take away the tools no loop skill needs: a spawn proposes and writes
+# its own log, it never commits, pushes, opens or merges a PR, files an issue or
+# reaches the network. A spawn that hits a cap exits non-zero and is recorded `failed`.
+SPAWN_MAX_TURNS="${TELEMETRY_SPAWN_MAX_TURNS:-150}"
+SPAWN_MAX_BUDGET_USD="${TELEMETRY_SPAWN_MAX_BUDGET_USD:-10}"
+SPAWN_DISALLOWED_TOOLS=(
+    "Bash(git commit:*)" "Bash(git push:*)" "Bash(git -C * commit*)" "Bash(git -C * push*)"
+    "Bash(gh pr create:*)" "Bash(gh pr merge:*)" "Bash(gh issue create:*)" "Bash(gh api:*)"
+    "Bash(curl:*)" "Bash(wget:*)" "Bash(sudo:*)" "WebFetch" "WebSearch"
+)
 
 # Print the claude binary: explicit override, PATH, the standalone installer's
 # location, then the newest copy bundled with the VS Code extension.
@@ -193,6 +220,10 @@ record_decline_once() {
     fi
 }
 
+if [ -n "${SWEEP_DECLINED:-}" ]; then
+    record_decline_once sweep "${SWEEP_DECLINED}" '{"lock": "sweep.lock"}' "${SWEEP_STAMP}"
+fi
+
 # run_skill PROMPT OUTPUT_FILE — sets SPAWN_ERROR; returns 0 only if this run changed
 # OUTPUT_FILE. The API key is dropped so the spawn runs on the plan, and the
 # alarm bounds a hung CLI, which would otherwise block every later launchd tick.
@@ -205,7 +236,10 @@ run_skill() {
     fi
     before="$(cksum "${output}" 2>/dev/null || true)"
     env -u ANTHROPIC_API_KEY perl -e 'alarm shift; exec @ARGV or exit 127' "${SPAWN_TIMEOUT_SECS}" \
-        "${bin}" -p "${prompt}" --model sonnet < /dev/null >> "${LOG_FILE}" 2>&1 || code=$?
+        "${bin}" -p "${prompt}" --model sonnet \
+        --max-turns "${SPAWN_MAX_TURNS}" --max-budget-usd "${SPAWN_MAX_BUDGET_USD}" \
+        --disallowedTools "${SPAWN_DISALLOWED_TOOLS[@]}" \
+        < /dev/null >> "${LOG_FILE}" 2>&1 || code=$?
     if [ "${code}" -ne 0 ]; then
         SPAWN_ERROR="claude exited ${code}"
         [ "${code}" -ne 142 ] || SPAWN_ERROR="claude timed out after ${SPAWN_TIMEOUT_SECS}s"
@@ -360,6 +394,77 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Unattended feedback spawn (2026-12-24): the stage between insights and retro.
+#
+# /meta-feedback checks each claim in the insights log against the raw transcripts
+# and writes a verdict per claim. Until now only a person ran it, so the unattended
+# retro read claims nobody had checked: on 2026-11-20 and 2026-12-24 about half the
+# claims it was given were mis-framed.
+#
+# Due when the insights log has a dated section newer than the last feedback run.
+# That is the only rule. It runs in the retro job, before the retro spawn, so a retro
+# that starts in the same tick reads today's verdicts. It is skipped while an
+# insights spawn holds its lock: the log is still being written.
+#
+# The verdicts are advice, like the judge's labels. The run writes the feedback log
+# and nothing else, and a failed run never stops the retro: the retro prompt tells it
+# to say when the record is older than the claims.
+#
+# To disable: comment out the FEEDBACK_SPAWN_ENABLED line below.
+FEEDBACK_SPAWN_ENABLED=1
+FEEDBACK_LOCK="${TELEMETRY_DIR}/feedback-spawn.lock"
+FEEDBACK_STAMP="${TELEMETRY_DIR}/stamps/feedback-spawn-$(date '+%Y-%m-%d')"
+FEEDBACK_LOG_FILE="${TELEMETRY_DIR}/feedback-log.md"
+FEEDBACK_PROMPT="/meta-feedback Unattended run: nobody can answer or approve anything. \
+Follow the section 'Unattended run' in ${REPO_DIR}/.claude/skills/meta-feedback/SKILL.md \
+(read that file if the skill did not load). Verify the claims in the newest dated section of \
+${INSIGHTS_LOG_FILE}, then add one section headed '# Feedback Run — $(date '+%Y-%m-%d') (unattended)' \
+at the top of ${FEEDBACK_LOG_FILE}. Create or edit no other file, start no agent, create no \
+issue, and do not commit."
+
+# newest_date FILE PATTERN — the latest YYYY-MM-DD among the lines matching PATTERN.
+# Prints nothing, and still returns 0, for a missing file or no match: under
+# `set -e -o pipefail` a failed grep here would end the job before the retro.
+newest_date() {
+    { grep -oE "$2" "$1" 2>/dev/null || true; } \
+        | { grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true; } | sort | tail -1
+}
+
+if [ "${FEEDBACK_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "retro" ]; then
+    feedback_insights_date="$(newest_date "${INSIGHTS_LOG_FILE}" '^## [0-9]{4}-[0-9]{2}-[0-9]{2}')"
+    feedback_last_date="$(newest_date "${FEEDBACK_LOG_FILE}" '^# Feedback Run [^0-9]*[0-9]{4}-[0-9]{2}-[0-9]{2}')"
+    feedback_evidence="$(jq -cn --arg insights "${feedback_insights_date}" --arg feedback "${feedback_last_date}" \
+        '{insights_last: (if $insights == "" then null else $insights end),
+          feedback_last: (if $feedback == "" then null else $feedback end)}')"
+    if [ -z "${feedback_insights_date}" ]; then
+        log "feedback-spawn: not due, the insights log has no dated section"
+    # ISO dates sort as text, so a string comparison is a date comparison.
+    elif [ -n "${feedback_last_date}" ] && [ ! "${feedback_insights_date}" \> "${feedback_last_date}" ]; then
+        log "feedback-spawn: not due (insights ${feedback_insights_date}, feedback ${feedback_last_date})"
+    elif [ -d "${INSIGHTS_LOCK}" ] && ! find "${INSIGHTS_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+        log "feedback-spawn: an insights run is in progress, skipping until the next run"
+    else
+        log "feedback-spawn: due (insights ${feedback_insights_date}, feedback ${feedback_last_date:-never})"
+        if [ -d "${FEEDBACK_LOCK}" ] && find "${FEEDBACK_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+            log "feedback-spawn: reclaiming stale lockfile (>120 min)"
+            rmdir "${FEEDBACK_LOCK}" 2>/dev/null || true
+        fi
+        if ! mkdir "${FEEDBACK_LOCK}" 2>/dev/null; then
+            log "feedback-spawn: lockfile held, skipping"
+            record_spawn spawn_feedback declined lockfile_held "${feedback_evidence}"
+        else
+            mkdir -p "${TELEMETRY_DIR}/stamps"
+            # A failed feedback run must not fail the job or hold back the retro.
+            feedback_exit_before="${EXIT_CODE}"
+            spawn_skill spawn_feedback "${FEEDBACK_PROMPT}" "${FEEDBACK_LOG_FILE}" \
+                "${FEEDBACK_STAMP}" insights_newer_than_feedback "${feedback_evidence}"
+            EXIT_CODE="${feedback_exit_before}"
+            rmdir "${FEEDBACK_LOCK}"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Unattended retro spawn (GUA-119 sub-issue C; own job and age rule only, #187)
 #
 # A retro is due when no retro report, manual or unattended, is newer than 7 days.
@@ -382,6 +487,10 @@ RETRO_STAMP="${RETRO_STAMP_DIR}/retro-spawn-$(date '+%Y-%m-%d')"
 RETRO_OUTPUT_DIR="${REPO_DIR}/.sounding/insights"
 RETRO_OUTPUT="${RETRO_OUTPUT_DIR}/$(date '+%Y-%m-%d')-retro-auto.md"
 RETRO_PROMPT="/meta-retro Unattended run: nobody can approve anything. Do steps 0-4 only. \
+Before step 1, read the newest '# Feedback Run' section of ${TELEMETRY_DIR}/feedback-log.md: \
+give each finding a 'Feedback verdict:' line with that run's verdict on its claim or 'not checked', \
+propose no enforcement for a claim it marked PHANTOM or INVERTED, and if that run is older than \
+the newest section of the insights log, say so in the report's first line. \
 Write the findings and proposed diffs to ${RETRO_OUTPUT} and create or edit no other file. \
 Do not apply diffs, do not create issues, do not change the ledger, and do not commit."
 

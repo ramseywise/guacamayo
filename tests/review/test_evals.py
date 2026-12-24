@@ -295,3 +295,78 @@ def test_a_sweep_rescores_stored_probabilities_without_asking_the_judge(case, cl
         "| 0.50 | 1/1 | 0/1 | 0 | 1 |",
         "| 0.95 | 0/1 | 0/1 | 0 | 0 |",
     ]
+
+
+def test_prompt_version_changes_with_the_prompt(monkeypatch):
+    before = evals.prompt_version("baseline")
+    assert before == evals.prompt_version("baseline")
+    assert before != evals.prompt_version("panel")
+    monkeypatch.setattr(evals, "BASELINE_PROMPT", evals.BASELINE_PROMPT + " Be strict.")
+    assert evals.prompt_version("baseline") != before
+
+
+def test_variance_needs_two_full_runs_and_names_what_moved(case, clean):
+    index = {case.id: case, clean.id: clean}
+    first = [row(case, [finding()]), row(clean, [])]
+    assert evals.variance(index, first) is None
+    second = [row(case, [], repeat=2), row(clean, [finding()], repeat=2)]
+    partial = [row(case, [finding()], repeat=3)]
+    spread = evals.variance(index, first + second + partial)
+    assert spread["runs"] == 2
+    assert spread["caught"] == [1, 0]
+    assert spread["false_alarms"] == [0, 1]
+    assert (spread["always"], spread["sometimes"], spread["never"]) == (0, ["bug"], [])
+    assert evals._span([1, 0]) == "0 to 1 (mean 0.5)"
+    assert evals._span([2, 2]) == "2"
+
+
+def test_report_splits_by_batch_only_when_there_is_more_than_one(case, clean, tmp_path):
+    rows = [row(case, [finding()]), row(clean, [])]
+    assert "Cases added" not in evals.render_report([case, clean], rows)
+    label = Label("src/a.py", 10, 11, ["correctness"], [re.compile("off-by-one")], 0)
+    later = Case("late", "defect", tmp_path, ["src/a.py"], [label], batch="2026-12-24")
+    report = evals.render_report([case, clean, later], [*rows, row(later, [])])
+    assert f"| {evals.FIRST_BATCH} | panel | 1/1 " in report
+    assert "| 2026-12-24 | panel | 0/1 " in report
+
+
+def _readme(tmp_path, body="", name="README.md"):
+    path = tmp_path / name
+    path.write_text(f"# Eval\n\n{evals.TABLE_START}\n{body}\n{evals.TABLE_END}\n\nNotes stay.\n")
+    return path
+
+
+def test_the_readme_table_is_replaced_between_its_markers(tmp_path):
+    path = _readme(tmp_path, "old")
+    evals.write_readme_table("| new |\n", path)
+    assert evals.readme_table(path.read_text()) == "| new |"
+    assert path.read_text().startswith("# Eval") and "Notes stay." in path.read_text()
+    bare = tmp_path / "bare.md"
+    bare.write_text("# Eval\n")
+    assert evals.readme_table(bare.read_text()) is None
+    with pytest.raises(ValueError, match="no results markers"):
+        evals.write_readme_table("| new |", bare)
+
+
+def test_check_fails_on_a_changed_prompt_and_on_a_stale_table(case, clean, tmp_path, monkeypatch):
+    cases = [case, clean]
+    rows = [
+        {**row(c, [], arm="baseline"), "prompt_version": evals.prompt_version("baseline")}
+        for c in cases
+    ]
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    readme = _readme(tmp_path, evals.render_report(cases, rows).strip())
+    assert evals.check(cases, (results,), readme) == []
+
+    assert "no rows" in evals.check(cases, (tmp_path / "absent.jsonl",), readme)[0]
+    stale = _readme(tmp_path, "| old table |", "stale.md")
+    assert "does not match" in evals.check(cases, (results,), stale)[0]
+    monkeypatch.setattr(evals, "BASELINE_PROMPT", evals.BASELINE_PROMPT + " Be strict.")
+    problems = evals.check(cases, (results,), readme)
+    assert len(problems) == 1 and "Run the eval again" in problems[0]
+
+
+def test_the_committed_results_match_the_prompts_and_the_readme():
+    """The gate: a reviewer prompt may not change without a new run."""
+    assert evals.check(evals.load_cases()) == []

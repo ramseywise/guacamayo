@@ -43,17 +43,23 @@ into permanent config; improved config shapes the next session.
 | Skill | Fires when | Role | Human? |
 |-------|-----------|------|--------|
 | `/meta-insights` | `growth.md` ≥ 3 new entries, or insights-log > 3 days old | Reads `sessions.db` + hook logs; derives patterns → `insights-log.md`; renders the dashboard | No |
-| `/meta-feedback` | Findings exist in insights-log | Verifies claims against the raw corpus. Confirmed → retro, phantom → metric fix | **Yes** |
+| `/meta-feedback` | Insights log newer than the last feedback run, or run by hand | Verifies claims against the raw corpus and writes a verdict per claim. Confirmed → retro, phantom → metric fix. **Advice only** | No |
 | `/meta-retro` | Feedback routed findings, or no retro report in 7 days | Proposes config diffs → `tooling-ledger.md`. Files issues back to the board. **Propose-only** | No |
 | → config | Ramsey reviews each diff | Graduates to hooks / skills / rules | **Yes** |
 | `/track` | Any session | Turns a retro recommendation into a falsifiable ledger row with a typed metric and due date | — |
 
-**Automation triggers (GUA-150):** The two "No" rows fire without human invocation.
+**Automation triggers (GUA-150):** The three "No" rows fire without human invocation.
 `/meta-insights` is spawned headlessly by `scripts/telemetry-cron.sh` when either condition
 is met (growth ≥ 3 entries that are new since the last insights run, OR insights stale > 3 days), using a once-per-day stamp and lockfile
 to prevent double-firing — the same pattern as the retro spawn that preceded it.
 `/meta-retro` is spawned by the same script from its own daily job (`telemetry-cron.sh retro`,
 `scripts/com.wiseer.guacamayo.retro.plist`) when no retro report is newer than 7 days.
+The same job starts `/meta-feedback` first (2026-12-24) when the insights log has a dated
+section newer than the last feedback run. That run checks the newest insights claims against
+the raw transcripts and adds one `# Feedback Run — <date> (unattended)` section to
+`feedback-log.md`; the retro prompt then tells the retro to give each finding that run's
+verdict and to propose no enforcement for a claim marked `PHANTOM` or `INVERTED`. A failed
+feedback run is a `failed` `spawn_feedback` row in `actions.jsonl` and does not stop the retro.
 After `--facts`, the facts job runs `uv run telemetry --graduate`: an active ledger row whose typed
 verdict has read `confirmed` on registered signals for 4 days (two insights runs) moves to
 `tooling-ledger-log.md` as `verified`, under an `## Auto-graduated — <date>` header, with a
@@ -82,8 +88,10 @@ decides. It runs on Haiku through the `claude` CLI by default; `TELEMETRY_JUDGE=
 The SessionStart hook emits a 3-line status (loop state, read from `loop-status.json`: last insights, feedback and retro dates, undecided retro proposals and any OVERDUE stage; board staleness; growth count)
 so the human can see at a glance whether any stage needs attention.
 
-**`/meta-feedback` is the load-bearing gate, and it is the one most easily skipped.**
-A dashboard number is a claim, not a finding. Insights derive patterns from telemetry, but
+**`/meta-feedback` is the check the loop most needs, and by hand it was the one most often
+skipped: two runs in four months.** So the retro job now runs it (2026-12-24). Its verdicts
+are advice, because in both hand runs about half the claims it was given were mis-framed;
+the decision on each proposal stays with a person. A dashboard number is a claim, not a finding. Insights derive patterns from telemetry, but
 telemetry can be sparse, mis-framed, or measuring the wrong column — so a claim gets
 verified against the raw corpus before it is allowed to become a hypothesis. Phantom
 findings route to a metric fix rather than a config change. Without this gate the loop

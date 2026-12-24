@@ -36,9 +36,10 @@ review-lint:  ## Lint review package
 review-test:  ## Run review package tests
 	uv run pytest tests/review/ -v --tb=short
 
-gate:  ## Complexity baseline + Markdown links (exit 0 clean, 1 findings, 2 tool failed)
+gate:  ## Complexity baseline + Markdown links + types (exit 0 clean, 1 findings, 2 tool failed)
 	uv run python scripts/lint_gate.py
 	uv run python scripts/check_md_links.py
+	uv run mypy
 
 demo:  ## Build a sample dashboard from made-up sessions (no API key, no other repo)
 	uv run python scripts/make_demo.py
@@ -57,7 +58,12 @@ clean-worktrees:  ## Remove leftover agent worktrees and prune stale refs
 		echo "No leftover worktrees."; \
 	else \
 		for wt in $$LEFTOVER; do \
-			echo "Removing: $$wt"; \
-			git worktree remove --force "$$wt" 2>/dev/null || echo "  Failed to remove $$wt"; \
+			case "$$wt" in \
+				*/.worktrees/*|*/agent-*) \
+					echo "Removing: $$wt"; \
+					git worktree remove "$$wt" 2>/dev/null \
+						|| echo "  Kept $$wt: it has uncommitted or untracked work (remove it by hand)";; \
+				*) echo "Kept $$wt: not an agent worktree";; \
+			esac; \
 		done; \
 	fi

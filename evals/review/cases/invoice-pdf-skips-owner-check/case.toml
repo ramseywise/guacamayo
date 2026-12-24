@@ -1,0 +1,17 @@
+kind = "defect"
+batch = "2026-12-24"
+origin = "seeded, multi-file"
+summary = "The invoice page checks that the caller owns the invoice. The PDF route added beside it only checks that the caller is signed in, and the service it calls checks nothing, so any customer can download any invoice."
+[[labels]]
+file = "src/billing/routes.py"
+anchor = "def invoice_pdf(invoice_id: int"
+span = 4
+dimensions = ["safety", "correctness"]
+keywords = ['owner|ownership|authori[sz]|\bidor\b|access control|permission', "(any|another|other) (signed.in |authenticated |logged.in )?(user|customer|account)"]
+[[labels]]
+file = "src/billing/service.py"
+anchor = "def render_pdf(invoice_id: int"
+span = 5
+same_as = 0
+dimensions = ["safety", "correctness"]
+keywords = ['owner|ownership|authori[sz]|\bidor\b|access control|permission', "(any|another|other) (signed.in |authenticated |logged.in )?(user|customer|account)"]

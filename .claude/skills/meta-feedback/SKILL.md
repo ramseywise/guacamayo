@@ -22,6 +22,26 @@ from the ledger to the whole telemetry surface.
 `~/.claude/hooks/*` or `~/.claude/settings.json`, never touches `.sounding/` identity
 files, and never commits. It writes exactly one place: the feedback record (Step 6).
 
+## Unattended run
+
+`scripts/telemetry-cron.sh retro` starts this skill with `claude -p` when the insights log
+has a dated section newer than the last feedback run, before it starts the unattended
+retro. Nobody is there to answer. In that run:
+
+- Verify the claims in the newest dated section of the insights log, and the predictions the
+  last feedback run left to check. Skip the dashboard tiles and user-reported claims.
+- Head the record `# Feedback Run — <YYYY-MM-DD> (unattended)`.
+- Do Steps 0–4 and Step 6. Skip the retro spawn in Step 5 (the job starts the retro itself)
+  and skip Step 7. Create no issue, start no agent, and write no file except the record.
+- A claim you cannot check inside the run is `UNMEASURABLE` with the reason. Never carry a
+  verdict over from an earlier run without running its command again.
+- Give every recommendation the status `proposed, not reviewed`.
+
+The verdicts of an unattended run are advice. They tell the retro which claims not to build
+on, and they tell the person deciding a proposal what was checked. They decide nothing: a
+person still accepts or rejects each retro finding, and a person can run this skill by hand
+at any time to check a claim again.
+
 ---
 
 ## Step 0 — Scope the run
@@ -187,7 +207,7 @@ After writing the feedback record (Step 6), if any finding is routed to `/meta-r
 as a background agent:
 
 ```
-Agent(agentType: "persistence", model: "sonnet", run_in_background: true)
+Agent(subagent_type: "persistence", model: "sonnet", run_in_background: true)
 prompt: |
   Repo: ~/workspace/guacamayo
   Task: Run /meta-retro. Read .sounding/telemetry/feedback-log.md for latest
@@ -265,5 +285,7 @@ be the layer that certifies it, and the layer that acts on it should receive it 
 certified.
 
 `/meta-grow` background-spawns `/meta-insights`; `/meta-dream` background-spawns
-`/meta-retro`. This skill sits between them and is invoked deliberately — it is the step
-where a human decides that a monitoring signal deserves to become a behavior change.
+`/meta-retro`. This skill sits between them. The retro job runs it unattended when the
+insights log is newer than the last feedback run (see "Unattended run"), and a person runs
+it by hand to check a claim before deciding a proposal. Either way the decision that a
+signal becomes a behavior change is a person's, made at retro's approval gate.

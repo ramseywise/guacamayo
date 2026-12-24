@@ -22,6 +22,16 @@ from telemetry.actions import read_actions
 from telemetry.dashboard.charts import (
     render_data_block_region,
 )
+from telemetry.dashboard.scope import (
+    SCOPE_TAILS,
+    render_portfolio_repos_region,
+    render_scope_line,
+)
+from telemetry.dashboard.tabs.activity import (
+    render_activity_region,
+    render_retro_loop_region,
+    render_skill_stages_region,
+)
 from telemetry.dashboard.tabs.context_health import (
     render_context_health_kpi_region,
     render_failure_kinds_region,
@@ -166,14 +176,19 @@ def _plane_counts(i: RegionInputs) -> dict[str, str]:
     )
 
 
+def _loop_status(sounding_root: Path) -> dict[str, Any] | None:
+    """loop-status.json as written, or None when it is missing or unreadable."""
+    try:
+        return json.loads((sounding_root / "telemetry" / STATUS_FILENAME).read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
 def _loop_health_top(store: Path, sounding_root: Path) -> str:
     """The needs-attention strip, the stage cards, the judge's agreement with the decisions
-    made, the per-repo table, then how long each board proposal has gone undecided. The strip and the table read loop-status.json as
-    written: the page derives nothing itself."""
-    try:
-        status = json.loads((sounding_root / "telemetry" / STATUS_FILENAME).read_text())
-    except (OSError, json.JSONDecodeError):
-        status = None
+    made, the per-repo table, then how long each board proposal has gone undecided. The
+    strip and the table read loop-status.json as written: the page derives nothing itself."""
+    status = _loop_status(sounding_root)
     return (
         render_attention_strip(status)
         + render_pipeline_health_region(store, sounding_root=sounding_root)
@@ -186,6 +201,13 @@ def _loop_health_top(store: Path, sounding_root: Path) -> str:
 Renderer = Callable[[RegionInputs], str]
 
 REGIONS: dict[str, Renderer] = {
+    "OVERVIEW-ACTIVITY": lambda i: render_activity_region(
+        i.store, _loop_status(i.ledger.parent), read_actions(i.actions_log), i.today
+    ),
+    "SKILL-STAGES": lambda i: render_skill_stages_region(i.store),
+    "RETRO-LOOP": lambda i: render_retro_loop_region(
+        _loop_status(i.ledger.parent), read_actions(i.actions_log), i.ledger_log_or_default
+    ),
     "REVIEW-FINDINGS": lambda i: render_review_findings_region(i.review_findings),
     "EXPERIMENTS-LIFECYCLE": lambda i: render_experiments_region(i.experiments or None, i.store),
     "LOOP-CLOSURE": lambda i: render_loop_closure_card(i.ledger_log_or_default),
@@ -229,25 +251,38 @@ REGIONS: dict[str, Renderer] = {
     "PLANE-COUNTS-WORK": lambda i: _plane_counts(i)["PLANE-COUNTS-WORK"],
     "PLANE-COUNTS-META": lambda i: _plane_counts(i)["PLANE-COUNTS-META"],
     "PLANE-COUNTS-CONTROL": lambda i: _plane_counts(i)["PLANE-COUNTS-CONTROL"],
+    "PORTFOLIO-REPOS": lambda i: render_portfolio_repos_region(i.store),
     "DATA-BLOCK": lambda i: render_data_block_region(i.store),
 }
 
 _PLANE_COUNT_REGIONS = ("PLANE-COUNTS-WORK", "PLANE-COUNTS-META", "PLANE-COUNTS-CONTROL")
+
+# The first region on each tab opens with the scope line (`scope.SCOPE_TAILS`), so no tab
+# shows a figure without saying which repos, how many sessions and which dates it covers.
+SCOPED_REGIONS = tuple(SCOPE_TAILS)
 
 
 def build_renderers(inputs: RegionInputs) -> dict[str, Callable[[], str]]:
     """Bind every live region to `inputs`, ready for `render_regions`.
 
     Retired regions are left out, so nothing is ever written into them. The three
-    plane-count regions share one computation, cached for this call only.
+    plane-count regions share one computation, cached for this call only, and so do the
+    scope lines that open `SCOPED_REGIONS`.
     """
     plane_counts = functools.cache(lambda: _plane_counts(inputs))
+    scope = functools.cache(
+        lambda tail: render_scope_line(inputs.store, today=inputs.today, tail=tail)
+    )
     renderers: dict[str, Callable[[], str]] = {}
     for name, render in REGIONS.items():
         if name in _V2_RETIRED_REGIONS or name in RETIRED_REGIONS:
             continue
         if name in _PLANE_COUNT_REGIONS:
             renderers[name] = lambda name=name: plane_counts()[name]
+        elif name in SCOPED_REGIONS:
+            renderers[name] = lambda render=render, name=name: (
+                scope(SCOPE_TAILS[name]) + render(inputs)
+            )
         else:
             renderers[name] = functools.partial(render, inputs)
     return renderers

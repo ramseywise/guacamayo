@@ -29,9 +29,6 @@
     "src/review/signals.py::detect_signals": {
       "C901": 1
     },
-    "src/telemetry/actions.py::auto_close_merged": {
-      "C901": 1
-    },
     "src/telemetry/board.py::_join_prs": {
       "ARG001": 1
     },
@@ -62,9 +59,6 @@
       "PLR0915": 1
     },
     "src/telemetry/dashboard/tabs/cost_efficiency.py::_repo_effort_card": {
-      "C901": 1
-    },
-    "src/telemetry/dashboard/tabs/loop_health.py::render_pipeline_health_region": {
       "C901": 1
     },
     "src/telemetry/dashboard/tabs/retro.py::render_insights_tab_region": {

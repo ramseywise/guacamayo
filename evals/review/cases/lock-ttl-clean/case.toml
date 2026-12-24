@@ -1,0 +1,4 @@
+kind = "clean"
+batch = "2026-12-24"
+origin = "twin, multi-file"
+summary = "The setting is in seconds, the lock takes milliseconds, and the caller converts. Twin of lock-ttl-wrong-unit."

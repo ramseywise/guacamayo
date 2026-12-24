@@ -7,6 +7,7 @@ made-up Claude Code transcripts for three invented repos, then runs the same
     data/demo/
       projects/            made-up transcripts (the input)
       .sounding/, .claude/ made-up loop state: findings, hook events, decisions, experiments
+      repos.toml           the made-up repo list; workspace/ holds their skills and agents
       sessions.db          the fact table built from them
       docs/dashboard.html  the page: open this
 
@@ -301,6 +302,44 @@ def write_sample_state(out: Path, today: datetime) -> None:
     )
 
 
+# What each made-up repo defines. `release-notes` and `triage` never run in the sample
+# sessions, so the catalogue's "no runs in 60 days" line has something to show.
+_SAMPLE_SKILLS = {
+    "orders-api": ("workflow-review", "workflow-plan", "code-review"),
+    "web-checkout": ("release-notes",),
+    "data-pipeline": (),
+}
+_SAMPLE_AGENTS = {"orders-api": ("review", "triage")}
+
+
+def write_sample_registry(out: Path) -> Path:
+    """A `repos.toml` for the made-up repos, and the folders it points at.
+
+    The pipeline reads its repo list, skills and agents from here (`TELEMETRY_REPOS_TOML`),
+    so the page names no real repo and nothing a real repo defines.
+    """
+    lines = []
+    for name in SAMPLE_REPOS:
+        root = out / "workspace" / name
+        (root / ".git").mkdir(parents=True, exist_ok=True)
+        for skill in _SAMPLE_SKILLS.get(name, ()):
+            folder = root / ".claude" / "skills" / skill
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "SKILL.md").write_text(f"---\nname: {skill}\n---\nSample skill.\n")
+        for agent in _SAMPLE_AGENTS.get(name, ()):
+            folder = root / ".claude" / "agents"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{agent}.md").write_text(f"---\nname: {agent}\n---\nSample agent.\n")
+        role = "platform" if name == "data-pipeline" else "product"
+        lines.append(
+            f'[repos.{name}]\nrole = "{role}"\nvisibility = "public"\n'
+            f'path = "{root}"\nreview = true\n'
+        )
+    registry = out / "repos.toml"
+    registry.write_text("\n".join(lines))
+    return registry
+
+
 # What the pipeline writes into a region whose renderer raised.
 _FAILED_REGION = "could not be computed"
 _REGION = re.compile(r"(<!-- ([A-Z0-9-]+):START[^>]*-->).*?(<!-- \2:END -->)", re.DOTALL)
@@ -326,6 +365,7 @@ def blank_page(layout: Path, page: Path) -> int:
 def run_pipeline(out: Path) -> None:
     """Run `telemetry --facts` with `out` as its root. Raises SystemExit on failure."""
     os.environ["WORKSPACE_ROOT"] = SAMPLE_WORKSPACE
+    os.environ["TELEMETRY_REPOS_TOML"] = str(write_sample_registry(out))
     from telemetry import __main__ as cli
     from telemetry.log_config import configure_logging
 
