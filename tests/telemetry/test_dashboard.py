@@ -2063,13 +2063,12 @@ def test_scope_css_leaves_keyframes_untouched() -> None:
 
 
 def test_insights_region_states_a_missing_report(tmp_path: Path) -> None:
-    """No report is a prompt to run the skill, never a blank panel."""
+    """No report is the normal state (the report is never published): no card at all,
+    and no prompt to run a skill that would not change the page."""
     from telemetry.dashboard import render_insights_region
 
-    out = render_insights_region(tmp_path / "nope.html")
-
-    assert "No insights report found" in out
-    assert "/meta-insights" in out
+    assert render_insights_region(tmp_path / "nope.html") == ""
+    assert render_insights_region(None) == ""
 
 
 def test_insights_region_strips_guest_scripts(tmp_path: Path) -> None:

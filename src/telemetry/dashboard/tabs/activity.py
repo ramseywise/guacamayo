@@ -15,7 +15,7 @@ skill no public repo defines is counted and never named: the page is public.
 from __future__ import annotations
 
 import html
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import date, timedelta
 from pathlib import Path
@@ -104,11 +104,11 @@ def _activity_table(
 ) -> str:
     names = frozenset(repo.name for repo in repos)
     sessions: Counter[str] = Counter()
-    cost: Counter[str] = Counter()
+    cost: dict[str, float] = defaultdict(float)
     for row in recent:
-        repo = primary_repo(row, names)
-        sessions[repo] += 1
-        cost[repo] += float(row.get("cost_units") or 0)
+        owner = primary_repo(row, names)
+        sessions[owner] += 1
+        cost[owner] += float(row.get("cost_units") or 0)
     portfolio = (status or {}).get("portfolio") or {}
     swept = {r["repo"]: r for r in portfolio.get("repos") or []}
     attention = (status or {}).get("attention") or []
@@ -224,8 +224,11 @@ def _automation_block(
     for stage, action in _JOBS:
         record = stages.get(stage) or {}
         spawn = record.get("last_spawn") or {}
-        ran = f"{str(spawn.get('ts', ''))[:10]} ({spawn.get('outcome')})" if spawn else "no record"
+        ran = f"{str(spawn.get('ts', ''))[:10]} ({spawn.get('outcome')})" if spawn else ""
         done = record.get("last") or record.get("last_report_date") or "never"
+        if not ran:
+            # The stage has output but the scheduler has never started it: a person ran it.
+            ran = "not yet by the scheduler" if done != "never" else "never"
         failed = sum(
             1
             for row in actions

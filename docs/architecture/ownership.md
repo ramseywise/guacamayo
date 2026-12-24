@@ -98,7 +98,7 @@ dataset fails the test until it gets a marker.
   titles and experiment histories. The pipeline no longer writes to them.
 - **The Overview would embed an insights report** found at `docs/insights/insights-report.html`.
   `/meta-insights` writes its report to `.sounding/insights/`, so nothing is embedded
-  today. Moving the report into `docs/` would publish model-written text about sessions.
+  today and the page shows no card for it. Moving the report into `docs/` would publish model-written text about sessions.
 
 ## The repo gate
 

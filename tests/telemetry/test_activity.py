@@ -240,7 +240,10 @@ def test_the_activity_region_names_the_busiest_repo_skill_and_problem(tmp_path: 
         assert leak not in out, leak
     assert "<td>private repo</td><td>1</td>" in out
     assert "Background automation" in out
-    assert "<td>Retro</td><td>scheduled</td><td>no record</td><td>2026-08-30</td>" in out
+    assert (
+        "<td>Retro</td><td>scheduled</td><td>not yet by the scheduler</td><td>2026-08-30</td>"
+        in out
+    )
     assert '<td style="color:var(--bad)">1</td>' in out, "one retro failure in the last 30 days"
     assert "(overdue)" in out
     assert "<code>/meta-wake</code></td><td>in a session</td><td>2026-09-01 (1 runs" in out

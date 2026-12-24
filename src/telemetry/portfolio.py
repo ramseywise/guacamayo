@@ -329,10 +329,10 @@ def render_portfolio_card(status: dict[str, Any] | None) -> str:
         '<div class="card"><div class="card-title">Loop by repo</div>'
         '<p class="card-note">Every repo in <code>repos.toml</code>. Findings and blockers '
         "are the open rows of the portfolio sweep's ledger.</p>"
-        "<table><thead><tr><th>Repo</th>"
+        '<div class="table-view"><table><thead><tr><th>Repo</th>'
         f"<th>Sessions ({window}d)</th><th>Open findings</th><th>Open blockers</th>"
         "<th>Experiments</th></tr></thead>"
-        f"<tbody>{body}</tbody></table>"
+        f"<tbody>{body}</tbody></table></div>"
         '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'
         f"{len(rows)} repos; last sweep {html.escape(str(portfolio.get('last_sweep') or 'never'))}"
         f" ({portfolio.get('sweeps', 0)} sweeps on record). Experiments are the active ledger "
