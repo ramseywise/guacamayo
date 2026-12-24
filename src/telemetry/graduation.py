@@ -182,12 +182,16 @@ def _streak(history: list[dict[str, Any]], row: LedgerRow) -> list[dict[str, Any
     """The newest runs that all read the newest verdict on the row's metric, newest first.
 
     It stops at the first run that read something else, or that scored a different
-    metric: a rewritten row starts again.
+    metric: a rewritten row starts again. It stops too at a run scored with another
+    calculation version of a signal (#195): the two readings measured different things.
     """
     wanted = history[-1].get("verdict")
+    versions = history[-1].get("versions")
     streak: list[dict[str, Any]] = []
     for verdict in reversed(history):
         if verdict.get("verdict") != wanted or verdict.get("metric") != row.metric:
+            break
+        if not signals.same_calculation(verdict.get("versions"), versions):
             break
         streak.append(verdict)
     return streak
@@ -264,7 +268,15 @@ def _decide_streak(
             confirmed_since=since_day,
             confirmed_runs=since_runs,
         )
-    closing = _closing_verdict(row, [v for v in history if v.get("metric") == row.metric], today)
+    # Only runs on the newest calculation: a reading from an older version is not a
+    # point the newest one moved away from.
+    comparable = [
+        v
+        for v in history
+        if v.get("metric") == row.metric
+        and signals.same_calculation(v.get("versions"), history[-1].get("versions"))
+    ]
+    closing = _closing_verdict(row, comparable, today)
     if isinstance(closing, str):
         return Decision(row, False, closing)
     archive_verdict, extra = closing

@@ -217,7 +217,16 @@ Produce, in this order:
 | YYYY-MM-DD | <change> | <area> | `<type>:<registered-signal> <comparator> <threshold>` | hypothesis — <plane> plane; due YYYY-MM-DD (2 retro rounds) |
 ```
 
-4. **Registry diff** — the `telemetry/signals.py` entry, when one was added.
+4. **Registry diff** — the `telemetry/signals.py` entry, when one was added, with its
+   `Definition` in `telemetry/signal_definitions.py` (a test fails without it) and
+   `uv run telemetry --signal-docs` run afterwards. A change to what an existing
+   resolver measures raises that definition's `version`.
+
+**Scope.** When the change reaches only some repos (a repo-local hook, rule or skill), add
+`scope: <repo>[, <repo>]` to the Status cell, after the due date. The other repos are then
+the comparison group when the row graduates (`telemetry/loop_evidence.py`). Leave it out
+for a global rule: the row will state that it has no comparison group. Never name a
+scope the change does not have in order to get one.
 
 Append to `.sounding/tooling-ledger.md`. Never edit `experiment_verdicts` or any
 `Status:` prose — the typed verdict table is authoritative and the prose column is

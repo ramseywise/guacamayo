@@ -103,6 +103,8 @@ with [who owns each store](docs/architecture/ownership.md) and
 | Is the insights and retro loop running? | `uv run telemetry --loop-status` | Nothing |
 | Which experiments are about to close on their own, as a pass or a failure? | `uv run telemetry --graduate --dry-run` | The sessions store |
 | Do the experiments marked verified still hold? | `uv run telemetry --recheck` | The sessions store |
+| Did a closed experiment's change cause the drop, and did it last? | `uv run telemetry --loop-evidence`, then read [docs/loop-evidence.md](docs/loop-evidence.md) | Nothing |
+| What exactly does each signal count? | [docs/signals.md](docs/signals.md) (`uv run telemetry --signal-docs` rewrites it) | Nothing |
 | Does the evidence in each retro proposal support it? | `uv run telemetry --judge-proposals --dry-run` | A Claude Code login |
 | What changed across all my repos this week? | `uv run telemetry --sweep` | `gh` and a Claude Code login |
 | Does it all still work? | `make test` | Nothing |
@@ -147,6 +149,11 @@ is a report and never fails a build.
 - **It does not measure whether a session achieved its task.** It measures what the
   session cost and whether the pipeline ran. An approved change is judged on the one
   metric named in its ledger row.
+- **The loop is not yet shown to improve anything.** A closed experiment shows a metric
+  crossed its target after a change, not that the change caused it.
+  [docs/loop-evidence.md](docs/loop-evidence.md) holds the before, after, comparison and
+  recheck readings for each closed experiment, and says what one developer's sessions
+  cannot show. No experiment has closed on its own yet, so the table is empty (#194).
 - **Skill evals check routing, not judgment.** `src/tools/jobs/eval-runner.sh` checks that an
   input would reach a skill. A bad rule is caught by human review and undone by hand.
 - **The store is a projection, not a log.** A changed parser rewrites history; the

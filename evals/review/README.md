@@ -7,7 +7,7 @@ general prompt? 39 small cases: 28 with one planted defect, 11 clean. The first 
 Eight large cases were added on 2026-12-24 after that run (batch `2026-12-24-large`): four small projects of 13 or 14 files and 600 to 700 lines, each with four planted
 defects in different files, and a clean twin of each with the four fixed. The defects are taken from real
 bugs in this repo; each case's `origin` names them. Labels and keywords were written before any run and
-were not changed afterwards. They have had one partial run, reported under "Large cases" below and kept
+were not changed afterwards. They have had one run of each arm, reported under "Large cases" below and kept
 in its own results file. Every other figure here is for the 39 small cases, and the generated table lists the
 four large defect cases as "not run" because it covers the three-run results only.
 
@@ -178,13 +178,12 @@ How to read the tables:
 
 ## Large cases (2026-12-24, haiku, one run)
 
-One run of each arm, in `results-2026-12-24-large.jsonl`, under a $5 limit ($4.13 spent). The single prompt
-ran all eight cases. The panel ran the four defect cases only: its clean twins were not run, so there is no
-panel false-alarm figure for large cases yet.
+One run of each arm, in `results-2026-12-24-large.jsonl`, all eight cases ($7.96 spent in all). The
+panel's clean twins were run a little later the same day, on the same panel prompts.
 
 | Arm | Defects caught (of 16) | Clean twins flagged | False alarms | Findings matching no label, on defect cases | Cost/case | Time/case |
 |---|---|---|---|---|---|---|
-| panel | 13 | not run | not run | 19 | $0.786 | 90s |
+| panel | 13 | 4 of 4 | 16 | 19 | $0.872 | 109s |
 | single prompt | 11 | 2 of 4 | 2 | 1 | $0.123 | 76s |
 
 | Defect case | panel | single prompt |
@@ -201,7 +200,14 @@ panel false-alarm figure for large cases yet.
 - **Both arms missed the same three**: the stale lock that is never reclaimed, the finding with an unknown
   prefix credited to the first reviewer, and the test that writes to the real store. I read the findings near
   each; none describes the defect, so these are misses and not scoring artefacts.
-- **The panel costs 6.4 times the single prompt here**, against 10 times on the small cases.
+- **The panel costs 7.1 times the single prompt here**, against 10 times on the small cases ($0.786 a
+  defect case, $0.957 a clean twin).
+- **The panel flagged all four clean twins, with 16 blocker or important findings against the single
+  prompt's 2.** Ten of the 16 are on `job-runner-large-clean`; six of the 16 come from the testing dimension
+  ("this branch has no test"). The 16 have not been read one by one, so some may describe a real weakness in a
+  twin and not a false alarm.
+- **Four panel dimension calls failed on the clean twins** (three hit the 30-turn limit, one could not
+  produce valid output), so 16 undercounts what a complete panel run would raise.
 - **The single prompt's two false alarms on clean twins are nits** (an error message that says 500 when the
   count may be higher; an uncaught `PermissionError` on a stat call). A third finding, on whitespace in a
   branch name, was rated a suggestion and is not counted.

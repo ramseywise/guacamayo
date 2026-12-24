@@ -66,6 +66,16 @@ content well before its mtime suggests. Safe to delete; nothing should read it.
 75 declared signals: **36 registered** with resolvers, **2 needs-collection** (awaiting an
 instrumentation change), **37 unobservable** with current data.
 
+Every registered signal has a `Definition` in `signal_definitions.py`: what it reads, the
+calculation, the denominator, what it does with missing data, whether a past reading can be
+rebuilt from the store, and a calculation `version`. Change what a resolver measures and you
+raise the version and add a line to `changes`; `tests/telemetry/test_signal_definitions.py`
+fails on a registered signal without one. Each verdict row is stored with the versions that
+produced it (`experiment_verdicts.versions`, as `name=1,other=2`). A graduation streak stops
+at a run scored with another version, and the verdict trajectory marks the break.
+[docs/signals.md](../../docs/signals.md) is rendered from the registry
+(`uv run telemetry --signal-docs`; `--check` fails when the page is out of date).
+
 An unobservable signal is deliberately kept rather than deleted. It names a thing worth
 measuring and records *why* it cannot be scored yet — which is what stops the same metric
 being re-proposed at every retro. Deleting it loses the reason.
@@ -95,12 +105,13 @@ loop: a figure is a claim until you can see what it was computed over.
 
 | Module | Role |
 |--------|------|
-| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--parity` / `--review-units` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--judge-proposals` |
+| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--parity` / `--review-units` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--loop-evidence` / `--signal-docs` / `--judge-proposals` |
 | `board_cli.py` | The `--board` and `--consistency` commands and their `gh` collection |
 | `factstore.py` | SQLite read/write for the session fact store (upsert on `session_id`), schema and migrations |
 | `sessions.py` | Transcript parsing → session facts; the `Transcripts` protocol and its one implementation, `ClaudeCodeTranscripts` |
 | `ingest.py` | Adapters from a transcript source and from session notes to store rows (`from_jsonl`, `from_notes`) |
-| `signals.py` | Signal registry: declarations and states. `signal_types.py` holds the types, `signal_resolvers.py` the resolvers |
+| `signals.py` | Signal registry: declarations and states. `signal_types.py` holds the types, `signal_resolvers.py` the resolvers, `signal_definitions.py` each signal's definition and calculation version, `signal_docs.py` the renderer of `docs/signals.md` |
+| `loop_evidence.py` | For each graduated ledger row: before and after readings, the trend before the change, a comparison reading on repos outside the row's `scope:`, and rechecks at 4 and 8 weeks. Renders `docs/loop-evidence.md` |
 | `judge.py`, `retro_judge.py` | The typed judge and its first caller: labels on retro proposals, replay and agreement with a person's decisions |
 | `dashboard/` | 7-tab HTML renderer + metric fences. `tabs/*.py` hold one tab each; `series.py` the fences and metric values; `sources.py` the ledger, findings and log parsers; `charts.py` and `style.py` the shared SVG and HTML; `inject.py` the markers and the safe write; `registry.py` the one table of regions. Adding a tile touches one tab file and the registry |
 | `board.py` | GitHub issue state → `board.json` (atomic write) |

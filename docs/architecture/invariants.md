@@ -12,6 +12,7 @@ follow it.
 | D2 | Columns shared by both data eras are never null. | `test_factstore.py::test_schema_rejects_null_cross_era_column` |
 | D3 | A metric whose column is null for an era is never computed across that era. | `tests/telemetry/test_dashboard.py` (July-only fence tests) |
 | D4 | A signal is in exactly one state: registered, needs-collection or unobservable. The last two state a reason. | `tests/telemetry/test_signals.py::test_states_are_mutually_exclusive`, `::test_unobservable_entries_name_a_reason`, `::test_needs_collection_entries_name_their_remedy` |
+| D4a | Every registered signal has a definition and a calculation version, and `docs/signals.md` is what the registry renders. A streak or trend does not run across a version change. | `tests/telemetry/test_signal_definitions.py` |
 | D5 | The dashboard is not rendered from a stale or empty store. | `tests/telemetry/test_store_guard.py` |
 | D6 | Default paths resolve inside this repo, whatever the working directory. | `tests/telemetry/test_default_paths.py` |
 | D7 | Every line in `actions.jsonl` is valid JSON, including rows written by the cron script. | `tests/telemetry/test_spawn_failures.sh` (run by `test_cron_spawns.py`), `tests/telemetry/test_actions.py` |

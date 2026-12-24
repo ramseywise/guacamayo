@@ -42,6 +42,10 @@ claim is never confirmed by silence.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import replace
+
+from telemetry.signal_definitions import DEFINITIONS
 from telemetry.signal_resolvers import (
     FileClaim,
     _agent_calls_model_set_pct,
@@ -464,7 +468,10 @@ _UNOBSERVABLE: dict[str, str] = {
     "writes-to-sounding-dashboard": "File write targets are not tracked per session.",
 }
 
-_REGISTRY: dict[str, Signal] = {s.name: s for s in _ENTRIES}
+# Each entry gets its definition and calculation version from `signal_definitions.py` (#195).
+_REGISTRY: dict[str, Signal] = {
+    s.name: replace(s, definition=DEFINITIONS.get(s.name)) for s in _ENTRIES
+}
 for _name, _reason in _UNOBSERVABLE.items():
     _REGISTRY[_name] = Signal(
         _name,
@@ -509,3 +516,33 @@ def all_signals() -> list[Signal]:
 def registered_names() -> list[str]:
     """Names with a working resolver."""
     return sorted(s.name for s in _REGISTRY.values() if s.state == REGISTERED and s.resolver)
+
+
+def version_of(name: str) -> int | None:
+    """The calculation version of `name`, or None when it has no definition."""
+    sig = lookup(name)
+    return sig.definition.version if sig and sig.definition else None
+
+
+def versions_text(names: Iterable[str]) -> str:
+    """`name=version` for each defined signal in `names`, comma-joined, in the order given.
+
+    This is what a stored reading carries (`experiment_verdicts.versions`). A name with
+    no definition is left out, so the text is empty for a metric that scores nothing.
+    """
+    parts: list[str] = []
+    for name in names:
+        key = normalize(name)
+        version = version_of(key)
+        if version is not None and f"{key}={version}" not in parts:
+            parts.append(f"{key}={version}")
+    return ",".join(parts)
+
+
+def same_calculation(a: str | None, b: str | None) -> bool:
+    """False only when two readings both record their versions and the versions differ.
+
+    A reading stored before versions were recorded says nothing either way, so it is
+    not treated as a change.
+    """
+    return not a or not b or a == b

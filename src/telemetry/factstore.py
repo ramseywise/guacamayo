@@ -705,14 +705,22 @@ EXPERIMENT_VERDICT_COLUMNS: dict[str, type] = {
     "evidence": str,  # one-line human-readable justification
 }
 
+# Columns a row may leave empty. `versions` is the calculation version of each signal
+# the metric reads, as `signals.versions_text` writes it (#195): empty for a metric with
+# no scorable signal, and NULL on every row stored before 2026-12-24.
+EXPERIMENT_VERDICT_OPTIONAL_COLUMNS: dict[str, type] = {
+    "versions": str,
+}
+
 _VERDICT_SQL_TYPES = {str: "TEXT"}
+_ALL_VERDICT_COLUMNS = {**EXPERIMENT_VERDICT_COLUMNS, **EXPERIMENT_VERDICT_OPTIONAL_COLUMNS}
 
 
 def _connect_verdicts(store: Path) -> sqlite3.Connection:
     store.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(store)
     cols = ", ".join(
-        f"{name} {_VERDICT_SQL_TYPES[typ]}" for name, typ in EXPERIMENT_VERDICT_COLUMNS.items()
+        f"{name} {_VERDICT_SQL_TYPES[typ]}" for name, typ in _ALL_VERDICT_COLUMNS.items()
     )
     conn.execute(
         f"CREATE TABLE IF NOT EXISTS experiment_verdicts "
@@ -731,7 +739,7 @@ def _add_missing_verdict_columns(conn: sqlite3.Connection) -> None:
     appear otherwise.
     """
     existing = {row[1] for row in conn.execute("PRAGMA table_info(experiment_verdicts)")}
-    for name, typ in EXPERIMENT_VERDICT_COLUMNS.items():
+    for name, typ in _ALL_VERDICT_COLUMNS.items():
         if name not in existing:
             conn.execute(
                 f"ALTER TABLE experiment_verdicts ADD COLUMN {name} {_VERDICT_SQL_TYPES[typ]}"
@@ -751,13 +759,21 @@ def append_verdicts(rows: list[dict[str, Any]], store: Path, run_at: str) -> int
     """
     if not rows:
         return 0
-    names = list(EXPERIMENT_VERDICT_COLUMNS)
+    required = list(EXPERIMENT_VERDICT_COLUMNS)
+    optional = list(EXPERIMENT_VERDICT_OPTIONAL_COLUMNS)
+    names = required + optional
     values = []
     for row in rows:
-        missing = [n for n in names if not row.get(n)]
+        missing = [n for n in required if not row.get(n)]
         if missing:
             raise SchemaError(f"experiment verdict row missing: {', '.join(missing)}")
-        values.append((*(str(row[n]) for n in names), run_at))
+        values.append(
+            (
+                *(str(row[n]) for n in required),
+                *(str(row[n]) if row.get(n) else None for n in optional),
+                run_at,
+            )
+        )
     placeholders = ", ".join("?" for _ in names) + ", ?"
     sql = (
         f"INSERT OR REPLACE INTO experiment_verdicts ({', '.join(names)}, run_at) "

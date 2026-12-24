@@ -96,6 +96,8 @@ case "${MODE}" in
         # just stored, so it is skipped when --facts failed. Never fails the job.
         if [ "${EXIT_CODE}" -eq 0 ]; then
             run_step graduate uv run telemetry --graduate || true
+            # Store the 4- and 8-week rechecks of graduated rows that are due (#194).
+            run_step recheck uv run telemetry --recheck --record || true
         fi
         ;;
     board)
