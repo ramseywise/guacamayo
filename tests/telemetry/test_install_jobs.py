@@ -114,3 +114,35 @@ def test_installer_fails_when_it_cannot_write(tmp_path: Path) -> None:
 def test_installer_rejects_unknown_arguments() -> None:
     result = subprocess.run([str(INSTALLER), "--bogus"], capture_output=True, check=False)
     assert result.returncode == 2
+
+
+CHECKER = REPO_ROOT / "scripts" / "check_job_files.py"
+
+
+def _check(rendered: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["python3", str(CHECKER), str(rendered)], capture_output=True, text=True, check=False
+    )
+
+
+def test_the_ci_check_passes_the_rendered_job_files(tmp_path: Path) -> None:
+    dest = tmp_path / "agents"
+    assert _install(dest, tmp_path / "home").returncode == 0
+
+    result = _check(dest)
+
+    assert result.returncode == 0, result.stderr
+    assert f"{len(JOBS)} job files" in result.stdout
+
+
+def test_the_ci_check_names_a_broken_and_a_missing_job_file(tmp_path: Path) -> None:
+    dest = tmp_path / "agents"
+    assert _install(dest, tmp_path / "home").returncode == 0
+    (dest / JOBS[0]).write_text("<plist><dict><key>Label")
+    (dest / JOBS[-1]).unlink()
+
+    result = _check(dest)
+
+    assert result.returncode == 1
+    assert f"{JOBS[0]}: not a property list" in result.stderr
+    assert "expected" in result.stderr
