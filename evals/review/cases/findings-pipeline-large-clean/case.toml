@@ -1,0 +1,4 @@
+kind = "clean"
+batch = "2026-12-24-large"
+origin = "twin, large multi-file"
+summary = "Twin of findings-pipeline-large, with the same project and every defect fixed. De-duplication merges only findings with the same file, overlapping lines and normalised title and category, keeping the highest severity. Unregistered prefixes are credited to unknown, the safety row reads 'SF' and rejected findings are counted and listed in the report, and cleanup deletes the review branch only when its head is the reviewed commit, never main or master, and never with force."

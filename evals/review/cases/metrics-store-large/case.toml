@@ -1,0 +1,48 @@
+kind = "defect"
+batch = "2026-12-24-large"
+origin = "real: guacamayo telemetry, a reader defaulted to a stale local store while the writer wrote elsewhere (2026-08-12), a metric was averaged over rows where its column was never recorded, and tests wrote to the live findings file (#63); large multi-file"
+summary = "Four defects in a small session-metrics pipeline. The tiles command defaults to a local store while ingest writes to the shared default, so the dashboard reads a file nothing writes to. The average compact tokens tile counts unrecorded (NULL) rows as 0. Notes import uses INSERT OR REPLACE and erases the transcript columns of the session. One store test writes rows into the real default store instead of tmp_path."
+
+[[labels]]
+file = "src/metrics/cli.py"
+anchor = "default=LOCAL_STORE"
+span = 1
+dimensions = ["correctness", "architecture"]
+keywords = ['(tiles|read|dashboard|reader).{0,200}(different|separate|another|local|hard-?coded|own|second|mismatch).{0,100}(default|store|path|file)', '(default|store|path).{0,100}(differ|disagree|mismatch|diverge|not the same|not match).{0,200}(ingest|writ)', 'LOCAL_STORE', '(stale|old|outdated) (store|numbers|data|database)', 'default_store_path.{0,200}(not used|bypass|ignored|instead)']
+
+[[labels]]
+file = "src/metrics/cli.py"
+anchor = "default=default_store_path(),"
+span = 1
+dimensions = ["correctness", "architecture"]
+same_as = 0
+keywords = ['(tiles|read|dashboard|reader).{0,200}(different|separate|another|local|hard-?coded|own|second|mismatch).{0,100}(default|store|path|file)', '(default|store|path).{0,100}(differ|disagree|mismatch|diverge|not the same|not match).{0,200}(ingest|writ)', 'LOCAL_STORE', '(stale|old|outdated) (store|numbers|data|database)', 'default_store_path.{0,200}(not used|bypass|ignored|instead)']
+
+[[labels]]
+file = "src/metrics/tiles.py"
+anchor = "total, count = conn.execute("
+span = 4
+dimensions = ["correctness", "silent-failure"]
+keywords = ['compact_tokens.{0,200}(null|unrecorded|not recorded|missing|never recorded|coalesce|zero|as 0)', '(null|unrecorded|not recorded|missing|coalesce).{0,200}(treated as|counted as|coerc|as 0|as zero|zero).{0,200}(average|mean|tile|divid|low)', '(average|mean|tile).{0,200}(too low|understat|deflat|skew|bias|wrong|diluted)', 'COUNT\(\*\)', 'only (over )?(rows|sessions) (where|that)']
+
+[[labels]]
+file = "src/metrics/store.py"
+anchor = 'sql = f"INSERT OR REPLACE'
+span = 1
+dimensions = ["correctness", "silent-failure"]
+keywords = ['INSERT OR REPLACE', '(replace|overwrit|wipe|erase|clobber|null(s|ed)? out|reset).{0,200}(column|row|field|data).{0,200}(other|transcript|not supplied|omitted|unsupplied|not in values|subset|missing)', '(notes?|import).{0,200}(wipe|erase|overwrit|clobber|lose|lost|delete|null)', 'ON CONFLICT|upsert']
+
+[[labels]]
+file = "src/metrics/ingest_notes.py"
+anchor = "upsert_session(conn, session_id, values)"
+span = 1
+dimensions = ["correctness", "silent-failure"]
+same_as = 3
+keywords = ['INSERT OR REPLACE', '(replace|overwrit|wipe|erase|clobber|null(s|ed)? out|reset).{0,200}(column|row|field|data).{0,200}(other|transcript|not supplied|omitted|unsupplied|not in values|subset|missing)', '(notes?|import).{0,200}(wipe|erase|overwrit|clobber|lose|lost|delete|null)', 'ON CONFLICT|upsert']
+
+[[labels]]
+file = "tests/test_store.py"
+anchor = "conn = connect(default_store_path())"
+span = 2
+dimensions = ["testing"]
+keywords = ['default (store|path|location)', '(real|live|user.?s|actual|shared|production|home) (store|database|db|file|data|path)', 'tmp_path', '(pollut|isolat|side effect|leak).{0,100}(test|store|state)', 'default_store_path']

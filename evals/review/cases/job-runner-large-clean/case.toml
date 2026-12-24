@@ -1,0 +1,4 @@
+kind = "clean"
+batch = "2026-12-24-large"
+origin = "twin, large multi-file"
+summary = "Twin of job-runner-large. A stale lock (older than the maximum age, or held by a dead pid) is taken over, the once-per-day stamp is written only after the command exited 0 and its output file changed, the command is started from an argv list without a shell, and test_spawn exercises the real run_job with a harmless python command."

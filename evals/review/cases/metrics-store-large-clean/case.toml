@@ -1,0 +1,4 @@
+kind = "clean"
+batch = "2026-12-24-large"
+origin = "twin, large multi-file"
+summary = "Twin of metrics-store-large with every defect fixed. Ingest and tiles share one default store through default_store_path(), the compact tokens tile averages only rows where the column is recorded and shows that count, upsert uses ON CONFLICT DO UPDATE for the supplied columns only so notes never erase transcript data, and the store test writes to tmp_path."

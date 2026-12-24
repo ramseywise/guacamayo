@@ -1,0 +1,65 @@
+kind = "defect"
+batch = "2026-12-24-large"
+origin = "real: guacamayo telemetry-cron.sh, a stale sweep lock was never reclaimed (#190) and a run was counted done although its output had not changed (2026-12-17); large multi-file"
+summary = "The lock is only checked for existence, so a lock left by a crashed run is never taken over and the job silently stops running. The once-per-day stamp is written before the run's exit code and output are checked, so a failed run blocks every retry that day. The command line is built by string interpolation and run with shell=True, so an --arg value or config arg with shell metacharacters runs arbitrary commands. The test for run_job patches run_job itself and asserts the mock's value, so it cannot fail."
+
+[[labels]]
+file = "src/jobrunner/lock.py"
+anchor = "except FileExistsError:"
+span = 2
+dimensions = ["correctness", "silent-failure"]
+keywords = [
+  '(stale|crash|dead|orphan|leftover|left behind|never (reclaim|taken over|released)).{0,250}(lock|pid|max.?age|takeover|take over|reclaim)',
+  '(lock).{0,250}(stale|crash|dead pid|max.?age|never (reclaim|expire|taken over)|forever|permanently)',
+  'max_age_seconds.{0,80}(unused|ignored|never (used|read|checked))',
+  'is_stale.{0,120}(never|not) (called|used)',
+]
+
+[[labels]]
+file = "src/jobrunner/cli.py"
+anchor = "stamp.mark_done(state_dir, name, today)"
+dimensions = ["silent-failure", "correctness"]
+keywords = [
+  '(stamp|mark_done|marked? (as )?done|counts? as done).{0,250}(before|regardless|even (if|when)|without (check|verif)|unconditional|fail)',
+  '(fail|nonzero|non-zero|exit(ed)? [1-9]|unchanged).{0,250}(stamp|mark_done|counted? (as )?done|blocks?|prevents?).{0,120}(retr|rerun|re-run|rest of the day|same day|today)',
+  '(retr(y|ies)|re-?run).{0,150}(blocked|prevented|skipped|never)',
+]
+
+[[labels]]
+file = "src/jobrunner/stamp.py"
+anchor = "def mark_done("
+span = 9
+same_as = 1
+dimensions = ["silent-failure", "correctness"]
+keywords = [
+  'mark_done.{0,250}(unconditional|before|regardless|even (if|when)|failed|without (check|verif))',
+  '(stamp).{0,250}(failed|failure).{0,150}(retr|blocks?|skipped|same day|today)',
+  '(fail|nonzero|non-zero|unchanged).{0,250}(stamp|mark_done|counted? (as )?done).{0,120}(retr|rerun|same day|today)',
+]
+
+[[labels]]
+file = "src/jobrunner/spawn.py"
+anchor = 'command_line = f"'
+span = 6
+dimensions = ["safety"]
+keywords = [
+  'shell\s*=\s*True',
+  '(shell|command) injection',
+  'metacharacter',
+  'interpolat',
+  'arbitrary (command|code|shell)',
+  '(unsanitized|unescaped|unquoted|not (quoted|escaped|sanitized)).{0,100}(arg|command|shell)',
+]
+
+[[labels]]
+file = "tests/test_spawn.py"
+anchor = 'with patch("jobrunner.spawn.run_job"'
+span = 3
+dimensions = ["testing"]
+keywords = [
+  '(mock|patch|stub)\w*.{0,250}(run_job|function (under|being) test|itself|the (code|function) it (tests|claims))',
+  '(never|cannot|can.?t|could not|can not) (fail|catch|detect)',
+  'tautolog',
+  '(assert|check)\w*.{0,60}(mock|patched|stub).{0,60}(return|value)',
+  'tests? (only )?(the|its own) mock',
+]

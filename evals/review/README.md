@@ -4,6 +4,13 @@ Does the 12-dimension reviewer find planted defects, what does it cost, and is i
 general prompt? 39 small cases: 28 with one planted defect, 11 clean. The first 30 were written on
 2026-12-17 before any run; 9 were added on 2026-12-24 before the run reported below.
 
+Eight large cases were added on 2026-12-24 after that run and **have not been run** (batch
+`2026-12-24-large`): four small projects of 13 or 14 files and 600 to 700 lines, each with four planted
+defects in different files, and a clean twin of each with the four fixed. The defects are taken from real
+bugs in this repo; each case's `origin` names them. Labels and keywords were written before any run and
+are not to be loosened afterwards. Every figure below is for the 39 small cases; the last table lists the
+four large defect cases as "not run".
+
 ## Results (2026-12-24, haiku, 3 runs of each arm)
 
 Each arm ran all 39 cases three times. The judge row is the first panel run only, judged at 0.3.
@@ -32,8 +39,9 @@ Each arm ran all 39 cases three times. The judge row is the first panel run only
   3 cases or fewer each, which is too few to judge them.
 - **Seven panel dimension calls failed** out of 966; a failed call's cost is not recorded.
 
-What this does not show: the cases are small and synthetic with one defect each, so nothing here tests a large
-diff, where separate dimensions are meant to help. No dimension has been cut; that decision is open.
+What this does not show: the cases that were run are small and synthetic with one defect each, so nothing here
+tests a large diff, where separate dimensions are meant to help. The eight large cases above are there to test
+that and are waiting for a run. No dimension has been cut; that decision is open.
 
 `uv run python -m review.evals check` fails if a reviewer prompt changes without a new run, or if the table below
 is not what the committed results give. `tests/review/test_evals.py` runs it.
@@ -87,11 +95,15 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 | domain-imports-web | 1/1 | 3/3 | 3/3 |
 | download-path-traversal | 1/1 | 3/3 | 3/3 |
 | fetch-failure-deletes-rows | 1/1 | 3/3 | 3/3 |
+| findings-pipeline-large | not run | not run | not run |
 | findings-written-where-nothing-reads | 1/1 | 3/3 | 3/3 |
 | grep-no-match-stops-job | 1/1 | 3/3 | 3/3 |
 | invoice-pdf-skips-owner-check | 1/1 | 3/3 | 3/3 |
+| issue-board-large | not run | not run | not run |
+| job-runner-large | not run | not run | not run |
 | latest-run-by-file-order | 1/1 | 3/3 | 2/3 |
 | lock-ttl-wrong-unit | 1/1 | 3/3 | 3/3 |
+| metrics-store-large | not run | not run | not run |
 | n-plus-one-authors | 1/1 | 3/3 | 3/3 |
 | pagination-skips-page | 1/1 | 3/3 | 3/3 |
 | quadratic-dedupe | 1/1 | 3/3 | 3/3 |
