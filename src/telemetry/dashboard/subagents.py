@@ -64,7 +64,8 @@ def _subagent_summary(
         by_model=by_model,
         transcripts=sum(int(s["n"]) for s in by_agent.values()),
         cost=cost,
-        share=_pct(cost, total_cost),
+        # Subagent transcripts are costed apart from the parent session, so the whole is both.
+        share=_pct(cost, total_cost + cost),
         spawned=sum(spawns.values()),
         heavy=len(heavy_rows),
         heavy_share=_pct(_total(heavy_rows, "cost_units"), total_cost),

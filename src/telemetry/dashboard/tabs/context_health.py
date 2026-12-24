@@ -736,6 +736,21 @@ def _error_breakdown_card(rows: list[dict[str, Any]]) -> str:
     )
 
 
+def _no_trigger_note(compacted_sessions: int) -> str:
+    """What the discipline tile says when no row records how its compaction started."""
+    if compacted_sessions:
+        return f"trigger not recorded for {compacted_sessions:,} compacted sessions"
+    return "no compactions in window"
+
+
+def _discipline_verdict(any_compactions: bool, rescued: bool) -> str:
+    if not any_compactions:
+        return "nothing to judge"
+    if rescued:
+        return "&#9888; Auto-rescued — compact at phase boundaries"
+    return "&#10003; Mostly proactive"
+
+
 def _compaction_kpis(rows: list[dict[str, Any]]) -> list[str]:
     """Compaction discipline and turns-before-compaction tiles.
 
@@ -765,15 +780,11 @@ def _compaction_kpis(rows: list[dict[str, Any]]) -> list[str]:
             (
                 f"{auto_n} of {len(compacted):,} compactions"
                 if compacted
-                else "no compactions in window"
+                else _no_trigger_note(len(tslc))
             ),
             "accent-orange",
-            (
-                "&#9888; Auto-rescued — compact at phase boundaries"
-                if rescued
-                else "&#10003; Mostly proactive"
-            ),
-            "bad" if rescued else "good",
+            _discipline_verdict(bool(compacted), rescued),
+            "bad" if rescued else "good" if compacted else "",
         ),
         _kpi(
             "Turns before compaction",

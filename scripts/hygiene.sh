@@ -44,10 +44,22 @@ while IFS=$'\t' read -r repo dir <&3; do
     [ -z "$branch" ] && continue
 
     # Check if branch's PR was merged
-    merged=$(gh pr list --repo "$OWNER/$repo" --state merged --head "$branch" --json number --jq '.[0].number' 2>/dev/null || true)
+    # A merged PR with this head name is not enough: a branch name can be reused, and
+    # the new branch may hold commits that were never merged. Delete only when the
+    # remote tip is still the commit that PR merged.
+    merged=$(gh pr list --repo "$OWNER/$repo" --state merged --head "$branch" --json number,headRefOid --jq '.[0] | "\(.number) \(.headRefOid)"' 2>/dev/null || true)
     if [ -n "$merged" ]; then
-      echo "  $VERB (merged PR #$merged): $branch"
-      [ "$APPLY" -eq 1 ] && git push origin --delete "$branch" 2>/dev/null || true
+      pr_num="${merged%% *}"
+      pr_tip="${merged#* }"
+      tip=$(git rev-parse "origin/$branch" 2>/dev/null || true)
+      if [ -z "$tip" ] || [ "$tip" != "$pr_tip" ]; then
+        echo "  KEEP (merged PR #$pr_num, but the branch has moved since): $branch"
+        continue
+      fi
+      echo "  $VERB (merged PR #$pr_num): $branch"
+      if [ "$APPLY" -eq 1 ] && ! git push origin --delete "$branch" 2>&1 | sed 's/^/    /'; then
+        echo "    FAILED to delete $branch"
+      fi
       continue
     fi
 

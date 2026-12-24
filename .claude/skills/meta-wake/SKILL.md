@@ -417,7 +417,7 @@ For each spawn-worthy item, produce a fenced block Ramsey can approve or you can
 ````
 **[plan-name]** — [one-line what and why]
 ```
-Agent(isolation: "worktree", model: "sonnet", run_in_background: true)
+Agent(subagent_type: "general-purpose", isolation: "worktree", model: "sonnet", run_in_background: true)
 prompt: |
   Repo: ~/workspace/[repo]
   Plan: .claude/docs/plans/[plan-file]

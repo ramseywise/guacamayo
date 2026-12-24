@@ -187,7 +187,7 @@ session and reports success from a context nobody reads; nothing then verifies i
 already compacted, so the window can afford it.
 
 ```
-Agent(agentType: "persistence", model: "sonnet", run_in_background: false)
+Agent(subagent_type: "persistence", model: "sonnet", run_in_background: false)
 prompt: |
   Repo: ~/workspace/guacamayo
   Task: Run /meta-retro. Read .sounding/insights/insights-log.md for latest insights data,
@@ -196,7 +196,7 @@ prompt: |
 ```
 
 The retro contract (ledger targets, R# increment, propose-only, never commit) lives in
-`.claude/agents/persistence.md` — the agentType loads it.
+`.claude/agents/persistence.md` — the agent type loads it.
 
 **Then verify it landed — the agent's success report is not evidence.**
 

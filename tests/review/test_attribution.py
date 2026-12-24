@@ -438,22 +438,32 @@ class TestIntroducedNegative:
                 return [finding_dict]
             return []
 
-        config = DriverConfig(
-            repo=repo,
-            files=["other.py"],
-            reviews_dir=tmp_path / "reviews",
-            save_sweep=False,
-            static_analysis=False,
-        )
-        config.agents_dir = tmp_path / "agents"
-        config.agents_dir.mkdir()
+        def review(files: list[str], name: str):
+            config = DriverConfig(
+                repo=repo,
+                files=files,
+                reviews_dir=tmp_path / name,
+                save_sweep=False,
+                static_analysis=False,
+            )
+            config.agents_dir = tmp_path / "agents"
+            config.agents_dir.mkdir(exist_ok=True)
+            return run_review(config, scan_fn=fake_scan)
 
-        result = run_review(config, scan_fn=fake_scan)
-
-        # other.py not touched by the branch → pre_existing → does NOT block
+        # The review covers app.py; a reporter read other.py as context. other.py is
+        # not touched by the branch and not in scope → pre_existing → does NOT block.
+        result = review(["app.py"], "reviews")
         assert result.merge_decision == MergeDecision.APPROVE, (
             f"Expected APPROVE for pre-existing blocker, got {result.merge_decision}. "
             f"Findings: {[(f.id, f.attribution) for f in result.findings]}"
+        )
+
+        # Asked to review other.py by name, the same blocker must block: an explicit
+        # --files review of an unchanged file used to approve whatever it found.
+        named = review(["other.py"], "reviews-named")
+        assert named.merge_decision == MergeDecision.REQUEST_CHANGES, (
+            f"Expected REQUEST_CHANGES for a blocker on a named file, got "
+            f"{named.merge_decision}. Findings: {[(f.id, f.attribution) for f in named.findings]}"
         )
 
 
@@ -551,7 +561,9 @@ class TestAttributeFindings:
 
         config = DriverConfig(
             repo=repo2,
-            files=["old.py"],
+            # The review covers the changed file; old.py was read as context. A file
+            # named in `files` is in scope, and its findings are never pre_existing.
+            files=["app.py"],
             reviews_dir=tmp_path / "reviews",
             save_sweep=False,
             static_analysis=False,

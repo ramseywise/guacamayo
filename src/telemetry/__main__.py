@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import argparse
+    from collections.abc import Callable
 
     from telemetry.signals import SignalSources
 
@@ -52,55 +53,60 @@ def _assert_store_fresh(store: Path, days: int = 30) -> None:
         raise SystemExit(1) from exc
 
 
+def _run_sweep() -> None:
+    from telemetry.sweep import main as sweep_main
+
+    sweep_main()
+
+
+def _run_parity() -> None:
+    from telemetry.parity import parity_main
+
+    parity_main()
+
+
+def _run_review_units() -> None:
+    from telemetry.parity import units_main
+
+    units_main()
+
+
+def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
+    """Flag -> (handler, whether the flag is removed from argv before the handler parses it).
+
+    Checked in this order; the first flag present wins.
+    """
+    return {
+        "--facts": (_run_facts, True),
+        "--consistency": (_run_consistency, True),
+        "--board": (_run_board, True),
+        "--list-repos": (_list_repos, False),
+        "--judge-proposals": (_run_judge_proposals, True),
+        "--loop-status": (_run_loop_status, True),
+        "--graduate": (_run_graduate, True),
+        "--recheck": (_run_recheck, True),
+        "--sweep": (_run_sweep, True),
+        "--parity": (_run_parity, True),
+        "--review-units": (_run_review_units, True),
+    }
+
+
 def main() -> None:
     """Route to the appropriate telemetry subcommand."""
     configure_logging()
-    if "--facts" in sys.argv:
-        sys.argv.remove("--facts")
-        _run_facts()
-    elif "--consistency" in sys.argv:
-        sys.argv.remove("--consistency")
-        _run_consistency()
-    elif "--board" in sys.argv:
-        sys.argv.remove("--board")
-        _run_board()
-    elif "--list-repos" in sys.argv:
-        _list_repos()
-    elif "--judge-proposals" in sys.argv:
-        sys.argv.remove("--judge-proposals")
-        _run_judge_proposals()
-    elif "--loop-status" in sys.argv:
-        sys.argv.remove("--loop-status")
-        _run_loop_status()
-    elif "--graduate" in sys.argv:
-        sys.argv.remove("--graduate")
-        _run_graduate()
-    elif "--recheck" in sys.argv:
-        sys.argv.remove("--recheck")
-        _run_recheck()
-    elif "--sweep" in sys.argv:
-        sys.argv.remove("--sweep")
-        from telemetry.sweep import main as sweep_main
-
-        sweep_main()
-    elif "--parity" in sys.argv:
-        sys.argv.remove("--parity")
-        from telemetry.parity import parity_main
-
-        parity_main()
-    elif "--review-units" in sys.argv:
-        sys.argv.remove("--review-units")
-        from telemetry.parity import units_main
-
-        units_main()
-    else:
-        print(
-            "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
-            " | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
-            " | --review-units] [options]",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
+    for flag, (handler, strip) in _commands().items():
+        if flag in sys.argv:
+            if strip:
+                sys.argv.remove(flag)
+            handler()
+            return
+    print(
+        "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
+        " | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
+        " | --review-units] [options]",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
 
 
 def _run_loop_status() -> None:

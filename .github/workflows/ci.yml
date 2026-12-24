@@ -35,6 +35,15 @@ jobs:
       - run: uv sync --group dev
       - run: uv run python scripts/lint_gate.py
       - run: uv run python scripts/check_md_links.py
+      # The pre-commit hooks that keep .sounding/, .env and plan files out of this
+      # public repo run only where `pre-commit install` ran. This repeats them on the
+      # tracked tree, and runs the secrets scan the same way.
+      - name: No local-only file is tracked
+        run: scripts/check_tracked_private.sh
+      - name: Secrets scan (gitleaks, as pinned in .pre-commit-config.yaml)
+        run: uvx pre-commit run gitleaks --all-files
+      - name: Shell lint (shellcheck, as pinned in .pre-commit-config.yaml)
+        run: uvx pre-commit run shellcheck --all-files
       - name: Possibly unused code (report only)
         continue-on-error: true
         run: |

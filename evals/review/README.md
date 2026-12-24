@@ -1,9 +1,27 @@
 # Reviewer eval
 
 Does the 12-dimension reviewer find planted defects, what does it cost, and is it better than one
-general prompt? 30 small cases: 22 with one planted defect, 8 clean.
+general prompt? 39 small cases: 28 with one planted defect, 11 clean. The first 30 were written on
+2026-12-17 before any run; 9 were added on 2026-12-24 before the run reported below.
 
-## Results (2026-12-17, haiku)
+## Results (2026-12-24, haiku, 3 runs of each arm)
+
+PROSE_PLACEHOLDER
+
+<!-- results:start (written by `review.evals report --write-readme`) -->
+<!-- results:end -->
+
+How to read the tables:
+
+- "Caught" counts a planted defect as found when a finding names the right file and lines in words the label
+  expects. "Flagged" means at least one blocker or important finding on a clean case; "false alarms" counts
+  those findings.
+- "N runs combined" is what the runs find together, at N times the cost. The per-run row is the fair one.
+- "Unmatched" is blocker or important findings on a defect case that match no label. Some are real problems
+  the case did not plant; nobody has sorted them.
+- `+judge` rows are the same panel findings after a judge dropped the ones it scored under 0.3.
+
+## First run (2026-12-17, haiku)
 
 All 30 cases, one run each:
 

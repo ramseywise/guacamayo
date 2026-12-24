@@ -57,7 +57,12 @@ clean-worktrees:  ## Remove leftover agent worktrees and prune stale refs
 		echo "No leftover worktrees."; \
 	else \
 		for wt in $$LEFTOVER; do \
-			echo "Removing: $$wt"; \
-			git worktree remove --force "$$wt" 2>/dev/null || echo "  Failed to remove $$wt"; \
+			case "$$wt" in \
+				*/.worktrees/*|*/agent-*) \
+					echo "Removing: $$wt"; \
+					git worktree remove "$$wt" 2>/dev/null \
+						|| echo "  Kept $$wt: it has uncommitted or untracked work (remove it by hand)";; \
+				*) echo "Kept $$wt: not an agent worktree";; \
+			esac; \
 		done; \
 	fi

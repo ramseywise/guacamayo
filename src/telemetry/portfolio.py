@@ -25,7 +25,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from telemetry.repos import Repo
+from telemetry.repos import Repo, mentions_private
 
 SESSION_WINDOW_DAYS = 7
 # A blocker is proposed as an issue once it has been open for more sweeps than this.
@@ -246,7 +246,7 @@ def _portfolio_lines(portfolio: dict[str, Any]) -> list[str]:
 
 
 def _public(line: str, private: set[str]) -> bool:
-    return not any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", line) for name in private)
+    return not mentions_private(line, private)
 
 
 def render_attention_strip(status: dict[str, Any] | None) -> str:

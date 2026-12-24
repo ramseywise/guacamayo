@@ -106,7 +106,7 @@ When all plan steps are done and tests pass:
    and wait — the review is the next step, not an option.
 
    ```
-   Agent(model: "sonnet", run_in_background: false)
+   Agent(subagent_type: "general-purpose", model: "sonnet", run_in_background: false)
    prompt: |
      Repo: <repo-path>
      Plan: <plan-doc-path>

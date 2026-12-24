@@ -667,10 +667,11 @@ def _arm_row(name: str, s: dict) -> str:
     )
 
 
-def render_report(cases: list[Case], rows: list[dict]) -> str:
-    """Render the results as markdown, one table per question."""
-    index = {c.id: c for c in cases}
-    rows = [r for r in rows if r["case"] in index]
+def _of_arm(rows: list[dict], arm: str, model: str) -> list[dict]:
+    return [r for r in rows if (r["arm"], r["model"]) == (arm, model)]
+
+
+def _arms_table(index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]) -> list[str]:
     out = [
         (
             "| Arm | Defects caught | Caught as blocker/important | Clean cases flagged "
@@ -678,92 +679,115 @@ def render_report(cases: list[Case], rows: list[dict]) -> str:
         ),
         "|---|---|---|---|---|---|---|---|---|",
     ]
-    arms = sorted({(r["arm"], r["model"]) for r in rows}, reverse=True)
     for arm, model in arms:
-        mine = [r for r in rows if (r["arm"], r["model"]) == (arm, model)]
+        mine = _of_arm(rows, arm, model)
         repeats = len({r["repeat"] for r in mine})
         out.append(_arm_row(f"{arm} ({model}, {repeats} run)", summarise(index, mine)))
         if repeats > 1:
             merged = summarise(index, union_rows(mine))
             out.append(_arm_row(f"{arm} ({model}, {repeats} runs combined)", merged))
+    return out
 
-    spreads = [
-        (arm, variance(index, [r for r in rows if (r["arm"], r["model"]) == (arm, model)]))
-        for arm, model in arms
+
+def _variance_table(
+    index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]
+) -> list[str]:
+    spreads = [(arm, variance(index, _of_arm(rows, arm, model))) for arm, model in arms]
+    spreads = [(arm, v) for arm, v in spreads if v]
+    if not spreads:
+        return []
+    out = [
+        "",
+        (
+            "| Arm | Full runs | Caught as blocker/important, per run | Clean cases flagged, "
+            "per run | False alarms, per run | Caught in every run | In some runs | In none |"
+        ),
+        "|---|---|---|---|---|---|---|---|",
     ]
-    if any(v for _, v in spreads):
-        out += [
-            "",
-            (
-                "| Arm | Full runs | Caught as blocker/important, per run | Clean cases flagged, "
-                "per run | False alarms, per run | Caught in every run | In some runs | In none |"
-            ),
-            "|---|---|---|---|---|---|---|---|",
-        ]
-        for arm, v in spreads:
-            if not v:
-                continue
-            some = f"{len(v['sometimes'])} ({', '.join(v['sometimes'])})" if v["sometimes"] else "0"
-            none = f"{len(v['never'])} ({', '.join(v['never'])})" if v["never"] else "0"
-            out.append(
-                f"| {arm} | {v['runs']} x {v['cases']} cases | {_span(v['caught'])} of "
-                f"{v['defects']} | {_span(v['clean_flagged'])} of {v['clean_runs']} "
-                f"| {_span(v['false_alarms'])} | {v['always']} | {some} | {none} |"
-            )
+    for arm, v in spreads:
+        some = f"{len(v['sometimes'])} ({', '.join(v['sometimes'])})" if v["sometimes"] else "0"
+        none = f"{len(v['never'])} ({', '.join(v['never'])})" if v["never"] else "0"
+        out.append(
+            f"| {arm} | {v['runs']} x {v['cases']} cases | {_span(v['caught'])} of "
+            f"{v['defects']} | {_span(v['clean_flagged'])} of {v['clean_runs']} "
+            f"| {_span(v['false_alarms'])} | {v['always']} | {some} | {none} |"
+        )
+    return out
 
+
+def _batch_table(
+    cases: list[Case], index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]
+) -> list[str]:
     batches = sorted({c.batch for c in cases})
-    if len(batches) > 1:
-        out += [
-            "",
-            "| Cases added | Arm | Caught as blocker/important | Clean cases flagged | False alarms |",
-            "|---|---|---|---|---|",
-        ]
-        for batch in batches:
-            for arm, model in arms:
-                mine = [
-                    r
-                    for r in rows
-                    if (r["arm"], r["model"]) == (arm, model) and index[r["case"]].batch == batch
-                ]
-                if not mine:
-                    continue
-                s = summarise(index, mine)
-                out.append(
-                    f"| {batch} | {arm} | {_pct(s['caught_actionable'], s['defects'])} "
-                    f"| {_pct(s['clean_flagged'], s['clean_runs'])} | {s['clean_actionable']} |"
-                )
-
-    panel = [r for r in rows if r["arm"] == "panel"]
-    if panel:
-        out += [
-            "",
-            (
-                "| Dimension | Runs | Own defects caught | All defects caught | Caught by no other "
-                "| False alarms on clean |"
-            ),
-            "|---|---|---|---|---|---|",
-        ]
-        stats = by_dimension(index, panel)
-        for dim, s in sorted(stats.items(), key=lambda kv: (-kv[1]["only"], -kv[1]["caught"])):
-            own = _pct(s["owned_caught"], s["owned"])
+    if len(batches) < 2:
+        return []
+    out = [
+        "",
+        "| Cases added | Arm | Caught as blocker/important | Clean cases flagged | False alarms |",
+        "|---|---|---|---|---|",
+    ]
+    for batch in batches:
+        for arm, model in arms:
+            mine = [r for r in _of_arm(rows, arm, model) if index[r["case"]].batch == batch]
+            if not mine:
+                continue
+            s = summarise(index, mine)
             out.append(
-                f"| {dim} | {s['runs']} | {own} | {s['caught']} | {s['only']} | {s['clean']} |"
+                f"| {batch} | {arm} | {_pct(s['caught_actionable'], s['defects'])} "
+                f"| {_pct(s['clean_flagged'], s['clean_runs'])} | {s['clean_actionable']} |"
             )
+    return out
 
-    out += ["", "| Defect case | " + " | ".join(a for a, _ in arms) + " |"]
+
+def _dimension_table(index: dict[str, Case], rows: list[dict]) -> list[str]:
+    panel = [r for r in rows if r["arm"] == "panel"]
+    if not panel:
+        return []
+    out = [
+        "",
+        (
+            "| Dimension | Runs | Own defects caught | All defects caught | Caught by no other "
+            "| False alarms on clean |"
+        ),
+        "|---|---|---|---|---|---|",
+    ]
+    stats = by_dimension(index, panel)
+    for dim, s in sorted(stats.items(), key=lambda kv: (-kv[1]["only"], -kv[1]["caught"])):
+        own = _pct(s["owned_caught"], s["owned"])
+        out.append(f"| {dim} | {s['runs']} | {own} | {s['caught']} | {s['only']} | {s['clean']} |")
+    return out
+
+
+def _case_table(cases: list[Case], rows: list[dict], arms: list[tuple[str, str]]) -> list[str]:
+    out = ["", "| Defect case | " + " | ".join(a for a, _ in arms) + " |"]
     out.append("|---|" + "---|" * len(arms))
     for case in cases:
         if case.kind != "defect":
             continue
         cells = []
         for arm, model in arms:
-            runs = [r for r in rows if (r["case"], r["arm"], r["model"]) == (case.id, arm, model)]
+            runs = [r for r in _of_arm(rows, arm, model) if r["case"] == case.id]
             got = sum(
                 len(caught(case, [f for f in r["findings"] if impact(f) != "question"]))
                 for r in runs
             )
             cells.append(f"{got}/{len(runs) * len(case.defects)}" if runs else "not run")
         out.append(f"| {case.id} | " + " | ".join(cells) + " |")
+    return out
+
+
+def render_report(cases: list[Case], rows: list[dict]) -> str:
+    """Render the results as markdown, one table per question."""
+    index = {c.id: c for c in cases}
+    rows = [r for r in rows if r["case"] in index]
+    arms = sorted({(r["arm"], r["model"]) for r in rows}, reverse=True)
+    out = (
+        _arms_table(index, rows, arms)
+        + _variance_table(index, rows, arms)
+        + _batch_table(cases, index, rows, arms)
+        + _dimension_table(index, rows)
+        + _case_table(cases, rows, arms)
+    )
     return "\n".join(out) + "\n"
 
 

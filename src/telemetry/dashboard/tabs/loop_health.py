@@ -35,6 +35,7 @@ from telemetry.loop_status import (
     last_insights_date,
     last_retro_round,
 )
+from telemetry.repos import mentions_private
 
 
 def _config_detail(actions_log: Path) -> str:
@@ -101,6 +102,28 @@ def _last_spawn_failure(actions_log: Path, action: str) -> str | None:
     return None
 
 
+def _capture_state(store: Path) -> tuple[_datetime | None, int]:
+    """When the sessions store last changed and how many rows it holds."""
+    if not store.exists():
+        return None, 0
+    changed = _datetime.fromtimestamp(store.stat().st_mtime, tz=UTC)
+    try:
+        return changed, len(read_all(store))
+    except (OSError, ValueError):
+        return changed, 0
+
+
+def _open_hypotheses(ledger: Path) -> int:
+    """Table rows in the active ledger, less the header row."""
+    if not ledger.exists():
+        return 0
+    text = ledger.read_text(encoding="utf-8", errors="replace")
+    rows = [
+        ln for ln in text.splitlines() if ln.startswith("|") and not re.match(r"\|[-\s|]+\|", ln)
+    ]
+    return max(0, len(rows) - 1)
+
+
 def render_pipeline_health_region(store: Path, sounding_root: Path | None = None) -> str:
     """Compact pipeline-health card for the Loop Health tab.
 
@@ -132,17 +155,7 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
         sounding_root = store.parent.parent / ".sounding"
 
     # ── Capture: sessions.db mtime ──────────────────────────────────────────
-    cap_dt: _datetime | None = None
-    cap_rows: int = 0
-    if store.exists():
-        mtime = store.stat().st_mtime
-        cap_dt = _datetime.fromtimestamp(mtime, tz=UTC)
-        # Row count from the factstore (already loaded elsewhere; cheap re-read here)
-        try:
-            rows = read_all(store)
-            cap_rows = len(rows)
-        except (OSError, ValueError):
-            cap_rows = 0
+    cap_dt, cap_rows = _capture_state(store)
     cap_glyph, cap_label = _age_label(cap_dt, now=now)
 
     # Stage dates come from telemetry.loop_status, which the nudge and wake also read.
@@ -163,18 +176,7 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
     retro_glyph, retro_age = _age_label(retro_dt, now=now)
 
     # ── Config: open hypothesis count in tooling-ledger.md ──────────────────
-    hyp_count = 0
-    ledger_active = sounding_root / "tooling-ledger.md"
-    if ledger_active.exists():
-        text = ledger_active.read_text(encoding="utf-8", errors="replace")
-        # Count non-header table rows (hypothesis rows start with |)
-        rows_found = [
-            ln
-            for ln in text.splitlines()
-            if ln.startswith("|") and not re.match(r"\|[-\s|]+\|", ln)
-        ]
-        # Subtract the header row
-        hyp_count = max(0, len(rows_found) - 1)
+    hyp_count = _open_hypotheses(sounding_root / "tooling-ledger.md")
 
     # ── Feedback: last # Feedback Run header in feedback-log.md ─────────────
     # Feedback follows insights (the retro job runs it when the insights log is newer).
@@ -777,8 +779,9 @@ def render_decision_log_region(records: list[dict[str, Any]] | None) -> str:
     decisions: list[dict[str, Any]] = []
     private = _private_repos()
     for rec in records:
-        target = rec.get("target")
-        if isinstance(target, dict) and target.get("repo") in private:
+        # The whole row, not only target.repo: a reason or evidence string that names
+        # a private repo, or cites a path in it, would put the name on a public page.
+        if mentions_private(rec, private):
             continue
         pid = str(rec.get("proposal_id") or "")
         if rec.get("effect_measured") and pid:

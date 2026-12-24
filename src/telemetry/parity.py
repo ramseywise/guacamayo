@@ -399,6 +399,66 @@ def reviewable(path: str, exclude: Sequence[str] = ()) -> bool:
     return not any(path == e.rstrip("/") or path.startswith(e.rstrip("/") + "/") for e in exclude)
 
 
+def _unit(name: str, paths: list[str], sizes: dict[str, int]) -> Unit:
+    return Unit(name, tuple(sorted(paths)), round(sum(sizes[p] for p in paths) / 1024))
+
+
+def _numbered_parts(
+    label: str, paths: list[str], sizes: dict[str, int], max_bytes: int
+) -> list[Unit]:
+    """Cut a flat folder that is too big into numbered parts, in name order."""
+    parts: list[list[str]] = [[]]
+    for p in paths:
+        if parts[-1] and sum(sizes[q] for q in parts[-1]) + sizes[p] > max_bytes:
+            parts.append([])
+        parts[-1].append(p)
+    return [_unit(f"{label} [{i}/{len(parts)}]", part, sizes) for i, part in enumerate(parts, 1)]
+
+
+def _packed_name(prefix: str, label: str, names: list[str]) -> str:
+    """One child keeps its own path; several are listed under their parent."""
+    if len(names) == 1 and names[0]:
+        return f"{prefix}{names[0]}"
+    return f"{label}: {', '.join(n or '(files)' for n in names)}"
+
+
+def _split_folder(
+    prefix: str, paths: list[str], sizes: dict[str, int], max_bytes: int
+) -> list[Unit]:
+    label = prefix.rstrip("/") or "(root)"
+    if sum(sizes[p] for p in paths) <= max_bytes:
+        return [_unit(label, paths, sizes)]
+    groups: dict[str, list[str]] = {}
+    for p in paths:
+        head, sep, _ = p[len(prefix) :].partition("/")
+        groups.setdefault(head if sep else "", []).append(p)
+    if set(groups) == {""}:
+        return _numbered_parts(label, sorted(paths), sizes, max_bytes)
+    units: list[Unit] = []
+    names: list[str] = []
+    held: list[str] = []
+
+    def flush() -> None:
+        if held:
+            units.append(_unit(_packed_name(prefix, label, names), list(held), sizes))
+            names.clear()
+            held.clear()
+
+    for key in sorted(groups):
+        group = groups[key]
+        size = sum(sizes[p] for p in group)
+        if key and size > max_bytes:
+            flush()
+            units.extend(_split_folder(f"{prefix}{key}/", group, sizes, max_bytes))
+            continue
+        if held and sum(sizes[p] for p in held) + size > max_bytes:
+            flush()
+        names.append(key)
+        held.extend(group)
+    flush()
+    return units
+
+
 def split_units(sizes: dict[str, int], max_bytes: int) -> list[Unit]:
     """Split `path -> bytes` into folder-shaped units of at most `max_bytes`.
 
@@ -406,59 +466,7 @@ def split_units(sizes: dict[str, int], max_bytes: int) -> list[Unit]:
     neighbouring children are packed together, in name order, while they fit. A flat
     folder that is too big is cut into numbered parts. Every path lands in exactly one unit.
     """
-
-    def unit(name: str, paths: list[str]) -> Unit:
-        return Unit(name, tuple(sorted(paths)), round(sum(sizes[p] for p in paths) / 1024))
-
-    def split(prefix: str, paths: list[str]) -> list[Unit]:
-        label = prefix.rstrip("/") or "(root)"
-        if sum(sizes[p] for p in paths) <= max_bytes:
-            return [unit(label, paths)]
-        groups: dict[str, list[str]] = {}
-        for p in paths:
-            head, sep, _ = p[len(prefix) :].partition("/")
-            groups.setdefault(head if sep else "", []).append(p)
-        if set(groups) == {""}:
-            return _parts(label, sorted(paths))
-        units: list[Unit] = []
-        names: list[str] = []
-        held: list[str] = []
-
-        def flush() -> None:
-            if not held:
-                return
-            if len(names) == 1 and names[0]:
-                name = f"{prefix}{names[0]}"
-            else:
-                shown = ", ".join(n or "(files)" for n in names)
-                name = f"{label}: {shown}"
-            units.append(unit(name, list(held)))
-            names.clear()
-            held.clear()
-
-        for key in sorted(groups):
-            group = groups[key]
-            size = sum(sizes[p] for p in group)
-            if key and size > max_bytes:
-                flush()
-                units.extend(split(f"{prefix}{key}/", group))
-                continue
-            if held and sum(sizes[p] for p in held) + size > max_bytes:
-                flush()
-            names.append(key)
-            held.extend(group)
-        flush()
-        return units
-
-    def _parts(label: str, paths: list[str]) -> list[Unit]:
-        parts: list[list[str]] = [[]]
-        for p in paths:
-            if parts[-1] and sum(sizes[q] for q in parts[-1]) + sizes[p] > max_bytes:
-                parts.append([])
-            parts[-1].append(p)
-        return [unit(f"{label} [{i}/{len(parts)}]", part) for i, part in enumerate(parts, 1)]
-
-    return split("", sorted(sizes)) if sizes else []
+    return _split_folder("", sorted(sizes), sizes, max_bytes) if sizes else []
 
 
 def review_units(

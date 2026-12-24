@@ -39,7 +39,8 @@ repos:
         name: .env not staged
         language: fail
         entry: ".env file must not be committed"
-        files: ^\.env$
+        files: (^|/)\.env(\..*)?$
+        exclude: (^|/)\.env\.(example|sample|template)$
 
       - id: no-plans-staged
         name: plans/ not staged
@@ -63,10 +64,10 @@ repos:
         language: fail
         entry: >-
           .sounding/ is local-only on this PUBLIC repo.
-          Only queue.md, refs/, and context-dashboard.html may be committed.
+          Only queue.md and refs/ may be committed.
           If you meant to stage one of those, check the path; otherwise unstage it.
         files: ^\.sounding/
-        exclude: ^\.sounding/(queue\.md|refs/|context-dashboard\.html)
+        exclude: ^\.sounding/(queue\.md|refs/.*)$
 
       # Ported from librarian .pre-commit-config.yaml @ aa3166e (GUA-93, F10 drift
       # class). Machine-global ~/.claude/... defaults are naturally exempt — they

@@ -125,6 +125,58 @@ check "odd report name: the row is valid JSON" acted "$(last outcome)"
 check "odd report name: evidence names the report" '2026-01-01-retro-"R1.md' "$(last evidence.newest_report)"
 rm -rf "${TMP}"
 
+# Every unattended spawn carries its bounds (#190): a turn cap, a spend cap, and no
+# tool that commits, pushes, opens a PR or reaches the network.
+setup
+stub_claude "${TMP}/bin/claude" "printf '%s\\n' \"\$@\" > '${TMP}/argv'; echo proposals > '${OUTPUT}'"
+tick
+argv_has() { grep -qxF -- "$1" "${TMP}/argv" 2>/dev/null && echo yes || echo no; }
+for flag in --max-turns --max-budget-usd --disallowedTools \
+    "Bash(git commit:*)" "Bash(git push:*)" "Bash(git -C * commit*)" "Bash(git -C * push*)" \
+    "Bash(gh pr create:*)" "Bash(gh pr merge:*)" "Bash(curl:*)" WebFetch; do
+    check "spawn argv carries ${flag}" yes "$(argv_has "${flag}")"
+done
+rm -rf "${TMP}"
+
+# No `claude -p` call in the script may bypass run_skill, where the bounds live.
+# shellcheck disable=SC2016  # ${bin} is the script's text, matched literally
+check "one claude -p call site, inside run_skill" 1 \
+    "$(grep -c -- '"${bin}" -p ' "${SCRIPT}")"
+check "no bare claude -p call" 0 "$(grep -v '^ *#' "${SCRIPT}" | grep -cE '(^|[^{"])claude -p ')"
+
+# Sweep lock: a held lock is a recorded decline, a stale one is reclaimed.
+sweep_tick() {
+    env -i HOME="${TMP}/home" PATH="${TMP}/bin:/usr/bin:/bin" \
+        TELEMETRY_CRON_REPO_DIR="${REPO}" "$@" bash "${SCRIPT}" sweep 2>/dev/null
+}
+sweeps() { grep -c -- '--sweep' "${TMP}/uv-calls" 2>/dev/null || true; }
+setup
+printf '#!/bin/sh\necho "$*" >> "%s"\nexit 0\n' "${TMP}/uv-calls" > "${TMP}/bin/uv"
+ln -s "$(command -v perl)" "${TMP}/bin/perl" 2>/dev/null
+: > "${TMP}/uv-calls"
+mkdir "${REPO}/.sounding/telemetry/sweep.lock"
+sweep_tick
+check "held sweep lock: sweep not run" 0 "$(sweeps)"
+check "held sweep lock: a declined row is written" "sweep declined lockfile_held" \
+    "$(jq -r 'select(.action=="sweep") | [.action, .outcome, .reason] | join(" ")' "${ACTIONS}" 2>/dev/null)"
+sweep_tick
+check "held sweep lock: one row a day" 1 "$(grep -c '"action":"sweep"' "${ACTIONS}" 2>/dev/null)"
+touch -t 202601010000 "${REPO}/.sounding/telemetry/sweep.lock"
+sweep_tick
+check "stale sweep lock: reclaimed and the sweep runs" 1 "$(sweeps)"
+check "stale sweep lock: lock released after the run" no "$(exists "${REPO}/.sounding/telemetry/sweep.lock")"
+check "stale sweep lock: success stamp written" yes \
+    "$(exists "${REPO}/.sounding/telemetry/stamps/sweep-${TODAY}")"
+rm -rf "${TMP}"
+
+setup
+printf '#!/bin/sh\ncase "$*" in *--sweep*) exec sleep 30 ;; esac\nexit 0\n' > "${TMP}/bin/uv"
+sweep_tick TELEMETRY_SWEEP_TIMEOUT_SECS=1
+check "a hung sweep is killed: lock released" no "$(exists "${REPO}/.sounding/telemetry/sweep.lock")"
+check "a hung sweep is killed: no success stamp" no \
+    "$(exists "${REPO}/.sounding/telemetry/stamps/sweep-${TODAY}")"
+rm -rf "${TMP}"
+
 # The retro left the board job on 2026-12-24: a board tick must never start one.
 setup
 stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'"

@@ -221,6 +221,29 @@ def _log_record(
 # ---------------------------------------------------------------------------
 
 
+def _merged_closing_pr(
+    prs: list[dict[str, Any]], repo: str, issue_num: Any, merged_branches: set[str]
+) -> dict[str, Any] | None:
+    """The merged PR in *repo* whose body says `Closes #issue_num`, or None.
+
+    A PR row that carries its head branch must have one of *merged_branches* as that
+    branch; a row without one is accepted on its merged state alone.
+    """
+    merged = {b.removeprefix("origin/") for b in merged_branches}
+    for pr in prs:
+        if str(pr.get("repo", "")) != repo:
+            continue
+        if not (pr.get("merged_at") or str(pr.get("state") or "").upper() == "MERGED"):
+            continue
+        head_ref = str(pr.get("head_ref") or "").removeprefix("origin/")
+        if head_ref and head_ref not in merged:
+            continue
+        body = str(pr.get("body") or "")
+        if any(int(m.group(1)) == issue_num for m in _CLOSES_RE.finditer(body)):
+            return pr
+    return None
+
+
 def auto_close_merged(
     proposal: ProposedAction,
     branch_facts: list[BranchFact],
@@ -293,18 +316,12 @@ def auto_close_merged(
         log.debug("auto_close_merged.declined.not_merged", repo=repo, issue=issue_num)
         return rec
 
-    # --- gate 2: PR body must have Closes #N for this issue ---
-    closing_pr: dict[str, Any] | None = None
-    for pr in prs:
-        if str(pr.get("repo", "")) != repo:
-            continue
-        body = str(pr.get("body") or "")
-        for m in _CLOSES_RE.finditer(body):
-            if int(m.group(1)) == issue_num:
-                closing_pr = pr
-                break
-        if closing_pr:
-            break
+    # --- gate 2: a MERGED PR's body must have Closes #N for this issue ---
+    # An open or closed-unmerged PR that says "Closes #N" proves nothing: the issue
+    # would be closed on the word of a PR that never landed. When the PR row carries
+    # its head branch, that branch must also be one of the merged branches above.
+    merged_branches = {bf.branch for bf in matching_facts if bf.is_ancestor is True}
+    closing_pr = _merged_closing_pr(prs, repo, issue_num, merged_branches)
 
     if closing_pr is None:
         rec = _log_record(
@@ -312,7 +329,9 @@ def auto_close_merged(
             target=proposal.target,
             proposal_id=proposal.id,
             outcome="declined",
-            reason=f"no PR body found with 'Closes #{issue_num}' — cannot confirm PR→issue link",
+            reason=(
+                f"no merged PR body found with 'Closes #{issue_num}' — cannot confirm PR→issue link"
+            ),
             evidence=f"PRs checked for repo {repo!r}: {len([p for p in prs if p.get('repo') == repo])}",
         )
         _append_action_log(rec, actions_log, dry_run=dry_run)

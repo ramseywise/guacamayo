@@ -870,7 +870,7 @@ def test_context_health_measures_auto_compaction_over_compacted_sessions_only(
     assert "2 of 3 compactions" in out
     assert "Auto-rescued" in out
     assert "p50 over 3 compacted sessions" in out
-    assert '<div class="ikpi-sub">20% of usage \u00b7 1 heavy</div>' in out
+    assert '<div class="ikpi-sub">17% of usage \u00b7 1 heavy</div>' in out
     assert "70% usage in heavy sessions" in out
     assert "2 transcripts \u00b7 3 agents" in out
     assert "haiku-4.5" in out
@@ -882,8 +882,24 @@ def test_context_health_does_not_score_discipline_without_compactions(store: Pat
     out = _context_health_panel(rows, store, None)
     assert "no compactions in window" in out
     assert "% auto" not in out
+    assert "Mostly proactive" not in out
     assert "No agent spawns recorded." in out
     assert "No subagent spend." in out
+
+
+def test_compacted_sessions_without_a_trigger_are_named_not_called_proactive(store: Path) -> None:
+    rows = [_session("a", "2026-08-01", cost_units=10.0, turns_since_last_compact=12)]
+    upsert(rows, store)
+    out = _context_health_panel(rows, store, None)
+    assert "trigger not recorded for 1 compacted sessions" in out
+    assert "Mostly proactive" not in out
+
+
+def test_subagent_share_is_of_parent_and_subagent_cost_together(store: Path) -> None:
+    costs = {"by_agent": {"review": {"cost": 300.0, "output_tokens": 5, "n": 1}}, "by_model": {}}
+    rows = [_session("a", "2026-08-01", cost_units=100.0, subagent_costs=json.dumps(costs))]
+    upsert(rows, store)
+    assert "75% of usage" in _context_health_panel(rows, store, None)
 
 
 # --- windowed regions ---------------------------------------------------------

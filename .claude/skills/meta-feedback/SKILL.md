@@ -207,7 +207,7 @@ After writing the feedback record (Step 6), if any finding is routed to `/meta-r
 as a background agent:
 
 ```
-Agent(agentType: "persistence", model: "sonnet", run_in_background: true)
+Agent(subagent_type: "persistence", model: "sonnet", run_in_background: true)
 prompt: |
   Repo: ~/workspace/guacamayo
   Task: Run /meta-retro. Read .sounding/telemetry/feedback-log.md for latest

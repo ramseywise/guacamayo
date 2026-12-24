@@ -102,3 +102,44 @@ def test_a_result_at_the_limit_warns_and_a_shorter_one_does_not(
 
     assert len(cli._gh_list("pr", "demo", "o", "all", "number", limit=4)) == 3
     assert capsys.readouterr().err == ""
+
+
+def test_a_failed_fetch_is_recorded_and_named_in_the_consistency_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """`gh` failing for one repo used to look like that repo having nothing open."""
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "someone/broken" in cmd or "ramseywise/broken" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 502")
+        rows = [{"number": 1, "title": "T", "state": "open", "labels": [], "body": ""}]
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(rows), stderr="")
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/gh")
+    monkeypatch.setattr("subprocess.run", fake_run)
+    out = tmp_path / "consistency.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["telemetry", "--workspace", str(tmp_path), "--out", str(out), "--repos", "ok,broken"],
+    )
+
+    cli._run_consistency()
+
+    report = json.loads(out.read_text())
+    assert {row["repo"] for row in report["skipped_repos"]} == {"broken"}
+    assert all("exit 1" in row["reason"] for row in report["skipped_repos"])
+
+
+def test_a_clean_fetch_reports_no_skipped_repos(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    rows = [{"number": 1, "title": "T", "state": "open", "labels": [], "body": ""}]
+    _gh_returns(monkeypatch, json.dumps(rows))
+    out = tmp_path / "consistency.json"
+    monkeypatch.setattr(
+        "sys.argv", ["telemetry", "--workspace", str(tmp_path), "--out", str(out), "--repos", "ok"]
+    )
+
+    cli._run_consistency()
+
+    assert json.loads(out.read_text())["skipped_repos"] == []

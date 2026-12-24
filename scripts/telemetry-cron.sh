@@ -116,15 +116,29 @@ case "${MODE}" in
         SWEEP_DIR="${REPO_DIR}/.sounding/telemetry"
         SWEEP_LOCK="${SWEEP_DIR}/sweep.lock"
         SWEEP_STAMP="${SWEEP_DIR}/stamps/sweep-$(date '+%Y-%m-%d')"
+        SWEEP_TIMEOUT_SECS="${TELEMETRY_SWEEP_TIMEOUT_SECS:-14400}"
+        SWEEP_DECLINED=""
         mkdir -p "${SWEEP_DIR}/stamps"
+        # A sweep killed mid-run (sleep, reboot, kill -9) leaves its lock behind, and a
+        # bare mkdir then skipped every later sweep for good. The limit is longer than
+        # the sweep's own timeout, so a live sweep's lock is never taken.
+        if [ -d "${SWEEP_LOCK}" ] && find "${SWEEP_LOCK}" -maxdepth 0 -mmin +300 2>/dev/null | grep -q .; then
+            log "sweep: stale lock (over 300m old), reclaiming"
+            rmdir "${SWEEP_LOCK}" 2>/dev/null || true
+        fi
         if [ -f "${SWEEP_STAMP}" ]; then
             log "sweep: already ran today (stamp exists), skipping"
         elif ! mkdir "${SWEEP_LOCK}" 2>/dev/null; then
+            # Recorded below, once record_decline_once is defined: a skipped sweep
+            # that leaves no row looks the same as a sweep that was never due.
             log "sweep: lockfile held, skipping"
+            SWEEP_DECLINED="lockfile_held"
         else
             # Stamp only a sweep that finished: stamping first marked a failed sweep
-            # as done, and it could not be rerun until the next day.
-            if run_step sweep uv run telemetry --sweep; then
+            # as done, and it could not be rerun until the next day. The alarm bounds
+            # a hung sweep, which would otherwise hold the lock until it went stale.
+            if run_step sweep perl -e 'alarm shift; exec @ARGV or exit 127' \
+                "${SWEEP_TIMEOUT_SECS}" uv run telemetry --sweep; then
                 touch "${SWEEP_STAMP}"
             else
                 EXIT_CODE=$?
@@ -152,6 +166,17 @@ log "--- run finished (exit ${EXIT_CODE})"
 #     Delete that file to retry the same day.
 TELEMETRY_DIR="${REPO_DIR}/.sounding/telemetry"
 SPAWN_TIMEOUT_SECS="${TELEMETRY_SPAWN_TIMEOUT_SECS:-3600}"
+# Bounds on every unattended spawn (#190). The alarm caps wall time; these cap turns
+# and spend, and take away the tools no loop skill needs: a spawn proposes and writes
+# its own log, it never commits, pushes, opens or merges a PR, files an issue or
+# reaches the network. A spawn that hits a cap exits non-zero and is recorded `failed`.
+SPAWN_MAX_TURNS="${TELEMETRY_SPAWN_MAX_TURNS:-150}"
+SPAWN_MAX_BUDGET_USD="${TELEMETRY_SPAWN_MAX_BUDGET_USD:-10}"
+SPAWN_DISALLOWED_TOOLS=(
+    "Bash(git commit:*)" "Bash(git push:*)" "Bash(git -C * commit*)" "Bash(git -C * push*)"
+    "Bash(gh pr create:*)" "Bash(gh pr merge:*)" "Bash(gh issue create:*)" "Bash(gh api:*)"
+    "Bash(curl:*)" "Bash(wget:*)" "Bash(sudo:*)" "WebFetch" "WebSearch"
+)
 
 # Print the claude binary: explicit override, PATH, the standalone installer's
 # location, then the newest copy bundled with the VS Code extension.
@@ -195,6 +220,10 @@ record_decline_once() {
     fi
 }
 
+if [ -n "${SWEEP_DECLINED:-}" ]; then
+    record_decline_once sweep "${SWEEP_DECLINED}" '{"lock": "sweep.lock"}' "${SWEEP_STAMP}"
+fi
+
 # run_skill PROMPT OUTPUT_FILE — sets SPAWN_ERROR; returns 0 only if this run changed
 # OUTPUT_FILE. The API key is dropped so the spawn runs on the plan, and the
 # alarm bounds a hung CLI, which would otherwise block every later launchd tick.
@@ -207,7 +236,10 @@ run_skill() {
     fi
     before="$(cksum "${output}" 2>/dev/null || true)"
     env -u ANTHROPIC_API_KEY perl -e 'alarm shift; exec @ARGV or exit 127' "${SPAWN_TIMEOUT_SECS}" \
-        "${bin}" -p "${prompt}" --model sonnet < /dev/null >> "${LOG_FILE}" 2>&1 || code=$?
+        "${bin}" -p "${prompt}" --model sonnet \
+        --max-turns "${SPAWN_MAX_TURNS}" --max-budget-usd "${SPAWN_MAX_BUDGET_USD}" \
+        --disallowedTools "${SPAWN_DISALLOWED_TOOLS[@]}" \
+        < /dev/null >> "${LOG_FILE}" 2>&1 || code=$?
     if [ "${code}" -ne 0 ]; then
         SPAWN_ERROR="claude exited ${code}"
         [ "${code}" -ne 142 ] || SPAWN_ERROR="claude timed out after ${SPAWN_TIMEOUT_SECS}s"

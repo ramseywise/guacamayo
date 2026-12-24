@@ -20,7 +20,7 @@ row on a reading the dashboard does not also show.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,13 @@ ARCHIVE_MADE_WORSE = "made-worse"
 DEFAULT_DUE_DAYS = 10
 
 # Not `## R<N>`: loop_status reads those headers as retro rounds.
+# The most rows one run may move. Graduation is the one change the loop applies with no
+# person present, in files git does not track: a scoring bug or a mis-registered signal
+# must not be able to empty the active ledger in one run. Rows over the cap stay, with
+# this in their reason, and are next in line on the following run.
+MAX_GRADUATIONS_PER_RUN = 3
+HELD_OVER_CAP = "held for review: over the per-run cap"
+
 SECTION_PREFIX = "## Auto-graduated — "
 _SECTION_NOTE = (
     "Moved here by `uv run telemetry --graduate`, not by a retro round: each row's "
@@ -301,9 +308,27 @@ def graduate(
         return []
     ledger_text = ledger_path.read_text(encoding="utf-8")
     decisions = [decide(row, verdicts, today) for row in active_rows(ledger_text)]
+    eligible = [d for d in decisions if d.graduate]
+    over_cap = {id(d) for d in eligible[MAX_GRADUATIONS_PER_RUN:]}
+    decisions = [
+        replace(
+            d,
+            graduate=False,
+            reason=f"{HELD_OVER_CAP} of {MAX_GRADUATIONS_PER_RUN} ({d.reason})",
+        )
+        if id(d) in over_cap
+        else d
+        for d in decisions
+    ]
     moving = [d for d in decisions if d.graduate]
     if not moving or dry_run:
         return decisions
+
+    # .sounding/ is git-ignored, so there is no history to revert a wrong graduation.
+    # The day's first run keeps the ledger as it was; later runs leave that copy alone.
+    backup = ledger_path.with_name(f"{ledger_path.name}.bak-{today.isoformat()}")
+    if not backup.exists():
+        write_text_atomic(backup, ledger_text)
 
     log_text = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
     write_text_atomic(log_path, _append_to_log(log_text, [_log_row(d) for d in moving], today))

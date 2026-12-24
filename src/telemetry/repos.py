@@ -9,6 +9,7 @@ the registry is the same failure as a repo that was never on a list.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,6 +78,30 @@ def load_repos(path: Path = REGISTRY_PATH) -> tuple[Repo, ...]:
     if not repos:
         raise ValueError(f"{path.name}: no [repos.*] entries")
     return tuple(repos)
+
+
+def mentions_private(value: Any, private: frozenset[str] | set[str]) -> bool:
+    """True if any string inside *value* names a private repo.
+
+    Walks dicts, lists and tuples, keys included, so one call covers a decision row
+    whose `target.repo` is private, one that names the repo only in its free-text
+    reason or evidence, and one that cites a path under the repo's clone. The match
+    is on the whole name, any case: `kiezkit` does not match `kiez`. This is the one text
+    check for a public page; a renderer that builds text from a row calls it on the
+    row first.
+    """
+    if isinstance(value, str):
+        return any(
+            re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", value, re.IGNORECASE)
+            for name in private
+        )
+    if isinstance(value, dict):
+        return any(
+            mentions_private(k, private) or mentions_private(v, private) for k, v in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return any(mentions_private(item, private) for item in value)
+    return False
 
 
 def publishable(rows: list[dict[str, Any]], path: Path = REGISTRY_PATH) -> list[dict[str, Any]]:

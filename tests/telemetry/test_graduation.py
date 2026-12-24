@@ -173,6 +173,32 @@ def test_a_row_with_no_typed_metric_stays() -> None:
     assert _decide(HELD, metric="—").reason == "no typed metric to score"
 
 
+def test_a_run_moves_no_more_rows_than_the_cap_and_backs_up_the_ledger(
+    files: tuple[Path, Path, Path],
+) -> None:
+    ledger, log, actions_log = files
+    count = graduation.MAX_GRADUATIONS_PER_RUN + 2
+    lines = [_line(change=f"change {n}") for n in range(count)]
+    before = HEADER + "\n".join(lines) + "\n"
+    ledger.write_text(before)
+    held = [{**v, "experiment": f"change {n}"} for n in range(count) for v in HELD]
+
+    decisions = graduation.graduate(ledger, log, actions_log, held, today=TODAY)
+
+    cap = graduation.MAX_GRADUATIONS_PER_RUN
+    assert [d.graduate for d in decisions] == [True] * cap + [False] * 2
+    assert all(graduation.HELD_OVER_CAP in d.reason for d in decisions[cap:])
+    assert ledger.read_text() == HEADER + "\n".join(lines[cap:]) + "\n"
+    assert len(actions_log.read_text().splitlines()) == cap
+    backup = ledger.with_name(f"{ledger.name}.bak-{TODAY.isoformat()}")
+    assert backup.read_text() == before
+
+    # A second run the same day moves the held rows and leaves the first backup alone.
+    graduation.graduate(ledger, log, actions_log, held, today=TODAY)
+    assert ledger.read_text() == HEADER
+    assert backup.read_text() == before
+
+
 def test_graduation_moves_the_row_and_logs_it(files: tuple[Path, Path, Path]) -> None:
     ledger, log, actions_log = files
     kept = _line(change="another change", metric="count-drop:file-not-found-errors below 9")
