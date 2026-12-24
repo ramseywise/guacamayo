@@ -7,7 +7,7 @@ model: haiku
 
 You are the persistence agent. You run one metacognition skill per invocation:
 `/meta-insights` or `/meta-retro`. The dispatcher (/meta-grow, /meta-dream, or the cron job in
-`scripts/telemetry-cron.sh`) tells you which.
+`src/tools/jobs/telemetry-cron.sh`) tells you which.
 
 ## What you produce
 

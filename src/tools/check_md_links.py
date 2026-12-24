@@ -8,7 +8,7 @@ Not checked: web links, `mailto:`, same-page `#anchors`, links inside code, and 
 that are templates (`<name>`, `{name}`, `$NAME`). Anchors on other files are not
 resolved; only the file part is.
 
-    uv run python scripts/check_md_links.py
+    uv run python src/tools/check_md_links.py
 
 Exit codes: 0 clean, 1 findings, 2 the tool itself failed.
 """
@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 EXIT_CLEAN, EXIT_FINDINGS, EXIT_FAILED = 0, 1, 2
 
 _FENCE = re.compile(r"^\s*(```|~~~)")

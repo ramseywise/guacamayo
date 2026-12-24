@@ -50,11 +50,11 @@ into permanent config; improved config shapes the next session.
 | `/track` | Any session | Turns a retro recommendation into a falsifiable ledger row with a typed metric and due date | — |
 
 **Automation triggers (GUA-150):** The three "No" rows fire without human invocation.
-`/meta-insights` is spawned headlessly by `scripts/telemetry-cron.sh` when either condition
+`/meta-insights` is spawned headlessly by `src/tools/jobs/telemetry-cron.sh` when either condition
 is met (growth ≥ 3 entries that are new since the last insights run, OR insights stale > 3 days), using a once-per-day stamp and lockfile
 to prevent double-firing — the same pattern as the retro spawn that preceded it.
 `/meta-retro` is spawned by the same script from its own daily job (`telemetry-cron.sh retro`,
-`scripts/com.wiseer.guacamayo.retro.plist`) when no retro report is newer than 7 days.
+`src/tools/jobs/com.wiseer.guacamayo.retro.plist`) when no retro report is newer than 7 days.
 The same job starts `/meta-feedback` first (2026-12-24) when the insights log has a dated
 section newer than the last feedback run. That run checks the newest insights claims against
 the raw transcripts and adds one `# Feedback Run — <date> (unattended)` section to
@@ -278,7 +278,7 @@ computed from**. A number without its denominator is not reportable — the same
 
 ### Eval harness — structural only, and that is the gap
 
-`scripts/eval-runner.sh` discovers every `evals.json` across `~/workspace/*/` and writes
+`src/tools/jobs/eval-runner.sh` discovers every `evals.json` across `~/workspace/*/` and writes
 pass/fail rows to `.sounding/eval-results.jsonl`, weekly (270 rows in the run of
 2026-12-21).
 

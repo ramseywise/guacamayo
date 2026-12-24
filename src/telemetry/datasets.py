@@ -135,7 +135,11 @@ DATASETS: tuple[Dataset, ...] = (
         "tooling-ledger", ".sounding/tooling-ledger.md", "guacamayo", "/track, /meta-retro", _PRIV
     ),
     Dataset(
-        "eval-results", ".sounding/eval-results.jsonl", "guacamayo", "scripts/eval-runner.sh", _PRIV
+        "eval-results",
+        ".sounding/eval-results.jsonl",
+        "guacamayo",
+        "src/tools/jobs/eval-runner.sh",
+        _PRIV,
     ),
     Dataset("sweeps", ".sounding/sweeps", "guacamayo", "telemetry --sweep", _PRIV),
     Dataset(

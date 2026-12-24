@@ -165,6 +165,14 @@ else is execution at varying granularity.
 └── settings.local.json           # Personal permissions + MCP servers — git-ignored
 ```
 
+`src/tools/` holds the repo's own tooling (there is no `scripts/` folder since 2026-12-24): the
+CI checks (`lint_gate.py`, `check_md_links.py`, `check_ci_pins.py`, `check_job_files.py`,
+`check_tracked_private.sh`), `make_demo.py` and `hygiene.sh`. `src/tools/jobs/` holds what
+launchd runs: `telemetry-cron.sh`, `eval-runner.sh`, the plist templates and
+`install-jobs.sh`, which must be run again after the folder moves because an installed job
+holds an absolute path. Neither is a Python package; only `src/review` and `src/telemetry` are
+built and type-checked.
+
 Skills auto-discover paths (Glob), nothing hardcoded — the workspace rename will not break them. Older `self/`-layout consciousnesses remain supported by the discovery steps.
 
 ### Identity System — single writer
@@ -234,12 +242,12 @@ state, insights, telemetry, and the dashboard.
 ### Portfolio — the governed repos (2026-10-29)
 
 **`repos.toml` is the one list of repos guacamayo governs** — role, visibility, path, and
-whether the sweep reviews it. The board (`telemetry --board`), `scripts/hygiene.sh`
+whether the sweep reviews it. The board (`telemetry --board`), `src/tools/hygiene.sh`
 (via `telemetry --list-repos`) and the sweep all read it; add a repo there and nothing else.
 A missing clone is reported, never skipped.
 
 **Portfolio sweep** (`src/telemetry/sweep.py`, `telemetry --sweep`, weekly via
-`telemetry-cron.sh sweep` + `scripts/com.wiseer.guacamayo.sweep.plist`): a read-only state
+`telemetry-cron.sh sweep` + `src/tools/jobs/com.wiseer.guacamayo.sweep.plist`): a read-only state
 pass, then a review of files changed on each `origin/<default>` since the last clean review,
 run in a throwaway detached worktree so the user's checkout is never touched. Everything
 lands in `.sounding/sweeps/` (git-ignored — it covers private repos): `<date>.md` digest,

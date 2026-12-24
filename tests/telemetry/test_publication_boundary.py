@@ -2,7 +2,7 @@
 
 A unique marker string is written into every non-public source the pipeline could read:
 transcripts, identity files, logs, ledgers. The real `telemetry --facts` pipeline then
-builds a page in a sandbox (`scripts/make_demo.py --pipeline-only`), and the page is
+builds a page in a sandbox (`src/tools/make_demo.py --pipeline-only`), and the page is
 searched for each marker.
 
 `telemetry.datasets` says, per source, whether the page takes text from it. These tests
@@ -27,7 +27,7 @@ import pytest
 from telemetry.datasets import DATASETS, Classification, Release, get
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "make_demo.py"
+SCRIPT = REPO_ROOT / "src" / "tools" / "make_demo.py"
 TODAY = datetime.now(UTC)
 DAY = TODAY.strftime("%Y-%m-%d")
 

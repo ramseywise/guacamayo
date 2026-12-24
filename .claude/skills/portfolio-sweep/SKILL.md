@@ -46,7 +46,7 @@ Read `.sounding/sweeps/<date>.md` and report, in this order:
 ## Boundaries
 
 - No issue creation, no branch or worktree deletion, no `Status:` edits, no commits. Point at
-  `scripts/hygiene.sh` or the owning repo for cleanup and let the user run it.
+  `src/tools/hygiene.sh` or the owning repo for cleanup and let the user run it.
 - The digest and `findings.json` live in `.sounding/` (git-ignored) because they cover private
   repos. Never copy private-repo findings into a public repo, an issue, or a PR.
 - To acknowledge a finding, the user ticks `[x]` in the digest; the next sweep records it.

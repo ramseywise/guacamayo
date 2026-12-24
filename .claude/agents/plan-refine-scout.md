@@ -1,5 +1,6 @@
 ---
 name: plan-refine-scout
+stage: Plan
 description: Plan-refine scout agent — reads a backlog issue, assesses what artifacts exist, and executes the next workflow stage (research/plan/refine). Dispatched by /workflow-scope. Read-only assessment first, then one stage of execution per invocation.
 tools: Read, Grep, Glob, Bash, Edit, Write
 model: sonnet

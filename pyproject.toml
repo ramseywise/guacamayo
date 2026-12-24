@@ -32,7 +32,7 @@ dev = ["pytest>=8.0", "ruff>=0.11", "mypy>=1.13"]
 # wrong or missing field is a type error and not a runtime ValidationError.
 [tool.mypy]
 python_version = "3.12"
-files = ["src"]
+files = ["src/review", "src/telemetry"]
 plugins = ["pydantic.mypy"]
 warn_unused_ignores = true
 warn_redundant_casts = true

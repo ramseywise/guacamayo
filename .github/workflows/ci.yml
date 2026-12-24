@@ -16,15 +16,15 @@ jobs:
   ci:
     # Pinned to a commit, not @main, so a change in galactus cannot change this build
     # unreviewed. To update: gh api repos/ramseywise/galactus/commits/main --jq .sha
-    # The date in the trailing comment is read by scripts/check_ci_pins.py (gate job):
+    # The date in the trailing comment is read by src/tools/check_ci_pins.py (gate job):
     # it warns once the pin is 90 days old and fails past 180.
     uses: ramseywise/galactus/.github/workflows/python-ci.yml@fa55d913a6b7b8bc78a54ca6fba81547ebce9243  # main, 2026-11-05
     with:
-      lint-paths: "src/review src/telemetry tests scripts"
+      lint-paths: "src tests"
       test-command: "uv run pytest tests/ -q"
 
   # Keeps the code from getting worse without asking for it all to be fixed at once.
-  # scripts/lint_gate.py: complexity hits are compared with lint-baseline.json, keyed by
+  # src/tools/lint_gate.py: complexity hits are compared with lint-baseline.json, keyed by
   # file and function. New hits fail; so does a baseline entry that no longer matches.
   gate:
     runs-on: ubuntu-latest
@@ -35,17 +35,17 @@ jobs:
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --group dev
-      - run: uv run python scripts/lint_gate.py
-      - run: uv run python scripts/check_md_links.py
+      - run: uv run python src/tools/lint_gate.py
+      - run: uv run python src/tools/check_md_links.py
       - name: Commit pins in the workflows are dated and not stale
-        run: python3 scripts/check_ci_pins.py
+        run: python3 src/tools/check_ci_pins.py
       - name: Types (mypy with the pydantic plugin; debt list in pyproject.toml)
         run: uv run mypy
       # The pre-commit hooks that keep .sounding/, .env and plan files out of this
       # public repo run only where `pre-commit install` ran. This repeats them on the
       # tracked tree, and runs the secrets scan the same way.
       - name: No local-only file is tracked
-        run: scripts/check_tracked_private.sh
+        run: src/tools/check_tracked_private.sh
       - name: Secrets scan (gitleaks, as pinned in .pre-commit-config.yaml)
         run: uvx pre-commit run gitleaks --all-files
       - name: Shell lint (shellcheck, as pinned in .pre-commit-config.yaml)
@@ -88,6 +88,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Render the job files without loading them
-        run: scripts/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
+        run: src/tools/jobs/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
       - name: Parse every rendered job file
-        run: python3 scripts/check_job_files.py "$RUNNER_TEMP/agents"
+        run: python3 src/tools/check_job_files.py "$RUNNER_TEMP/agents"

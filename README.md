@@ -43,7 +43,7 @@ $ make gate      # complexity baseline and Markdown links
    kept off the dashboard.
 3. `uv run telemetry --facts`, then open `data/dashboard.html`. That page is git-ignored:
    your own numbers never go into the tracked sample page.
-4. On macOS, `scripts/install-jobs.sh` installs the four scheduled jobs for this clone.
+4. On macOS, `src/tools/jobs/install-jobs.sh` installs the four scheduled jobs for this clone.
    `--no-load` writes the job files without starting them.
 
 Read [what the page takes](docs/architecture/ownership.md#what-the-page-takes) before
@@ -108,7 +108,7 @@ with [who owns each store](docs/architecture/ownership.md) and
 | Does it all still work? | `make test` | Nothing |
 | Is the code getting worse? | `make gate` | Nothing |
 
-The scheduled jobs are launchd templates in `scripts/`. `scripts/install-jobs.sh` fills in
+The scheduled jobs are launchd templates in `src/tools/jobs/`. `src/tools/jobs/install-jobs.sh` fills in
 the paths for a clone and loads them (macOS only).
 
 ## The Dashboard
@@ -129,11 +129,11 @@ the paths for a clone and loads them (macOS only).
 
 | Check | Command | Fails when |
 |---|---|---|
-| Complexity baseline | `uv run python scripts/lint_gate.py` | A function not in `lint-baseline.json` is too complex, too long, has an unused argument or holds commented-out code; a baseline entry no longer matches; a `# noqa` or `# type: ignore` has no rule code or no reason |
-| Markdown links | `uv run python scripts/check_md_links.py` | A link in a tracked `.md` file points at a file the repo does not track |
+| Complexity baseline | `uv run python src/tools/lint_gate.py` | A function not in `lint-baseline.json` is too complex, too long, has an unused argument or holds commented-out code; a baseline entry no longer matches; a `# noqa` or `# type: ignore` has no rule code or no reason |
+| Markdown links | `uv run python src/tools/check_md_links.py` | A link in a tracked `.md` file points at a file the repo does not track |
 
 Both exit `0` when clean, `1` on findings and `2` when the check itself could not run.
-The baseline only shrinks: fix a function, run `uv run python scripts/lint_gate.py --prune`
+The baseline only shrinks: fix a function, run `uv run python src/tools/lint_gate.py --prune`
 and commit the result. `make dead-code` prints vulture's list of possibly unused code; it
 is a report and never fails a build.
 
@@ -147,7 +147,7 @@ is a report and never fails a build.
 - **It does not measure whether a session achieved its task.** It measures what the
   session cost and whether the pipeline ran. An approved change is judged on the one
   metric named in its ledger row.
-- **Skill evals check routing, not judgment.** `scripts/eval-runner.sh` checks that an
+- **Skill evals check routing, not judgment.** `src/tools/jobs/eval-runner.sh` checks that an
   input would reach a skill. A bad rule is caught by human review and undone by hand.
 - **The store is a projection, not a log.** A changed parser rewrites history; the
   previous value is not kept.

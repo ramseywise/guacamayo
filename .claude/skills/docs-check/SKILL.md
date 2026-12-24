@@ -67,7 +67,7 @@ For sections that describe architecture, project structure, or directory layout:
 #### 3c. Dependency/tool references
 Check if referenced tools, frameworks, or commands still exist:
 - Package names in prose vs `package.json` / `pyproject.toml`
-- CLI commands described vs what's actually available (`Makefile`, `scripts/`)
+- CLI commands described vs what's actually available (`Makefile`, `src/tools/`)
 - Config file references vs what exists
 
 ### 4. Apply fixes (fix mode only)

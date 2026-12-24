@@ -7,7 +7,7 @@ same three dates were derived in four places (the nudge, the cron script, the wa
 and the dashboard), and two of the four had drifted: the wake skill looked for a feedback
 header that the log never wrote.
 
-The due rules mirror `scripts/telemetry-cron.sh`, which is the scheduler. If a rule
+The due rules mirror `src/tools/jobs/telemetry-cron.sh`, which is the scheduler. If a rule
 changes there, change the constant here.
 """
 

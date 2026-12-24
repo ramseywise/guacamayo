@@ -3220,3 +3220,27 @@ def test_experiment_trend_matches_the_mapped_metric(tmp_path: Path) -> None:
     assert trend == trend_7d(LEDGER_METRIC_MAPPING[signal], store)
     assert _experiment_trend(mapped, None) == ""
     assert _experiment_trend(unmapped, store) == ""
+
+
+def test_a_definition_change_is_labelled_on_the_chart() -> None:
+    points = [
+        Point(date="2026-11-01", value=10.0, regime="r"),
+        Point(date="2026-11-25", value=40.0, regime="r"),
+        Point(date="2026-12-10", value=45.0, regime="r"),
+    ]
+
+    svg = _svg_line(points, "var(--s1)", changes=[("2026-11-25", "every skill run counted")])
+
+    assert 'class="definition-change"' in svg
+    assert ">every skill run counted</text>" in svg
+
+
+def test_a_definition_change_outside_the_plotted_range_draws_nothing() -> None:
+    points = [
+        Point(date="2026-12-01", value=10.0, regime="r"),
+        Point(date="2026-12-10", value=45.0, regime="r"),
+    ]
+
+    svg = _svg_line(points, "var(--s1)", changes=[("2026-11-25", "every skill run counted")])
+
+    assert "definition-change" not in svg

@@ -316,7 +316,7 @@ def _run_board() -> None:
             "Execute the two idempotent auto-mutations (auto_close_merged, auto_fix_label) "
             "for auto_eligible proposals. DEFAULT OFF — without --act, auto-eligible records "
             "degrade to proposals and ZERO subprocess calls to gh-for-mutation happen. "
-            "Enable in scripts/telemetry-cron.sh only after the actions log shows proposal "
+            "Enable in src/tools/jobs/telemetry-cron.sh only after the actions log shows proposal "
             "accuracy (uncomment the --act flag documented there)."
         ),
     )

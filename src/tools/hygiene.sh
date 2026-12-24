@@ -15,7 +15,7 @@ case "${1:-}" in
     ;;
 esac
 if [ "$APPLY" -eq 1 ]; then VERB="DELETE"; else VERB="WOULD DELETE"; fi
-GUACAMAYO="$(cd "$(dirname "$0")/.." && pwd)"
+GUACAMAYO="$(cd "$(dirname "$0")/../.." && pwd)"
 
 # The repo list is repos.toml, read through the telemetry CLI so bash never parses TOML.
 # Read it up front: a registry failure must stop the run, not yield an empty loop.

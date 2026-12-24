@@ -74,7 +74,7 @@ OUTCOME_ACCEPTED = "accepted"
 OUTCOME_DECLINED = "declined"
 OUTCOME_REJECTED = "rejected"
 OUTCOME_REVERTED = "reverted"
-OUTCOME_FAILED = "failed"  # written by scripts/telemetry-cron.sh when a spawn breaks
+OUTCOME_FAILED = "failed"  # written by src/tools/jobs/telemetry-cron.sh when a spawn breaks
 
 OUTCOMES = frozenset(
     {

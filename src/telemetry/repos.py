@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# `TELEMETRY_REPOS_TOML` points every reader at another registry. `scripts/make_demo.py` sets
+# `TELEMETRY_REPOS_TOML` points every reader at another registry. `src/tools/make_demo.py` sets
 # it so the sample dashboard lists its made-up repos and reads nothing from the real ones.
 REGISTRY_ENV = "TELEMETRY_REPOS_TOML"
 REGISTRY_PATH = Path(

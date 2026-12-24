@@ -1,5 +1,6 @@
 ---
 name: wander
+stage: Review
 description: The wander dimension agent — reads a diff or changed-file set and asks 3-5 sharp questions about intent, edge cases, and missing decisions. Produces WD- prefixed question findings. Read-only, never edits. Dispatched alongside dimension scanners as the "question" output type.
 tools: Read, Grep, Glob
 model: haiku

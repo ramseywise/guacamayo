@@ -9,7 +9,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
-    "check_ci_pins", REPO / "scripts" / "check_ci_pins.py"
+    "check_ci_pins", REPO / "src" / "tools" / "check_ci_pins.py"
 )
 assert _spec and _spec.loader
 pins = importlib.util.module_from_spec(_spec)

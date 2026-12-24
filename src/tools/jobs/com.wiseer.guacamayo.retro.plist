@@ -17,7 +17,7 @@
          OVERDUE: retro when this job is not loaded or keeps failing. -->
     <key>ProgramArguments</key>
     <array>
-        <string>__REPO__/scripts/telemetry-cron.sh</string>
+        <string>__REPO__/src/tools/jobs/telemetry-cron.sh</string>
         <string>retro</string>
     </array>
 
@@ -46,7 +46,7 @@
 </dict>
 </plist>
 <!-- INSTALL (Ramsey's step, not done by the agent):
-     scripts/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
+     src/tools/jobs/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
 
      To run the check now:
      launchctl start com.wiseer.guacamayo.retro

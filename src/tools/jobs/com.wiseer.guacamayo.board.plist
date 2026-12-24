@@ -14,7 +14,7 @@
          facts loss is irreversible (JSONL rotates in ~5 days); board loss is not. -->
     <key>ProgramArguments</key>
     <array>
-        <string>__REPO__/scripts/telemetry-cron.sh</string>
+        <string>__REPO__/src/tools/jobs/telemetry-cron.sh</string>
         <string>board</string>
     </array>
 
@@ -42,7 +42,7 @@
 </plist>
 <!-- INSTALL (Ramsey's step — not done by the agent):
      mkdir -p ~/workspace/guacamayo/logs
-     scripts/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
+     src/tools/jobs/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
 
      To run immediately after install (forces first board.json write):
      launchctl start com.wiseer.guacamayo.board

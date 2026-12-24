@@ -1,4 +1,4 @@
-"""scripts/check_tracked_private.sh: the CI copy of the local-only pre-commit hooks."""
+"""src/tools/check_tracked_private.sh: the CI copy of the local-only pre-commit hooks."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "check_tracked_private.sh"
+SCRIPT = Path(__file__).resolve().parents[2] / "src" / "tools" / "check_tracked_private.sh"
 
 
 def _repo(tmp_path: Path, *names: str) -> Path:

@@ -15,6 +15,7 @@ from telemetry.dashboard.charts import (
     _svg_line,
 )
 from telemetry.dashboard.series import (
+    DEFINITION_CHANGES,
     build_series,
 )
 from telemetry.dashboard.style import (
@@ -458,7 +459,14 @@ def render_friction_regroup_card(store: Path) -> str:
                 f'<span style="color:var(--text-3);font-size:11px">no data</span></div>'
             )
         latest = series.points[-1]
-        svg = _svg_line(series.points, "var(--s1)", height=60, unit=unit)
+        change = DEFINITION_CHANGES.get(metric)
+        svg = _svg_line(
+            series.points,
+            "var(--s1)",
+            height=60,
+            unit=unit,
+            changes=[change] if change else None,
+        )
         # GUA-137: the shared 7-day component sits beside the headline number as
         # a trailing-window read. The 60px chart below it covers the full window,
         # so this is a different span of the same metric, not a second copy.
@@ -544,7 +552,7 @@ def _render_eval_results(results: list[dict] | None) -> str:
             '<div class="card">\n'
             '      <div class="card-title">Skill evals</div>\n'
             '      <p class="card-note">No eval results yet. Run '
-            "<code>guacamayo/scripts/eval-runner.sh</code> to populate "
+            "<code>guacamayo/src/tools/jobs/eval-runner.sh</code> to populate "
             "<code>.sounding/eval-results.jsonl</code>.</p>\n"
             "    </div>"
         )
@@ -634,7 +642,7 @@ def _render_eval_results(results: list[dict] | None) -> str:
         f'      <p class="card-note">{total} cases: {total_pass} pass, '
         f"{total_fail} fail, {total_skip} skip. "
         f"Source: <code>guacamayo/.sounding/eval-results.jsonl</code> "
-        f"(written by <code>scripts/eval-runner.sh</code>).</p>\n"
+        f"(written by <code>src/tools/jobs/eval-runner.sh</code>).</p>\n"
         f"      {repo_table}\n"
         f"      {skill_table}\n"
         f'      <p style="font-size:11px;color:var(--text-3);margin-top:8px">'

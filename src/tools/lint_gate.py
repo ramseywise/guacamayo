@@ -11,9 +11,9 @@ Each hit is keyed by file and enclosing function, never by line number, so editi
 file does not move its entries. `lint-baseline.json` records the hits that existed when
 the gate was added.
 
-    uv run python scripts/lint_gate.py            check
-    uv run python scripts/lint_gate.py --prune    drop baseline entries that no longer match
-    uv run python scripts/lint_gate.py --init     write the first baseline (refuses to overwrite)
+    uv run python src/tools/lint_gate.py            check
+    uv run python src/tools/lint_gate.py --prune    drop baseline entries that no longer match
+    uv run python src/tools/lint_gate.py --init     write the first baseline (refuses to overwrite)
 
 The check fails on:
     new      a hit that is not in the baseline
@@ -39,12 +39,12 @@ import tokenize
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 BASELINE = ROOT / "lint-baseline.json"
 RULES = ("C901", "PLR0915", "ARG", "ERA")
 # Tests are left out of the complexity rules: pytest fixtures are unused arguments by design.
 RULE_PATHS = ("src",)
-SUPPRESSION_PATHS = ("src", "tests", "scripts")
+SUPPRESSION_PATHS = ("src", "tests")
 MODULE_SCOPE = "<module>"
 
 EXIT_CLEAN, EXIT_FINDINGS, EXIT_FAILED = 0, 1, 2
@@ -129,7 +129,7 @@ def write_baseline(path: Path, hits: Hits) -> None:
         if count > 0:
             entries.setdefault(f"{file}::{function}", {})[rule] = count
     body = {
-        "note": "Hits that existed when the gate was added. Shrinks only; see scripts/lint_gate.py.",
+        "note": "Hits that existed when the gate was added. Shrinks only; see src/tools/lint_gate.py.",
         "rules": list(RULES),
         "entries": entries,
     }

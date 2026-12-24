@@ -19,7 +19,7 @@
 set -uo pipefail
 
 REPO_SRC="$(cd "$(dirname "$0")/../.." && pwd)"
-SCRIPT="${REPO_SRC}/scripts/telemetry-cron.sh"
+SCRIPT="${REPO_SRC}/src/tools/jobs/telemetry-cron.sh"
 
 PASS=0
 FAIL=0

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "make_demo.py"
+SCRIPT = REPO_ROOT / "src" / "tools" / "make_demo.py"
 TODAY = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)
 
 

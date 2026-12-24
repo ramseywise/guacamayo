@@ -38,7 +38,7 @@ from typing import Any
 
 from telemetry.layout import blank, with_banner
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO_ROOT / "data" / "demo"
 TRACKED_PAGE = REPO_ROOT / "docs" / "dashboard.html"
 
@@ -409,7 +409,7 @@ def main() -> int:
                 return 1
             shutil.rmtree(out)
         out.mkdir(parents=True)
-        (out / ".demo").write_text("made by scripts/make_demo.py; safe to delete\n")
+        (out / ".demo").write_text("made by src/tools/make_demo.py; safe to delete\n")
         now = datetime.now(UTC)
         sessions = write_sample_sessions(out / "projects", now)
         write_sample_state(out, now)

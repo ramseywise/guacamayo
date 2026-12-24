@@ -24,7 +24,7 @@ files, and never commits. It writes exactly one place: the feedback record (Step
 
 ## Unattended run
 
-`scripts/telemetry-cron.sh retro` starts this skill with `claude -p` when the insights log
+`src/tools/jobs/telemetry-cron.sh retro` starts this skill with `claude -p` when the insights log
 has a dated section newer than the last feedback run, before it starts the unattended
 retro. Nobody is there to answer. In that run:
 

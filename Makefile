@@ -14,18 +14,18 @@ lint:  ## Ruff, plus the lifecycle skills CLAUDE.md names must exist
 		fi; \
 	done; \
 	[ $$MISSING -eq 0 ] && echo "  OK (all lifecycle skills present)"
-	uv run ruff check src tests scripts
+	uv run ruff check src tests
 
 test:  ## Run the whole test suite
 	uv run pytest tests/ -q
 
 hygiene:  ## Preview branch clean-up across all repos. Deletes nothing
-	@bash scripts/hygiene.sh
+	@bash src/tools/hygiene.sh
 
 hygiene-dry: hygiene  ## Same as hygiene (kept for the old name)
 
 hygiene-apply:  ## Delete merged and empty remote branches across all repos
-	@bash scripts/hygiene.sh --apply
+	@bash src/tools/hygiene.sh --apply
 
 install:  ## Install review-cli (editable)
 	uv tool install -e .
@@ -37,15 +37,15 @@ review-test:  ## Run review package tests
 	uv run pytest tests/review/ -v --tb=short
 
 gate:  ## Complexity baseline + Markdown links + types (exit 0 clean, 1 findings, 2 tool failed)
-	uv run python scripts/lint_gate.py
-	uv run python scripts/check_md_links.py
+	uv run python src/tools/lint_gate.py
+	uv run python src/tools/check_md_links.py
 	uv run mypy
 
 demo:  ## Build a sample dashboard from made-up sessions (no API key, no other repo)
-	uv run python scripts/make_demo.py
+	uv run python src/tools/make_demo.py
 
 sample:  ## Rebuild the tracked sample page, docs/dashboard.html, from made-up sessions
-	uv run python scripts/make_demo.py --publish
+	uv run python src/tools/make_demo.py --publish
 
 dead-code:  ## Report possibly unused code (vulture). A report, never a gate
 	-uvx vulture src --min-confidence 60

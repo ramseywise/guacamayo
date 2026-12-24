@@ -8,7 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from telemetry.catalogue import is_guardrail_skill, skill_runs
+from telemetry.catalogue import (
+    NO_STAGE,
+    SKILL_RUNS_SINCE,
+    is_guardrail_skill,
+    skill_runs,
+    stage_of,
+)
 from telemetry.factstore import (
     read_all,
 )
@@ -150,6 +156,12 @@ def _work_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if not r.get("is_meta")]
 
 
+# Where a metric's definition changed part-way through its series: metric -> (date, label).
+# A chart of the metric marks the date (`charts._svg_line(changes=...)`).
+DEFINITION_CHANGES: dict[str, tuple[str, str]] = {
+    "execution_skill_compliance_pct": (SKILL_RUNS_SINCE, "every skill run counted from here"),
+}
+
 GROUP_WORK = "work with edits"
 GROUP_NO_EDITS = "no edits"
 GROUP_TOOLING = "tooling only"
@@ -167,6 +179,16 @@ def session_group(row: dict[str, Any]) -> str:
         return GROUP_WORK
     edits = sum(_tool_counts(row).get(tool, 0) for tool in _MUTATION_TOOLS)
     return GROUP_TOOLING if edits else GROUP_NO_EDITS
+
+
+def ran_stage_skill(row: dict[str, Any]) -> bool:
+    """True when the session ran a skill that belongs to a pipeline stage by name.
+
+    This is the part of the no-edits group that was work: a review, a plan or a research
+    pass changes no file. Readable only from `SKILL_RUNS_SINCE`, when model-started runs
+    began to be stored.
+    """
+    return any(stage_of(name) != NO_STAGE for name in skill_runs(row))
 
 
 def session_groups(rows: list[dict[str, Any]]) -> dict[str, int]:
