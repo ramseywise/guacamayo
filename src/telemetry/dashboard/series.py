@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from telemetry.catalogue import is_guardrail_skill
 from telemetry.factstore import (
     read_all,
 )
@@ -149,6 +150,32 @@ def _work_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [r for r in rows if not r.get("is_meta")]
 
 
+GROUP_WORK = "work with edits"
+GROUP_NO_EDITS = "no edits"
+GROUP_TOOLING = "tooling only"
+
+
+def session_group(row: dict[str, Any]) -> str:
+    """Which of three groups a stored session falls in.
+
+    `is_meta` folds two different sessions into one flag: one that changed no file, and one
+    that changed only config (`.claude/`, dotfiles). They are told apart here by whether
+    the session made any edit call. Every tile still counts `GROUP_WORK` only; the scope
+    line prints all three so the size of what is left out is visible.
+    """
+    if not row.get("is_meta"):
+        return GROUP_WORK
+    edits = sum(_tool_counts(row).get(tool, 0) for tool in _MUTATION_TOOLS)
+    return GROUP_TOOLING if edits else GROUP_NO_EDITS
+
+
+def session_groups(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts = {GROUP_WORK: 0, GROUP_NO_EDITS: 0, GROUP_TOOLING: 0}
+    for row in rows:
+        counts[session_group(row)] += 1
+    return counts
+
+
 # Period bucketing lives in `telemetry/periods.py` (GUA-104b) so `recurrence.py`
 # can share it without importing this module. These aliases keep every existing
 # call site here unchanged.
@@ -250,17 +277,14 @@ def _tool_error_rate(bucket: _Bucket) -> float | None:
     return round(100 * errors / calls, 2)
 
 
-_GUARDRAIL_SKILLS = frozenset(
-    {"workflow-execute", "workflow-review", "code-review", "code-debug", "code-refactor"}
-)
-
-
 def _execution_skill_compliance_pct(bucket: _Bucket) -> float | None:
     exec_rows = [r for r in bucket if r.get("session_intent") == "execution"]
     if not exec_rows:
         return None
     with_skills = sum(
-        1 for r in exec_rows if _GUARDRAIL_SKILLS & set(json.loads(r.get("skill_costs") or "{}"))
+        1
+        for r in exec_rows
+        if any(is_guardrail_skill(n) for n in json.loads(r.get("skill_costs") or "{}"))
     )
     return round(100 * with_skills / len(exec_rows), 2)
 

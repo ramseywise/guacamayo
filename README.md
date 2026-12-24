@@ -87,7 +87,7 @@ the paths for a clone and loads them (macOS only).
 
 | Tab | Question |
 |-----|----------|
-| **Overview** | What is guacamayo and how does it work? |
+| **Overview** | Where did the work go, which skills ran, and what is waiting? Then how guacamayo works. |
 | **Cost & Efficiency** | Where did the tokens go, and what did that effort buy? |
 | **Session Health** | How did sessions run, and what pushed back? |
 | **Context Health** | Is context under control? |

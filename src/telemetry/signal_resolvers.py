@@ -16,6 +16,7 @@ from datetime import datetime as _datetime
 from pathlib import Path
 from typing import Any
 
+from telemetry.catalogue import is_guardrail_skill
 from telemetry.signal_types import (
     SignalSources,
     normalize,
@@ -65,23 +66,6 @@ def _bash_antipatterns_mean(src: SignalSources) -> float | None:
     return round(sum(values) / len(values), 1)
 
 
-_EXECUTION_GUARDRAIL_SKILLS = frozenset(
-    {
-        "workflow-execute",
-        "workflow-review",
-        "code-review",
-        "code-debug",
-        "code-refactor",
-    }
-)
-"""Skills that count as execution guardrails for compliance measurement.
-
-Identity skills (wake/grow/dream) and meta skills (insights/retro) are NOT
-execution guardrails — counting them inflated this metric from 4.9% to 36%
-(feedback-log 2026-08-20, C5).
-"""
-
-
 def _execution_skill_compliance_pct(src: SignalSources) -> float | None:
     exec_rows = [r for r in src.sessions if r.get("session_intent") == "execution"]
     if not exec_rows:
@@ -89,7 +73,7 @@ def _execution_skill_compliance_pct(src: SignalSources) -> float | None:
     with_skills = sum(
         1
         for r in exec_rows
-        if _EXECUTION_GUARDRAIL_SKILLS & set(json.loads(r.get("skill_costs") or "{}"))
+        if any(is_guardrail_skill(n) for n in json.loads(r.get("skill_costs") or "{}"))
     )
     return round(100 * with_skills / len(exec_rows), 2)
 

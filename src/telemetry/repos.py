@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,25 @@ def load_repos(path: Path = REGISTRY_PATH) -> tuple[Repo, ...]:
     if not repos:
         raise ValueError(f"{path.name}: no [repos.*] entries")
     return tuple(repos)
+
+
+def public_labels(visibilities: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """The label each repo gets on a public page, from (name, visibility) pairs.
+
+    A public repo keeps its name. A private repo's name never reaches the page: it reads
+    "private repo", numbered in the order given when there is more than one.
+    """
+    pairs = list(visibilities)
+    hidden = [name for name, visibility in pairs if visibility == "private"]
+    labels = {name: name for name, _ in pairs}
+    for index, name in enumerate(hidden, 1):
+        labels[name] = "private repo" if len(hidden) == 1 else f"private repo {index}"
+    return labels
+
+
+def repo_labels(repos: Iterable[Repo]) -> dict[str, str]:
+    """`public_labels` over registry entries."""
+    return public_labels((repo.name, repo.visibility) for repo in repos)
 
 
 def mentions_private(value: Any, private: frozenset[str] | set[str]) -> bool:

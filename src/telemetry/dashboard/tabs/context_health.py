@@ -25,7 +25,9 @@ from telemetry.catalogue import (
 from telemetry.dashboard.charts import (
     _sparkline_svg,
 )
+from telemetry.dashboard.scope import Column, render_by_repo_card
 from telemetry.dashboard.series import (
+    _CONTEXT_LIMIT,
     _INSIGHTS_DEFAULT_WINDOW,
     INSIGHTS_WINDOWS,
     JULY_BOUNDARY,
@@ -848,9 +850,41 @@ def _context_health_panel(rows: list[dict[str, Any]], store: Path, cutoff: str |
         ]
     )
 
+    def _peaks(mine: list[dict[str, Any]]) -> list[float]:
+        return [float(r["max_context"]) for r in mine if r.get("max_context")]
+
+    def _over_limit(mine: list[dict[str, Any]]) -> str:
+        peaks = _peaks(mine)
+        if not peaks:
+            return "\u2014"
+        return f"{100 * sum(1 for v in peaks if v >= _CONTEXT_LIMIT) / len(peaks):.0f}%"
+
+    def _compacted(mine: list[dict[str, Any]]) -> str:
+        hit = [r for r in mine if r.get("compact_trigger")]
+        auto = sum(1 for r in hit if str(r["compact_trigger"]) == "auto")
+        return f"{len(hit):,} ({auto:,} auto)" if hit else "0"
+
+    by_repo = render_by_repo_card(
+        rows,
+        (
+            Column(
+                "Peak context (median)",
+                lambda mine: (
+                    f"{_percentile(_peaks(mine), 50) / 1000:.0f}k" if _peaks(mine) else "\u2014"
+                ),
+            ),
+            Column("Sessions over 150k", _over_limit),
+            Column("Compacted sessions", _compacted),
+        ),
+        "Peak context and compaction per repo, over sessions that carry the column. The "
+        "subagent, skill, hook and tool cards below cannot be filtered by repo.",
+    )
+
     return (
         # KPI row
         f'<div class="ikpi-grid four" style="grid-template-columns:repeat(3,1fr)">{quality}</div>\n'
+        + by_repo
+        +
         # 2x2: the four subagent/error frames. Concurrency and Main-loop model were
         # dropped from this tab 2026-08-19 \u2014 they describe session shape, not the
         # economics of spawned work, and Session Health already carries that frame.

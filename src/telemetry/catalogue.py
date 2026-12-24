@@ -14,6 +14,7 @@ telemetry.catalogue` prints them locally.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -36,6 +37,69 @@ class Entry:
     kind: str
     repo: str
     private: bool
+    stage: str = ""
+    family: str = ""
+
+
+# Pipeline stage by name, used when a file's frontmatter has no `stage:`. First match wins.
+# Provisional (#184 Phase 4): the table is from the plan and has not been confirmed.
+STAGES = ("Scope", "Plan", "Build", "Review")
+NO_STAGE = "No stage"
+_STAGE_BY_NAME: tuple[tuple[str, str], ...] = (
+    (r"^proto-design$", "Plan"),
+    (r"^proto-harden$", "Build"),
+    (r"-(scope|research)$", "Scope"),
+    (r"-(plan|refine)$", "Plan"),
+    (r"-(build|execute)$", "Build"),
+    (r"-review$", "Review"),
+)
+_FRONTMATTER_KEY = re.compile(r"^(stage|family):[ \t]*(.+?)[ \t]*$", re.MULTILINE)
+
+
+def stage_of(name: str) -> str:
+    """The pipeline stage a skill or agent name implies, or `NO_STAGE`."""
+    for pattern, stage in _STAGE_BY_NAME:
+        if re.search(pattern, name):
+            return stage
+    return NO_STAGE
+
+
+def family_of(name: str) -> str:
+    """The name's prefix (`workflow-plan` -> `workflow`); a one-word name is its own family."""
+    return name.split("-", 1)[0]
+
+
+def _declared(path: Path) -> dict[str, str]:
+    """`stage:` and `family:` from a file's frontmatter, when it declares them."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    if not text.startswith("---"):
+        return {}
+    head = text[3:].split("\n---", 1)[0]
+    return {key: value.strip("\"'") for key, value in _FRONTMATTER_KEY.findall(head)}
+
+
+# Skills that count as a guardrail in an execution session (the compliance metric).
+# Identity and meta skills are left out: counting them once inflated the figure from
+# 4.9% to 36% (feedback-log 2026-08-20, C5). The proto-* family and workflow-build joined
+# on 2026-12-24 (#184): galactus work runs through them, and was scored as no guardrail.
+GUARDRAIL_SKILLS = frozenset(
+    {
+        "workflow-execute",
+        "workflow-build",
+        "workflow-review",
+        "code-review",
+        "code-debug",
+        "code-refactor",
+    }
+)
+GUARDRAIL_CHANGED = "2026-12-24"
+
+
+def is_guardrail_skill(name: str) -> bool:
+    return name in GUARDRAIL_SKILLS or name.startswith("proto-")
 
 
 @dataclass(frozen=True)
@@ -68,11 +132,21 @@ def discover(repos: Iterable[Repo]) -> tuple[Entry, ...]:
     found: set[Entry] = set()
     for repo in repos:
         claude = repo.path / ".claude"
-        defined = [(p.parent.name, SKILL, p.parent) for p in claude.glob("skills/*/SKILL.md")]
-        defined += [(p.stem, AGENT, p) for p in claude.glob("agents/*.md")]
-        for name, kind, path in defined:
+        defined = [(p.parent.name, SKILL, p.parent, p) for p in claude.glob("skills/*/SKILL.md")]
+        defined += [(p.stem, AGENT, p, p) for p in claude.glob("agents/*.md")]
+        for name, kind, path, source in defined:
             owner = _owner(path.resolve(), repos) or repo
-            found.add(Entry(name, kind, owner.name, owner.visibility == "private"))
+            declared = _declared(source)
+            found.add(
+                Entry(
+                    name,
+                    kind,
+                    owner.name,
+                    owner.visibility == "private",
+                    declared.get("stage", ""),
+                    declared.get("family", ""),
+                )
+            )
     return tuple(sorted(found, key=lambda e: (e.repo, e.kind, e.name)))
 
 

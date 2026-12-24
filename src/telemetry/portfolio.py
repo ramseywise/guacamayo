@@ -25,7 +25,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from telemetry.repos import Repo, mentions_private
+from telemetry.repos import Repo, mentions_private, public_labels
 
 SESSION_WINDOW_DAYS = 7
 # A blocker is proposed as an issue once it has been open for more sweeps than this.
@@ -311,6 +311,7 @@ def render_portfolio_card(status: dict[str, Any] | None) -> str:
     rows = portfolio.get("repos") or []
     if not rows:
         return ""
+    labels = public_labels((row["repo"], row["visibility"]) for row in rows)
     body = ""
     for row in rows:
         private = row["visibility"] == "private"
@@ -318,7 +319,7 @@ def render_portfolio_card(status: dict[str, Any] | None) -> str:
         blockers = "private" if private else str(row["open_blockers"])
         if not row["reviewed"]:
             findings = blockers = "not reviewed"
-        name = html.escape(row["repo"]) + ("" if row["cloned"] else " (not cloned)")
+        name = html.escape(labels[row["repo"]]) + ("" if row["cloned"] else " (not cloned)")
         body += (
             f"<tr><td>{name}</td><td>{row['sessions_7d']}</td><td>{findings}</td>"
             f"<td>{blockers}</td><td>{row['open_experiments']}</td></tr>"

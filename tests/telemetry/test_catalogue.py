@@ -286,9 +286,11 @@ def test_the_scope_line_counts_every_work_session_once(tmp_path: Path) -> None:
 
     line = render_scope_line(store, repos)
 
-    assert "3 work sessions across every repo, 2 in the last 30 days" in line
+    assert "3 work sessions from 2026-07-01 to 2026-09-02 across 2 registered repos" in line
+    assert "2 in the last 30 days" in line
+    assert "1 with no edits, 0 with config-only edits" in line
     assert "a 1 (0)" in line
-    assert "p (private) 1 (1)" in line
+    assert "private repo 1 (1)" in line
     assert "Other (no registered repo) 1 (1)" in line
 
 
@@ -314,7 +316,8 @@ def test_the_portfolio_region_lists_every_registered_repo_by_role(tmp_path: Path
     out = render_portfolio_repos_region(store, repos)
 
     assert "<b>a</b> &mdash; public &middot; 1 sessions, 1 in the last 30 days" in out
-    assert "<b>shop</b> &mdash; private, not cloned &middot; 0 sessions" in out
+    assert "<b>private repo</b> &mdash; private, not cloned &middot; 0 sessions" in out
+    assert "shop" not in out
     assert out.index("Platform") < out.index("Product")
     assert "1 more work sessions (1 in the last 30 days) ran outside these repos" in out
 
