@@ -16,6 +16,8 @@ jobs:
   ci:
     # Pinned to a commit, not @main, so a change in galactus cannot change this build
     # unreviewed. To update: gh api repos/ramseywise/galactus/commits/main --jq .sha
+    # The date in the trailing comment is read by scripts/check_ci_pins.py (gate job):
+    # it warns once the pin is 90 days old and fails past 180.
     uses: ramseywise/galactus/.github/workflows/python-ci.yml@fa55d913a6b7b8bc78a54ca6fba81547ebce9243  # main, 2026-11-05
     with:
       lint-paths: "src/review src/telemetry tests scripts"
@@ -35,6 +37,8 @@ jobs:
       - run: uv sync --group dev
       - run: uv run python scripts/lint_gate.py
       - run: uv run python scripts/check_md_links.py
+      - name: Commit pins in the workflows are dated and not stale
+        run: python3 scripts/check_ci_pins.py
       - name: Types (mypy with the pydantic plugin; debt list in pyproject.toml)
         run: uv run mypy
       # The pre-commit hooks that keep .sounding/, .env and plan files out of this

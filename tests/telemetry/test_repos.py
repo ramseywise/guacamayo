@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from telemetry.repos import load_repos, publishable
+from telemetry.repos import load_owner, load_repos, publishable
 
 _ENTRY = 'role = "product"\nvisibility = "public"\npath = "~/x"\nreview = true\n'
 
@@ -49,3 +49,32 @@ def test_publishable_drops_private_repos_only(tmp_path: Path) -> None:
     )
     rows = [{"repo": "open"}, {"repo": "closed"}, {"repo": "unregistered"}]
     assert publishable(rows, registry) == [{"repo": "open"}, {"repo": "unregistered"}]
+
+
+def test_owner_comes_from_the_registry(tmp_path: Path) -> None:
+    assert load_owner()  # the shipped registry names one
+    registry = tmp_path / "repos.toml"
+    registry.write_text('owner = "someone"\n\n[repos.a]\nrole = "product"\n')
+    assert load_owner(registry) == "someone"
+
+
+@pytest.mark.parametrize("body", ["", 'owner = ""\n', "owner = 3\n", '[repos.a]\nowner = "x"\n'])
+def test_registry_without_an_owner_raises(tmp_path: Path, body: str) -> None:
+    """No default: a guessed account would aim a `gh` write at somebody else's repo."""
+    registry = tmp_path / "repos.toml"
+    registry.write_text(body)
+    with pytest.raises(ValueError, match="owner"):
+        load_owner(registry)
+
+
+def test_no_module_hard_codes_the_owner() -> None:
+    """The account is read from repos.toml, never written as a default argument (#190)."""
+    src = Path(__file__).resolve().parents[2] / "src" / "telemetry"
+    owner = load_owner()
+    hits = [
+        f"{path.name}:{number}"
+        for path in sorted(src.rglob("*.py"))
+        for number, line in enumerate(path.read_text().splitlines(), 1)
+        if f'"{owner}"' in line or f'f"{owner}/' in line
+    ]
+    assert hits == []

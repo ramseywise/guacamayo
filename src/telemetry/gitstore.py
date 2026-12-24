@@ -30,6 +30,8 @@ from typing import Any
 
 import structlog
 
+from telemetry.repos import load_owner
+
 log = structlog.get_logger(__name__)
 
 # One row per (repo, date). Cross-source join key with `sessions` is (date, project).
@@ -198,7 +200,7 @@ def collect_commits(repo: Path, since: str) -> list[dict[str, Any]]:
     return list(daily.values())
 
 
-def collect_prs(repo_name: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
+def collect_prs(repo_name: str, owner: str | None = None) -> list[dict[str, Any]]:
     """PR facts via `gh`. Returns [] when gh is absent or the repo has no remote."""
     if not shutil.which("gh"):
         log.info("gitstore.gh_missing", repo=repo_name)
@@ -209,7 +211,7 @@ def collect_prs(repo_name: str, owner: str = "ramseywise") -> list[dict[str, Any
             "pr",
             "list",
             "-R",
-            f"{owner}/{repo_name}",
+            f"{owner or load_owner()}/{repo_name}",
             "--state",
             "all",
             "--limit",

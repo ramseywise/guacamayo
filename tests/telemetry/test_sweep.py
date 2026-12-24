@@ -213,3 +213,37 @@ def test_run_sweep_end_to_end(clone: Path, tmp_path: Path) -> None:
         json.loads((sweeps / "findings.json").read_text())["findings"][key]["status"]
         == "acknowledged"
     )
+
+
+def test_sweep_budget_stops_further_reviews(clone: Path, tmp_path: Path) -> None:
+    """Once the sweep's spend reaches the ceiling, later repos are skipped, not advanced."""
+    from review.driver import ScanUsage
+
+    second = tmp_path / "second"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(second)], check=True)
+    _git(second, "remote", "set-head", "origin", "main")
+    sweeps = tmp_path / "sweeps"
+    reviewed: list[str] = []
+
+    async def costly_scan(dimension: str, _files: list[str], config) -> list[dict]:
+        if dimension == "correctness":
+            reviewed.append(config.repo.name)
+        config.usage.append(ScanUsage(dimension, cost_usd=1.0, duration_ms=1, num_turns=1))
+        return []
+
+    def sweep(today: str, budget: float | None) -> str:
+        return run_sweep(
+            [_repo(clone), _repo(second)], today=today, sweeps_dir=sweeps,
+            board_path=tmp_path / "b.json", gh=_no_gh, scan_fn=costly_scan,
+            max_budget_usd=budget,
+        ).read_text()  # fmt: skip
+
+    text = sweep("2026-10-29", 2.0)
+    assert reviewed == ["work"]  # the first repo's review crossed the ceiling
+    assert "Review: skipped — sweep budget reached" in text
+    cursors = json.loads((sweeps / "findings.json").read_text())["cursors"]
+    assert "work" in cursors and "second" not in cursors
+
+    # no cursor for the skipped repo, so the next sweep reviews it
+    sweep("2026-11-05", None)
+    assert reviewed == ["work", "second"]

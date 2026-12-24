@@ -5,7 +5,6 @@
 # A preview by default: remote branches are deleted only with --apply.
 set -euo pipefail
 
-OWNER="ramseywise"
 APPLY=0
 case "${1:-}" in
   "" | --dry-run) ;;  # --dry-run is the default; accepted so old invocations still work
@@ -21,6 +20,7 @@ GUACAMAYO="$(cd "$(dirname "$0")/.." && pwd)"
 # The repo list is repos.toml, read through the telemetry CLI so bash never parses TOML.
 # Read it up front: a registry failure must stop the run, not yield an empty loop.
 REGISTRY="$(uv run --project "$GUACAMAYO" telemetry --list-repos)"
+OWNER="$(uv run --project "$GUACAMAYO" telemetry --repo-owner)"
 
 # fd 3, not stdin: the gh/git calls in the loop body must not be able to eat the list.
 while IFS=$'\t' read -r repo dir <&3; do
@@ -69,7 +69,10 @@ while IFS=$'\t' read -r repo dir <&3; do
 
     if [ "$count" -eq 0 ]; then
       echo "  $VERB (empty): $branch"
-      [ "$APPLY" -eq 1 ] && git push origin --delete "$branch" 2>/dev/null || true
+      # Same as the merged path above: a refused delete is printed, never swallowed.
+      if [ "$APPLY" -eq 1 ] && ! git push origin --delete "$branch" 2>&1 | sed 's/^/    /'; then
+        echo "    FAILED to delete $branch"
+      fi
     else
       echo "  STALE ($count commits, last $date): $branch"
       stale="$stale $branch"

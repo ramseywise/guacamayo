@@ -224,17 +224,34 @@ if [ -n "${SWEEP_DECLINED:-}" ]; then
     record_decline_once sweep "${SWEEP_DECLINED}" '{"lock": "sweep.lock"}' "${SWEEP_STAMP}"
 fi
 
+# tree_state — what git sees of the working tree: HEAD, the status list, and a checksum
+# of the diff (a second edit to an already-modified file leaves the status list as it
+# was). A spawn's own outputs are under .sounding/ and logs/, both git-ignored, so they
+# never show here. docs/dashboard.html is left out: `telemetry --facts` rewrites it, and
+# a skill or another job may run that during a spawn. Prints nothing outside a git
+# checkout, which turns the check off.
+SPAWN_TREE_PATHS=(. ":(exclude)docs/dashboard.html")
+tree_state() {
+    git -C "${REPO_DIR}" rev-parse --is-inside-work-tree > /dev/null 2>&1 || return 0
+    git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null || true
+    git -C "${REPO_DIR}" status --porcelain --untracked-files=all -- "${SPAWN_TREE_PATHS[@]}" \
+        2>/dev/null || true
+    { git -C "${REPO_DIR}" diff HEAD -- "${SPAWN_TREE_PATHS[@]}" 2>/dev/null || true; } | cksum
+}
+
 # run_skill PROMPT OUTPUT_FILE — sets SPAWN_ERROR; returns 0 only if this run changed
-# OUTPUT_FILE. The API key is dropped so the spawn runs on the plan, and the
-# alarm bounds a hung CLI, which would otherwise block every later launchd tick.
+# OUTPUT_FILE and nothing git tracks or would track. The API key is dropped so the spawn
+# runs on the plan, and the alarm bounds a hung CLI, which would otherwise block every
+# later launchd tick.
 run_skill() {
-    local prompt="$1" output="$2" bin before code=0
+    local prompt="$1" output="$2" bin before tree_before tree_after changed code=0
     SPAWN_ERROR=""
     if ! bin="$(resolve_claude)"; then
         SPAWN_ERROR="claude CLI not found"
         return 127
     fi
     before="$(cksum "${output}" 2>/dev/null || true)"
+    tree_before="$(tree_state)"
     env -u ANTHROPIC_API_KEY perl -e 'alarm shift; exec @ARGV or exit 127' "${SPAWN_TIMEOUT_SECS}" \
         "${bin}" -p "${prompt}" --model sonnet \
         --max-turns "${SPAWN_MAX_TURNS}" --max-budget-usd "${SPAWN_MAX_BUDGET_USD}" \
@@ -246,6 +263,17 @@ run_skill() {
     elif [ "$(cksum "${output}" 2>/dev/null || true)" = "${before}" ]; then
         SPAWN_ERROR="claude exited 0 but wrote no output"
         code=1
+    fi
+    # "Propose-only" is a sentence in the prompt (#190). This is the check behind it: a
+    # spawn that committed, or edited or added a file outside its output, is `failed`
+    # whatever it wrote. A person editing the repo during the spawn trips it too; the
+    # reason lists what changed so the two can be told apart.
+    tree_after="$(tree_state)"
+    if [ "${tree_after}" != "${tree_before}" ]; then
+        changed="$(diff <(printf '%s\n' "${tree_before}") <(printf '%s\n' "${tree_after}") \
+            | sed -n 's/^> *//p' | tr '\n' ',' | cut -c1-300 || true)"
+        SPAWN_ERROR="${SPAWN_ERROR:+${SPAWN_ERROR}; }the working tree changed during the spawn: ${changed%,}"
+        [ "${code}" -ne 0 ] || code=1
     fi
     return "${code}"
 }

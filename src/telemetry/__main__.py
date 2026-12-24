@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 from telemetry.board_cli import _run_board, _run_consistency
 from telemetry.errors import EmptyInputError
 from telemetry.log_config import configure_logging
-from telemetry.repos import load_repos, publishable
+from telemetry.repos import load_owner, load_repos, publishable
 
 
 def _assert_store_fresh(store: Path, days: int = 30) -> None:
@@ -81,6 +81,7 @@ def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
         "--consistency": (_run_consistency, True),
         "--board": (_run_board, True),
         "--list-repos": (_list_repos, False),
+        "--repo-owner": (_repo_owner, False),
         "--judge-proposals": (_run_judge_proposals, True),
         "--loop-status": (_run_loop_status, True),
         "--graduate": (_run_graduate, True),
@@ -102,7 +103,7 @@ def main() -> None:
             return
     print(
         "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
-        " | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
+        " | --repo-owner | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
         " | --review-units] [options]",
         file=sys.stderr,
     )
@@ -254,6 +255,11 @@ def _run_recheck() -> None:
         print(
             f"  {r.verdict or 'not scored'}: {r.date} {r.metric[:70] or r.change[:70]} — {r.evidence}"
         )
+
+
+def _repo_owner() -> None:
+    """Print the GitHub account the governed repos live under, for bash callers."""
+    print(load_owner())
 
 
 def _list_repos() -> None:

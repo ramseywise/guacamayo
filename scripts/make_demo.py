@@ -336,7 +336,8 @@ def write_sample_registry(out: Path) -> Path:
             f'path = "{root}"\nreview = true\n'
         )
     registry = out / "repos.toml"
-    registry.write_text("\n".join(lines))
+    # `owner` first: a top-level key after a table would belong to that table.
+    registry.write_text('owner = "example"\n\n' + "\n".join(lines))
     return registry
 
 

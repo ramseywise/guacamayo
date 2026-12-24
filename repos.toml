@@ -7,6 +7,11 @@
 #   review      include in the portfolio sweep's code-review pass
 #
 # Adding a repo here adds it to the board, hygiene, and the sweep at once.
+#
+# `owner` is the GitHub account every repo below lives under. The board, its two
+# unattended writes (close an issue, fix a label) and hygiene.sh all read it from here.
+
+owner = "ramseywise"
 
 [repos.guacamayo]
 role = "platform"

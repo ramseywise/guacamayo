@@ -28,6 +28,8 @@ from typing import Any
 
 import structlog
 
+from telemetry.repos import load_owner
+
 log = structlog.get_logger(__name__)
 
 # The canonical enum (ramseywise/guacamayo#74, enforced since #79). Order is the
@@ -345,7 +347,7 @@ def non_conforming(docs: list[PlanDoc]) -> list[PlanDoc]:
     return [d for d in docs if not d.conforming]
 
 
-def collect_issues(repo_name: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
+def collect_issues(repo_name: str, owner: str | None = None) -> list[dict[str, Any]]:
     """Issue facts via `gh`. Returns [] when gh is absent or the repo has no remote.
 
     Mirrors `gitstore.collect_prs`. Labels are stored as a comma-joined string rather
@@ -362,7 +364,7 @@ def collect_issues(repo_name: str, owner: str = "ramseywise") -> list[dict[str, 
                 "issue",
                 "list",
                 "-R",
-                f"{owner}/{repo_name}",
+                f"{owner or load_owner()}/{repo_name}",
                 "--state",
                 "all",
                 "--limit",

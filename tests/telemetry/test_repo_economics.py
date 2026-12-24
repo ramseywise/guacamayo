@@ -177,6 +177,35 @@ def test_decision_log_omits_decisions_about_private_repos() -> None:
     assert "closed" not in out
 
 
+@pytest.mark.usefixtures("_closed_is_private")
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"target": {"repo": "closed", "issue_num": 2}},
+        {"target": {"key": "abc", "file": "/Users/wiseer/workspace/closed/src/a.py"}},
+        {"target": {"repo": "open"}, "reason": "blocked by closed#7"},
+        {"target": {"repo": "open"}, "evidence": ["sweep of closed, 2026-12-21"]},
+    ],
+    ids=["target-repo", "target-path", "reason", "evidence-list"],
+)
+def test_decision_log_drops_a_row_that_names_a_private_repo_anywhere(
+    fields: dict[str, Any],
+) -> None:
+    """The private name can sit in the target, in a path, or in free text (#190 item 12)."""
+    shown = {
+        "ts": "2026-07-16T00:00:00Z",
+        "action": "triage",
+        "outcome": "accepted",
+        "target": {"repo": "open", "issue_num": 1},
+    }
+    hidden = {"ts": "2026-07-16T00:00:00Z", "action": "triage", "outcome": "accepted", **fields}
+
+    out = render_decision_log_region([shown, hidden])
+
+    assert "open#1" in out
+    assert "closed" not in out
+
+
 def test_effort_card_orders_tied_repos_by_name(store: Path) -> None:
     """Repos with equal cost came out in set-iteration order, which changes per process."""
     names = ["zeta", "alpha", "mid", "beta", "omega", "gamma", "delta", "kappa"]

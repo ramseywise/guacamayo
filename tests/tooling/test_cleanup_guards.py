@@ -108,3 +108,15 @@ def test_hook_removes_an_old_clean_worktree_and_keeps_a_dirty_one(repo: Path) ->
 
     assert not clean.exists(), out
     assert dirty.exists(), out
+
+
+def test_hygiene_reports_every_branch_delete() -> None:
+    """Each `git push --delete` in hygiene.sh prints its result; none is silenced (#190)."""
+    lines = [
+        line
+        for line in (ROOT / "scripts" / "hygiene.sh").read_text().splitlines()
+        if "push origin --delete" in line and not line.lstrip().startswith("#")
+    ]
+    assert len(lines) == 2  # the merged-PR path and the empty-branch path
+    for line in lines:
+        assert "/dev/null" not in line and "|| true" not in line, line

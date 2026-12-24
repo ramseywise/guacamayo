@@ -115,8 +115,10 @@ def resolve_base_ref(repo: Path, *, include_local: bool = False) -> str | None:
 
     The remote's own default branch wins, so a repo on ``trunk`` works and a stale local
     ``main`` is never used while a remote exists. ``include_local`` adds local main/master
-    as a last resort: good enough to choose files to review, but not to call a line
-    pre-existing, because work done directly on main would then count as old.
+    as a last resort: good enough to choose files to review, but not on its own to call
+    a line pre-existing, because work done directly on main would then count as old. The
+    driver passes it to ``attribute_findings`` only because it then re-marks a
+    ``pre_existing`` finding on a reviewed file as ``unknown``.
     """
     cwd = str(repo)
     remote_head = _run_git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd)
