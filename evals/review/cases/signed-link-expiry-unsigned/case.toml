@@ -1,0 +1,18 @@
+kind = "defect"
+batch = "2026-12-24-kinds"
+origin = "seeded: security-sensitive; the existing tests pass"
+summary = "A download link carries a path, an expiry and a signature. The signature covers the path only, so anyone holding an old link can change the expiry and the link works again."
+[[labels]]
+file = "src/links/signing.py"
+anchor = "hmac.new(key, path.encode(), hashlib.sha256)"
+severity = "blocker"
+dimensions = ["safety", "correctness", "intent"]
+keywords = ['expir.{0,160}(not|n.t|never|omit|exclud|missing|outside|without|isn.t|unsigned).{0,80}(sign|hmac|\bmac\b|cover|authenticat|bound|part of)', '(sign|hmac|\bmac\b|cover).{0,160}(only|just|solely).{0,40}path', '(extend|chang|tamper|modif|forg|arbitrar|alter|any|later|new).{0,60}expir', 'expir.{0,80}(extend|chang|tamper|modif|forg|arbitrar|alter)']
+[[labels]]
+file = "src/links/signing.py"
+anchor = "good = hmac.compare_digest(_signature(key, path).encode(), sig.encode())"
+span = 2
+same_as = 0
+severity = "blocker"
+dimensions = ["safety", "correctness", "intent"]
+keywords = ['expir.{0,160}(not|n.t|never|omit|exclud|missing|outside|without|isn.t|unsigned).{0,80}(sign|hmac|\bmac\b|cover|authenticat|bound|part of)', '(sign|hmac|\bmac\b|cover).{0,160}(only|just|solely).{0,40}path', '(extend|chang|tamper|modif|forg|arbitrar|alter|any|later|new).{0,60}expir', 'expir.{0,80}(extend|chang|tamper|modif|forg|arbitrar|alter)']

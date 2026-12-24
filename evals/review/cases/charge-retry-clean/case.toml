@@ -1,0 +1,5 @@
+kind = "clean"
+batch = "2026-12-24-kinds"
+origin = "twin"
+twin_of = "charge-retry-double-charge"
+summary = "Every attempt for an order sends the same idempotency key, so a retry after a timeout cannot charge twice; a test checks the key on each attempt."

@@ -1,0 +1,4 @@
+kind = "clean"
+batch = "2026-12-24-large"
+origin = "twin, large multi-file"
+summary = "Twin of issue-board-large with every defect fixed. close_issue is proposed only when a linked pull request has merged_at set, a missing artifacts directory is None and renders as 'unknown', the public page labels a private repo 'private repo' and shows counts only, and the CLI fetches pull requests once per repo and indexes them by issue number."

@@ -102,6 +102,9 @@ class DriverConfig:
     skills_dir: Path = field(default_factory=lambda: _OWNER_CLAUDE_DIR / "skills")
     # escape hatch: set False to skip static analysis (e.g. in tests that don't need it)
     static_analysis: bool = True
+    # When set, only these of the active dimensions are dispatched. Used by the eval's
+    # reduced-panel arm; None dispatches every active dimension.
+    only_dimensions: frozenset[str] | None = None
     # session_id: passed from invoking skill via --session-id; null when absent
     session_id: str | None = None
     # findings JSONL target; None uses the shared cross-repo file. Tests MUST set this
@@ -899,6 +902,8 @@ async def _run_review_async(
     # Wander is always-on (per active_dimensions) but plan says "when diff scope exists"
     # active_dimensions already includes wander unconditionally — keep that.
     dimensions = active_dimensions(signals)
+    if config.only_dimensions is not None:
+        dimensions = [d for d in dimensions if d in config.only_dimensions]
 
     # --- Stage 1b: static analysis (Layer 1) — deterministic, never blocks dispatch ---
     if config.static_analysis:

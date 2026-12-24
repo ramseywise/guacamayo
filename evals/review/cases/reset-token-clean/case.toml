@@ -1,0 +1,5 @@
+kind = "clean"
+batch = "2026-12-24-kinds"
+origin = "twin"
+twin_of = "reset-token-reusable"
+summary = "Redeeming takes the pending reset out of the store in one statement, so a token works once; the form check still only reads."

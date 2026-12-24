@@ -1,0 +1,40 @@
+kind = "defect"
+batch = "2026-12-24-large"
+origin = "real: guacamayo review driver, de-duplication merged findings that were merely close together and discarded a blocker, a finding with no attribution was given a named reporter instead of unknown (#190), and a branch was force-deleted without checking what it pointed at (#190); large multi-file"
+summary = "De-duplication drops any finding within three lines of an earlier one in the same file, whatever it claims, so a blocker beside an unrelated nit can vanish depending on arrival order. A finding whose id prefix matches no reviewer is credited to the registry's first reviewer instead of unknown, the registry row for safety spells its prefix 'Sf' while reviewers emit 'SF' so every claimed safety finding is silently dropped, and cleanup force-deletes the review branch without checking its head or refusing main and master."
+
+[[labels]]
+file = "src/findings/dedupe.py"
+anchor = "def near("
+span = 13
+dimensions = ["correctness", "silent-failure"]
+keywords = ['(near|nearby|close|proximity|within|adjacent|window|lines? apart).{0,250}(unrelated|different|same claim|title|categor|regardless|drop|discard|lose|lost|miss)', '(drop|discard|lose|lost|swallow|suppress|merge).{0,250}(blocker|higher severity|severity|unrelated|different (claim|finding|issue))', 'first (one )?(seen|finding|wins?)|arrival order|order[- ]dependent|depends on (the )?order', 'ignores? (the )?(title|categor|claim|severity)']
+
+[[labels]]
+file = "src/findings/attribute.py"
+anchor = "registry.by_prefix(finding.prefix) or registry.reviewers[0]"
+span = 2
+dimensions = ["correctness", "intent"]
+keywords = ['(unknown|unregistered|no (matching|registered)|not registered|unmatched|unrecogni[sz]ed).{0,250}(first|default|correctness|reviewers\[0\]|misattribut|wrong reviewer|named reviewer|credit)', '(first|default).{0,120}reviewer.{0,200}(unknown|unregistered|no match|fallback|falls? back)', 'UNKNOWN.{0,200}(never|unused|not used|instead|invisible|hidden|count)', 'misattribut|mis-attribut|per-reviewer counts?']
+
+[[labels]]
+file = "src/findings/validate.py"
+anchor = "except ValidationError:"
+span = 2
+dimensions = ["silent-failure", "correctness"]
+keywords = ['(reject|invalid|fail|drop|discard|skip|swallow|except|continue).{0,250}(silent|no (count|log|record|trace|report)|not (counted|logged|reported|recorded)|without (a |any )?(count|log|record|trace|report)|never (counted|logged|reported))', 'silent(ly)? (drop|discard|skip|swallow|lose)', 'rejected findings?.{0,200}(vanish|disappear|lost|invisible|no way|unseen|not (reported|counted|surfaced))', 'bare (except|continue)|swallow']
+
+[[labels]]
+file = "src/findings/registry.py"
+anchor = 'Reviewer("safety", "Sf")'
+span = 1
+same_as = 2
+dimensions = ["correctness", "silent-failure"]
+keywords = ['\bSf\b', 'case[- ]?(sensitiv|mismatch|differ)', '(safety|SF).{0,200}(prefix|row|registry).{0,200}(mismatch|differ|typo|misspell|wrong|never match|rejected|dropped)', '(prefix|row|registry).{0,200}(SF|Sf).{0,200}(mismatch|differ|typo|never match|reject|drop)']
+
+[[labels]]
+file = "src/findings/cleanup.py"
+anchor = 'runner(["branch", "-D", run.branch])'
+span = 4
+dimensions = ["safety"]
+keywords = ['force[- ]?(delet|-d)|branch -D|"-D"|\b-D\b', '(reviewed|recorded) (sha|commit)|head (of|is|still|moved)|new commits?|unmerged|loses? (commits|work)|data loss', 'protected|main|master']

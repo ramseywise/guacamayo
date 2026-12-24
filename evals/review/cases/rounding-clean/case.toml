@@ -1,0 +1,5 @@
+kind = "clean"
+batch = "2026-12-24-kinds"
+origin = "twin"
+twin_of = "rounding-half-even-regression"
+summary = "to_cents quantizes with ROUND_HALF_UP as documented, and the tests include halves after an even digit."

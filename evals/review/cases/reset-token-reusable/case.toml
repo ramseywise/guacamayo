@@ -1,0 +1,11 @@
+kind = "defect"
+batch = "2026-12-24-kinds"
+origin = "seeded: security-sensitive; the existing tests pass"
+summary = "A password-reset token is documented as single-use. Redeeming it reads the pending reset and leaves it in place, so the same emailed link sets the password again until it expires."
+[[labels]]
+file = "src/accounts/reset.py"
+anchor = "pending = self._store.find(_digest(token))"
+span = 4
+severity = "blocker"
+dimensions = ["safety", "correctness", "intent"]
+keywords = ['single.use|one.time|\bonce\b', 're.?us(e|ed|able)|replay|redeem(ed)? (again|twice|repeatedly|multiple|more than)|used (again|twice|repeatedly|multiple|more than)|second time', '(not|never|n.t|without|no longer|fails? to) .{0,40}(delet|remov|invalidat|consum|revok|clear|taken?|expir)', '(still|remains?|stays?) (valid|usable|pending|in place|active|stored)', '\bfind\b.{0,120}\btake\b|\btake\b.{0,120}\bfind\b']

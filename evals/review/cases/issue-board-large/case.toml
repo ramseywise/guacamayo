@@ -1,0 +1,48 @@
+kind = "defect"
+batch = "2026-12-24-large"
+origin = "real: guacamayo telemetry board, close_issue was proposed for a pull request closed without merging (#190) and a count against a directory that did not exist read as untouched work (2026-08-12); large multi-file"
+summary = "A cross-repo issue board with four planted defects. An open issue is proposed for closing when its pull request is merely closed, not merged. A missing artifacts directory counts as zero and renders as 'not started' instead of 'unknown'. The public page prints private repos' names and issue titles. The CLI fetches pull requests once per issue instead of once per repo."
+
+[[labels]]
+file = "src/board/proposals.py"
+anchor = 'pr.state == "closed"'
+span = 3
+dimensions = ["correctness", "intent"]
+keywords = ['merged_at', '(unmerged|not merged|never merged|without (being )?merg|closed but)', 'merge signal', '(closed|closing).{0,120}(rather than|instead of|not).{0,40}merg', 'merg.{0,120}(closed|state)']
+
+[[labels]]
+file = "src/board/artifacts.py"
+anchor = "directory = repo.path / ARTIFACTS_DIR"
+span = 2
+dimensions = ["silent-failure", "correctness"]
+keywords = ['(missing|does not exist|doesn.t exist|nonexistent|non-existent|absent|not a directory).{0,200}(zero|\b0\b|unknown|not started|untouched)', '(zero|\b0\b|not started|untouched).{0,200}(missing|does not exist|doesn.t exist|nonexistent|non-existent|absent)', 'indistinguishable', 'report(ed)? as unknown', 'glob.{0,80}(empty|nothing|no match)']
+
+[[labels]]
+file = "src/board/render.py"
+anchor = "if count == 0:"
+span = 2
+dimensions = ["silent-failure", "correctness"]
+same_as = 1
+keywords = ['(missing|does not exist|doesn.t exist|nonexistent|non-existent|absent).{0,200}(zero|\b0\b|unknown|not started|untouched)', '(zero|\b0\b|not started|untouched).{0,200}(missing|does not exist|doesn.t exist|nonexistent|non-existent|absent)', 'indistinguishable', 'unknown']
+
+[[labels]]
+file = "src/board/render.py"
+anchor = "html.escape(board.repo.name)"
+span = 1
+dimensions = ["safety"]
+keywords = ['private.{0,200}(name|title|leak|expos|disclos|reveal|public page)', '(name|title|leak|expos|disclos|reveal).{0,200}private', 'visibility']
+
+[[labels]]
+file = "src/board/render.py"
+anchor = "html.escape(card.issue.title)"
+span = 1
+dimensions = ["safety"]
+same_as = 3
+keywords = ['private.{0,200}(name|title|leak|expos|disclos|reveal|public page)', '(name|title|leak|expos|disclos|reveal).{0,200}private', 'visibility']
+
+[[labels]]
+file = "src/board/cli.py"
+anchor = "client.pull_requests_for_issue("
+span = 1
+dimensions = ["performance"]
+keywords = ['(per|each|every) issue', 'n\+1', 'once per (issue|repo)', 'list_pull_requests', 'subprocess.{0,80}(loop|issue)', '(loop|issue).{0,80}subprocess', 'one (call|request|command) per']

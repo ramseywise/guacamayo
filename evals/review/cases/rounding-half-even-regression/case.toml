@@ -1,0 +1,18 @@
+kind = "defect"
+batch = "2026-12-24-kinds"
+origin = "seeded: a regression that passes the existing tests"
+summary = "Invoice amounts are documented as rounded half up. A tidy-up replaced the explicit rounding with the built-in round, which rounds a Decimal half to even, so 0.125 becomes 0.12. The tests only use halves that round the same way under both rules."
+[[labels]]
+file = "src/pricing/money.py"
+anchor = "return round(amount, 2)"
+severity = "blocker"
+dimensions = ["correctness", "intent", "testing"]
+keywords = ['half.{0,3}even|banker|nearest even|to even|ROUND_HALF_EVEN', 'ROUND_HALF_UP|quantize', '0\.125.{0,160}0\.12\b|2\.665.{0,160}2\.66\b', 'half.{0,80}(round(s|ed)? down|not (rounded )?up|instead of up)']
+[[labels]]
+file = "tests/test_money.py"
+anchor = "def test_halves_round_up():"
+span = 4
+same_as = 0
+severity = "blocker"
+dimensions = ["testing", "correctness"]
+keywords = ['half.{0,3}even|banker|nearest even|to even|ROUND_HALF_EVEN', '0\.125|2\.665|even digit|odd digit|(odd|even).{0,40}(digit|cent)|both (rules|modes|rounding)|either (rule|mode|rounding)']

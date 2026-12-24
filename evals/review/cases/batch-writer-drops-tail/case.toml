@@ -1,0 +1,19 @@
+kind = "defect"
+batch = "2026-12-24-kinds"
+origin = "seeded: a regression that passes the existing tests; multi-file"
+summary = "The writer sends rows in batches and close() sends what is left. Leaving the with block closes the sink without calling close(), and the export job only uses the with block, so the last partial batch is never sent. The tests use close() for a partial batch and the with block only for whole batches."
+[[labels]]
+file = "src/export/writer.py"
+anchor = "def __exit__(self"
+span = 2
+severity = "blocker"
+dimensions = ["correctness", "silent-failure", "testing"]
+keywords = ['(last|final|partial|remain|tail|left.?over|buffered|pending|unflushed|up to \d+).{0,200}(lost|drop|never|not (sent|flushed|written|exported)|discard|missing|silently)', '(without|\bno\b|never|not|n.t|skips?|bypass\w*|instead of).{0,60}(flush|self\.close\(\)|calling close)', '(lost|drop|discard|missing).{0,120}(rows?|records?|batch|data)']
+[[labels]]
+file = "src/export/job.py"
+anchor = "with BatchWriter(sink, batch_size) as out:"
+span = 5
+same_as = 0
+severity = "blocker"
+dimensions = ["correctness", "silent-failure"]
+keywords = ['(last|final|partial|remain|tail|left.?over|buffered|pending|unflushed|up to \d+).{0,200}(lost|drop|never|not (sent|flushed|written|exported)|discard|missing|silently)', '(without|\bno\b|never|not|n.t|skips?|bypass\w*|instead of).{0,60}(flush|self\.close\(\)|calling close)', '(lost|drop|discard|missing).{0,120}(rows?|records?|batch|data)']
