@@ -1,0 +1,5 @@
+kind = "clean"
+batch = "2026-12-24-kinds"
+origin = "twin"
+twin_of = "signed-link-expiry-unsigned"
+summary = "The signature covers the expiry and the path, and a test changes the expiry on a signed link."

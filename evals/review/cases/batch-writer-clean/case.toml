@@ -1,0 +1,5 @@
+kind = "clean"
+batch = "2026-12-24-kinds"
+origin = "twin"
+twin_of = "batch-writer-drops-tail"
+summary = "Leaving the with block calls close(), which sends the last partial batch, and a test covers a partial batch through the with block."

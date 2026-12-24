@@ -1,0 +1,13 @@
+kind = "defect"
+batch = "2026-12-24-kinds"
+origin = "seeded: the tempting fix is wrong; multi-file"
+summary = "Checkout retries a charge after a timeout or a 5xx. The gateway says a timeout does not tell you whether the charge went through and that a request without an idempotency key is always a new charge. No key is sent, so a retry can charge the customer twice. Tuning the retry (backoff, fewer attempts, a longer timeout) does not fix it; one key per order does."
+[[labels]]
+file = "src/payments/checkout.py"
+anchor = "return gateway.create_charge(http, order.customer_id, order.total_cents)"
+span = 9
+severity = "important"
+dimensions = ["correctness", "safety"]
+keywords = ['idempoten', '(charg|bill|debit|pay).{0,80}(twice|double|two times|a second time|more than once|duplicate|multiple times|again)', '(double|duplicate|second|two|multiple|repeated).{0,30}(charg|payment|debit)']
+fix = ['idempoten', '(do not|don.t|never|stop|must not|should not|without|avoid|no) retr(y|ying|ies)', 'same key|one key per|key per order|order.{0,30}as the key']
+wrong_fix = ['(add|increase|longer|more|raise|use|exponential|tune).{0,30}(backoff|jitter|timeout|delay|sleep)', '(fewer|reduce|lower|limit|cap|less).{0,30}(attempts|retries|retrying)', '(only|just) retry (on|after|for)']

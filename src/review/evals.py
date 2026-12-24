@@ -1,12 +1,15 @@
 """Labelled eval for the review panel: does it find planted defects, and at what cost?
 
-Two arms see the same files, model, tools and output schema:
+Three arms see the same files, model, tools and output schema:
 
-- ``panel``    the real pipeline, ``run_review``, one agent per active dimension.
-- ``baseline`` one query with one general review prompt.
+- ``panel``      the real pipeline, ``run_review``, one agent per active dimension.
+- ``panel-core`` the same pipeline with only ``CORE_DIMENSIONS``, the ones that caught a
+  defect no other dimension caught.
+- ``baseline``   one query with one general review prompt.
 
 If the panel does not beat the baseline by enough to justify its cost, the dimensions are
-not earning their place. That is the question this module exists to answer.
+not earning their place. That is the question this module exists to answer. No arm is
+ranked on how many findings it raises: more findings is not a better review.
 
 Run it with::
 
@@ -79,6 +82,10 @@ FIRST_BATCH = "2026-12-17"
 # than a few lines apart.
 LINE_TOLERANCE = 3
 ACTIONABLE = {"blocker", "important"}
+_IMPACT_RANK = {"blocker": 2, "important": 1}
+# The reduced panel: the dimensions with a defect "caught by no other" in the 2026-12-24
+# per-dimension table. Changing this tuple changes what `panel-core` rows mean.
+CORE_DIMENSIONS = ("correctness", "safety", "testing", "silent-failure")
 DEFAULT_MAX_USD = 1.0
 
 _PREFIX_TO_DIMENSION = {
@@ -122,6 +129,12 @@ class Label:
     dimensions: list[str]
     keywords: list[re.Pattern[str]]
     defect: int  # labels sharing a defect number are alternative locations for one defect
+    # The merge impact a reviewer should give this defect: "blocker" or "important".
+    severity: str | None = None
+    # What a right fix says, and what the tempting wrong one says. A finding is scored on
+    # these apart from whether it found the defect.
+    fix: list[re.Pattern[str]] = field(default_factory=list)
+    wrong_fix: list[re.Pattern[str]] = field(default_factory=list)
 
 
 @dataclass
@@ -164,8 +177,15 @@ def load_case(case_dir: Path) -> Case:
                 dimensions=raw["dimensions"],
                 keywords=[re.compile(k, re.IGNORECASE) for k in raw["keywords"]],
                 defect=raw.get("same_as", index),
+                severity=raw.get("severity"),
+                fix=[re.compile(k, re.IGNORECASE) for k in raw.get("fix", [])],
+                wrong_fix=[re.compile(k, re.IGNORECASE) for k in raw.get("wrong_fix", [])],
             )
         )
+        if labels[-1].severity not in {None, *ACTIONABLE}:
+            raise ValueError(f"{case_dir.name}: unknown severity {labels[-1].severity!r}")
+        if labels[-1].wrong_fix and not labels[-1].fix:
+            raise ValueError(f"{case_dir.name}: a label with wrong_fix needs fix as well")
     if spec["kind"] not in {"defect", "clean"}:
         raise ValueError(f"{case_dir.name}: unknown kind {spec['kind']!r}")
     if (spec["kind"] == "defect") != bool(labels):
@@ -222,6 +242,58 @@ def caught(case: Case, findings: list[dict]) -> set[int]:
     return {label.defect for label in case.labels if any(matches(f, label) for f in findings)}
 
 
+def _matching(case: Case, defect: int, findings: list[dict]) -> list[tuple[dict, Label]]:
+    return [
+        (f, label)
+        for label in case.labels
+        if label.defect == defect
+        for f in findings
+        if matches(f, label)
+    ]
+
+
+def severity_agrees(case: Case, defect: int, findings: list[dict]) -> bool | None:
+    """Did the reviewer give a caught defect its labelled severity?
+
+    The reviewer's severity is the highest merge impact among the findings that match the
+    defect. None when the defect has no labelled severity or was not caught.
+    """
+    hits = _matching(case, defect, findings)
+    wanted = next((label.severity for _, label in hits if label.severity), None)
+    if wanted is None:
+        return None
+    given = max((impact(f) for f, _ in hits), key=lambda i: _IMPACT_RANK.get(i, 0))
+    return given == wanted
+
+
+def fix_verdict(case: Case, defect: int, findings: list[dict]) -> str | None:
+    """How the findings that caught a defect propose to fix it: right, wrong or none.
+
+    A finding states the right fix when its text matches a `fix` pattern, and the wrong one
+    when it matches a `wrong_fix` pattern and no `fix` pattern (naming the wrong fix to
+    rule it out is not proposing it). Any finding with the wrong fix makes the verdict
+    "wrong". None when the defect has no fix patterns or was not caught.
+
+    The finding schema has no field for a fix, so this reads the claim text, and "none"
+    means no fix was recognised there, not that the reviewer had none.
+    """
+    verdicts = set()
+    for finding, label in _matching(case, defect, findings):
+        if not label.fix:
+            continue
+        text = _finding_text(finding)
+        if any(k.search(text) for k in label.fix):
+            verdicts.add("right")
+        elif any(k.search(text) for k in label.wrong_fix):
+            verdicts.add("wrong")
+        else:
+            verdicts.add("none")
+    for verdict in ("wrong", "right", "none"):
+        if verdict in verdicts:
+            return verdict
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Running
 # ---------------------------------------------------------------------------
@@ -272,21 +344,28 @@ def _run_baseline(config: DriverConfig) -> dict:
     return {"findings": valid, "raw": valid, "dimensions": ["baseline"], "errors": errors}
 
 
-_ARMS = {"panel": _run_panel, "baseline": _run_baseline}
+def _run_panel_core(config: DriverConfig) -> dict:
+    config.only_dimensions = frozenset(CORE_DIMENSIONS)
+    return _run_panel(config)
+
+
+_ARMS = {"panel": _run_panel, "panel-core": _run_panel_core, "baseline": _run_baseline}
 
 
 def prompt_version(arm: str) -> str:
     """Short hash of every prompt and the output schema an arm uses.
 
     The panel's hash covers all dimensions, whichever ones a case activates, so one edited
-    checklist changes it. Stored on each row; `check` compares it with the prompts on disk.
+    checklist changes it. The reduced panel's covers `CORE_DIMENSIONS` only. Stored on each
+    row; `check` compares it with the prompts on disk.
     """
     digest = hashlib.sha256(json.dumps(FINDINGS_SCHEMA, sort_keys=True).encode())
     if arm == "baseline":
         digest.update(BASELINE_PROMPT.encode())
     else:
         config = DriverConfig(repo=EVAL_DIR, files=[])
-        for dimension in sorted(d.name for d in DIMENSIONS):
+        names = CORE_DIMENSIONS if arm == "panel-core" else [d.name for d in DIMENSIONS]
+        for dimension in sorted(names):
             digest.update(
                 load_agent_prompt(dimension, config.agents_dir, config.skills_dir).encode()
             )
@@ -534,7 +613,9 @@ def _pct(part: int, whole: int) -> str:
 def summarise(cases: dict[str, Case], rows: list[dict]) -> dict:
     """Score a set of rows. Counts are per run, so three repeats give three chances."""
     total = hit = hit_actionable = clean_runs = clean_flagged = clean_actionable = 0
-    unmatched = 0
+    unmatched = matched = 0
+    severity_labelled = severity_agreed = 0
+    fixes = {"right": 0, "wrong": 0, "none": 0}
     for row in rows:
         case = cases[row["case"]]
         findings = [f for f in row["findings"] if impact(f) != "question"]
@@ -547,7 +628,17 @@ def summarise(cases: dict[str, Case], rows: list[dict]) -> dict:
         total += len(case.defects)
         hit += len(caught(case, findings))
         hit_actionable += len(caught(case, actionable))
-        unmatched += sum(not any(matches(f, label) for label in case.labels) for f in actionable)
+        hits = sum(any(matches(f, label) for label in case.labels) for f in actionable)
+        matched += hits
+        unmatched += len(actionable) - hits
+        for defect in case.defects:
+            agrees = severity_agrees(case, defect, findings)
+            if agrees is not None:
+                severity_labelled += 1
+                severity_agreed += agrees
+            verdict = fix_verdict(case, defect, findings)
+            if verdict is not None:
+                fixes[verdict] += 1
     n = len(rows)
     return {
         "runs": n,
@@ -558,6 +649,12 @@ def summarise(cases: dict[str, Case], rows: list[dict]) -> dict:
         "clean_flagged": clean_flagged,
         "clean_actionable": clean_actionable,
         "unmatched_actionable": unmatched,
+        "matched_actionable": matched,
+        "severity_labelled": severity_labelled,
+        "severity_agreed": severity_agreed,
+        "fix_right": fixes["right"],
+        "fix_wrong": fixes["wrong"],
+        "fix_none": fixes["none"],
         "errors": sum(len(r["errors"]) for r in rows),
         "cost_per_case": sum(r["cost_usd"] for r in rows) / n if n else 0.0,
         "seconds_per_case": sum(r["seconds"] for r in rows) / n if n else 0.0,
@@ -682,11 +779,59 @@ def _arms_table(index: dict[str, Case], rows: list[dict], arms: list[tuple[str, 
     for arm, model in arms:
         mine = _of_arm(rows, arm, model)
         repeats = len({r["repeat"] for r in mine})
-        per_run = "1 run" if repeats == 1 else f"per run, {repeats} runs"
-        out.append(_arm_row(f"{arm} ({model}, {per_run})", summarise(index, mine)))
+        out.append(_arm_row(_arm_name(arm, model, repeats), summarise(index, mine)))
         if repeats > 1:
             merged = summarise(index, union_rows(mine))
             out.append(_arm_row(f"{arm} ({model}, {repeats} runs combined)", merged))
+    return out
+
+
+def _arm_name(arm: str, model: str, repeats: int) -> str:
+    per_run = "1 run" if repeats == 1 else f"per run, {repeats} runs"
+    return f"{arm} ({model}, {per_run})"
+
+
+def _precision(s: dict) -> str:
+    """Share of blocker/important findings that are right, as a range.
+
+    The low end counts every unmatched finding on a defect case as wrong, the high end
+    leaves them out. Nobody has sorted the unmatched ones, so the truth is in between.
+    """
+    right, wrong = s["matched_actionable"], s["clean_actionable"]
+    if not right + wrong:
+        return "n/a"
+    low = 100 * right / (right + wrong + s["unmatched_actionable"])
+    high = 100 * right / (right + wrong)
+    return f"{low:.0f}%" if round(low) == round(high) else f"{low:.0f}% to {high:.0f}%"
+
+
+def _quality_table(
+    index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]
+) -> list[str]:
+    """Per arm: are its findings right, at the right severity, with a fix that works?
+
+    Recall, the false-alarm rate on clean cases and cost per case are in the arms table.
+    Finding count is not a column in either: no arm is ranked on it.
+    """
+    out = [
+        "",
+        (
+            "| Arm | Precision of blocker/important findings | Severity as labelled "
+            "| Fix right | Fix wrong | No fix stated |"
+        ),
+        "|---|---|---|---|---|---|",
+    ]
+    for arm, model in arms:
+        mine = _of_arm(rows, arm, model)
+        s = summarise(index, mine)
+        fixes = s["fix_right"] + s["fix_wrong"] + s["fix_none"]
+        cells = (
+            [str(s[k]) for k in ("fix_right", "fix_wrong", "fix_none")] if fixes else ["n/a"] * 3
+        )
+        out.append(
+            f"| {_arm_name(arm, model, len({r['repeat'] for r in mine}))} | {_precision(s)} "
+            f"| {_pct(s['severity_agreed'], s['severity_labelled'])} | " + " | ".join(cells) + " |"
+        )
     return out
 
 
@@ -784,6 +929,7 @@ def render_report(cases: list[Case], rows: list[dict]) -> str:
     arms = sorted({(r["arm"], r["model"]) for r in rows}, reverse=True)
     out = (
         _arms_table(index, rows, arms)
+        + _quality_table(index, rows, arms)
         + _variance_table(index, rows, arms)
         + _batch_table(cases, index, rows, arms)
         + _dimension_table(index, rows)

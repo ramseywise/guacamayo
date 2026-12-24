@@ -507,6 +507,30 @@ class TestRunReview:
         assert result.sweep_path is None
         assert not (tmp_path / "reviews").exists()
 
+    def test_only_dimensions_limits_which_dimensions_are_scanned(self, tmp_path: Path) -> None:
+        """only_dimensions is a filter on the active set, not a way to add a dimension."""
+        config = DriverConfig(
+            repo=tmp_path,
+            files=["review/driver.py"],
+            reviews_dir=tmp_path / "reviews",
+            save_sweep=False,
+            static_analysis=False,
+            only_dimensions=frozenset({"correctness", "safety", "leakage"}),
+        )
+        config.agents_dir = tmp_path / "agents"
+        config.agents_dir.mkdir()
+        scanned: list[str] = []
+
+        async def recording_scan(
+            dimension: str, files: list[str], cfg: DriverConfig
+        ) -> list[dict] | ScanError:
+            scanned.append(dimension)
+            return []
+
+        result = run_review(config, scan_fn=recording_scan)
+        assert result.exit_code == 0
+        assert sorted(scanned) == ["correctness", "safety"]
+
     def test_two_sweeps_produce_trends(self, tmp_path: Path) -> None:
         """Running twice → second run has trend_md with period info."""
         findings_by_dim = {

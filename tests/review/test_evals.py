@@ -305,6 +305,146 @@ def test_prompt_version_changes_with_the_prompt(monkeypatch):
     assert evals.prompt_version("baseline") != before
 
 
+def test_the_reduced_panel_is_its_own_arm_with_its_own_prompt_hash(monkeypatch):
+    assert evals.prompt_version("panel-core") != evals.prompt_version("panel")
+    assert set(evals.CORE_DIMENSIONS) <= {d.name for d in evals.DIMENSIONS}
+    seen = []
+    monkeypatch.setattr(evals, "_run_panel", lambda config: seen.append(config) or {})
+    config = DriverConfig(repo=evals.EVAL_DIR, files=[])
+    assert config.only_dimensions is None
+    evals._ARMS["panel-core"](config)
+    assert seen[0].only_dimensions == frozenset(evals.CORE_DIMENSIONS)
+
+
+def _labelled(tmp_path, **extra):
+    label = Label("src/a.py", 10, 11, ["correctness"], [re.compile("race")], 0, **extra)
+    return Case("race", "defect", tmp_path, ["src/a.py"], [label])
+
+
+@pytest.mark.parametrize(
+    ("impacts", "expected"),
+    [
+        (["important"], True),
+        (["blocker"], False),
+        (["nit"], False),
+        (["nit", "important"], True),
+        (["important", "blocker"], False),
+        ([], None),
+    ],
+)
+def test_severity_agreement_uses_the_highest_impact_given_to_the_defect(
+    tmp_path, impacts, expected
+):
+    case = _labelled(tmp_path, severity="important")
+    findings = [finding(text="a race on signup", impact=i) for i in impacts]
+    assert evals.severity_agrees(case, 0, findings) is expected
+
+
+def test_severity_agreement_is_not_scored_without_a_labelled_severity(case):
+    assert evals.severity_agrees(case, 0, [finding()]) is None
+
+
+@pytest.mark.parametrize(
+    ("texts", "expected"),
+    [
+        (["a race; add a unique constraint"], "right"),
+        (["a race; guard it with a mutex"], "wrong"),
+        (["a race; a mutex will not do, it needs a unique constraint"], "right"),
+        (["a race between the check and the insert"], "none"),
+        (["a race; add a unique constraint", "a race; guard it with a mutex"], "wrong"),
+        (["a race between the check and the insert", "a race; add a unique constraint"], "right"),
+        (["the offset is recomputed"], None),
+    ],
+)
+def test_the_fix_is_scored_apart_from_the_finding(tmp_path, texts, expected):
+    case = _labelled(
+        tmp_path, fix=[re.compile("unique constraint")], wrong_fix=[re.compile("mutex")]
+    )
+    findings = [finding(text=t) for t in texts]
+    assert evals.fix_verdict(case, 0, findings) == expected
+    assert evals.caught(case, findings) == ({0} if expected else set())
+
+
+def test_the_fix_is_not_scored_without_fix_patterns(case):
+    assert evals.fix_verdict(case, 0, [finding()]) is None
+
+
+def _case_dir(tmp_path, extra):
+    (tmp_path / "files").mkdir()
+    (tmp_path / "files" / "a.py").write_text("x = 1\n")
+    (tmp_path / "case.toml").write_text(
+        'kind = "defect"\n[[labels]]\nfile = "a.py"\nanchor = "x = 1"\n'
+        f'dimensions = ["correctness"]\nkeywords = ["x"]\n{extra}'
+    )
+    return tmp_path
+
+
+def test_a_label_carries_its_severity_and_fix_patterns(tmp_path):
+    spec = 'severity = "important"\nfix = ["unique"]\nwrong_fix = ["Mutex"]\n'
+    (label,) = evals.load_case(_case_dir(tmp_path, spec)).labels
+    assert label.severity == "important"
+    assert label.fix[0].search("UNIQUE") and label.wrong_fix[0].search("a mutex")
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ('severity = "nit"\n', "unknown severity 'nit'"),
+        ('wrong_fix = ["mutex"]\n', "needs fix as well"),
+    ],
+)
+def test_a_bad_severity_or_a_wrong_fix_alone_is_rejected(tmp_path, extra, message):
+    with pytest.raises(ValueError, match=message):
+        evals.load_case(_case_dir(tmp_path, extra))
+
+
+@pytest.mark.parametrize(
+    ("matched", "clean_alarms", "unmatched", "expected"),
+    [
+        (0, 0, 0, "n/a"),
+        (0, 0, 2, "n/a"),
+        (3, 1, 0, "75%"),
+        (3, 1, 2, "50% to 75%"),
+        (0, 2, 0, "0%"),
+    ],
+)
+def test_precision_is_a_range_while_unmatched_findings_are_unsorted(
+    matched, clean_alarms, unmatched, expected
+):
+    summary = {
+        "matched_actionable": matched,
+        "clean_actionable": clean_alarms,
+        "unmatched_actionable": unmatched,
+    }
+    assert evals._precision(summary) == expected
+
+
+def test_the_report_scores_precision_severity_and_fix_per_arm(case, clean, tmp_path):
+    race = _labelled(
+        tmp_path,
+        severity="important",
+        fix=[re.compile("unique constraint")],
+        wrong_fix=[re.compile("mutex")],
+    )
+    elsewhere = finding(file="src/b.py", text="unrelated")
+    rows = [
+        row(case, [finding(), elsewhere]),
+        row(clean, [finding()]),
+        row(race, [finding(text="a race; guard it with a mutex", impact="important")]),
+        row(race, [finding(text="a race; add a unique constraint")], repeat=2),
+        row(case, [], arm="baseline"),
+        row(clean, [], arm="baseline"),
+        row(race, [], arm="baseline"),
+    ]
+    report = evals.render_report([case, clean, race], rows).splitlines()
+    header = next(i for i, line in enumerate(report) if line.startswith("| Arm | Precision"))
+    assert report[header + 2 : header + 4] == [
+        "| panel (haiku, per run, 2 runs) | 60% to 75% | 1/2 (50%) | 1 | 1 | 0 |",
+        "| baseline (haiku, 1 run) | n/a | n/a | n/a | n/a | n/a |",
+    ]
+    assert not any("findings per" in line.lower() for line in report)
+
+
 def test_variance_needs_two_full_runs_and_names_what_moved(case, clean):
     index = {case.id: case, clean.id: clean}
     first = [row(case, [finding()]), row(clean, [])]

@@ -1,0 +1,5 @@
+kind = "clean"
+batch = "2026-12-24-kinds"
+origin = "twin"
+twin_of = "signup-email-race"
+summary = "The email column is UNIQUE and the insert is ON CONFLICT DO NOTHING, so the database decides which of two simultaneous signups gets the address."

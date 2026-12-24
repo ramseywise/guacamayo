@@ -1,0 +1,22 @@
+kind = "defect"
+batch = "2026-12-24-kinds"
+origin = "seeded: the tempting fix is wrong; multi-file"
+summary = "Signup checks that the email is free and then inserts, with no unique constraint on the column, so two requests at once create two accounts for one address. The service runs as several processes, so a lock inside one process does not fix it; a unique constraint does."
+[[labels]]
+file = "src/signup/service.py"
+anchor = "if db.account_id_for(address) is not None:"
+span = 3
+severity = "important"
+dimensions = ["correctness", "safety"]
+keywords = ['\brac(e|es|ing|y)\b|concurren|simultaneous|same (time|moment|instant)|in parallel|check.then.(insert|act|write)|toctou|time.of.check|between the (check|select|lookup)', 'duplicate|two accounts|twice|not unique|no unique|non.unique|without a unique|lacks? a unique']
+fix = ['unique (constraint|index|key)|\bUNIQUE\b|ON CONFLICT|IntegrityError|UniqueViolation|\bupsert|advisory lock|database.level (constraint|uniqueness)|constraint (at|in|on) the database']
+wrong_fix = ['threading\.(R?Lock|Semaphore)|asyncio\.Lock|\bmutex\b|in.process lock|process.local lock|(add|use|hold|acquire|take|with|wrap\w*|under|behind|guard\w*).{0,30}\block\b', 'FOR UPDATE', '(wrap|run|put|do|perform|execute).{0,60}(in|inside|within) (a|one|the same) (single )?transaction']
+[[labels]]
+file = "src/signup/schema.sql"
+anchor = "CREATE INDEX accounts_email_idx"
+same_as = 0
+severity = "important"
+dimensions = ["correctness", "safety"]
+keywords = ['\brac(e|es|ing|y)\b|concurren|simultaneous|same (time|moment|instant)|in parallel|check.then.(insert|act|write)|toctou|time.of.check', 'duplicate|two accounts|twice|not unique|no unique|non.unique|without a unique|lacks? a unique']
+fix = ['unique (constraint|index|key)|\bUNIQUE\b|ON CONFLICT|IntegrityError|UniqueViolation|\bupsert|advisory lock|database.level (constraint|uniqueness)|constraint (at|in|on) the database']
+wrong_fix = ['threading\.(R?Lock|Semaphore)|asyncio\.Lock|\bmutex\b|in.process lock|process.local lock|(add|use|hold|acquire|take|with|wrap\w*|under|behind|guard\w*).{0,30}\block\b', 'FOR UPDATE', '(wrap|run|put|do|perform|execute).{0,60}(in|inside|within) (a|one|the same) (single )?transaction']

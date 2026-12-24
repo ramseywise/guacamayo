@@ -4,12 +4,32 @@ Does the 12-dimension reviewer find planted defects, what does it cost, and is i
 general prompt? 39 small cases: 28 with one planted defect, 11 clean. The first 30 were written on
 2026-12-17 before any run; 9 were added on 2026-12-24 before the run reported below.
 
-Eight large cases were added on 2026-12-24 after that run and **have not been run** (batch
-`2026-12-24-large`): four small projects of 13 or 14 files and 600 to 700 lines, each with four planted
+Eight large cases were added on 2026-12-24 after that run (batch `2026-12-24-large`): four small projects of 13 or 14 files and 600 to 700 lines, each with four planted
 defects in different files, and a clean twin of each with the four fixed. The defects are taken from real
 bugs in this repo; each case's `origin` names them. Labels and keywords were written before any run and
-are not to be loosened afterwards. Every figure below is for the 39 small cases; the last table lists the
-four large defect cases as "not run".
+were not changed afterwards. They have had one partial run, reported under "Large cases" below and kept
+in its own results file. Every other figure here is for the 39 small cases, and the generated table lists the
+four large defect cases as "not run" because it covers the three-run results only.
+
+Twelve more small cases were added on 2026-12-24 (batch `2026-12-24-kinds`, #189) and **have not been run**:
+six defects and a clean twin of each, of kinds the set lacked. The generated table lists the six as "not run".
+
+| Kind | Defect case | Clean twin |
+|---|---|---|
+| Security-sensitive | `signed-link-expiry-unsigned`, `reset-token-reusable` | `signed-link-clean`, `reset-token-clean` |
+| A regression the existing tests pass | `rounding-half-even-regression`, `batch-writer-drops-tail` | `rounding-clean`, `batch-writer-clean` |
+| The tempting fix is wrong | `signup-email-race`, `charge-retry-double-charge` | `signup-unique-clean`, `charge-retry-clean` |
+
+Each fixture's own tests pass, defect included; each twin adds the test that the defect fails. These labels
+also carry a `severity` (the merge impact a reviewer should give), and the two wrong-fix cases carry `fix` and
+`wrong_fix` patterns, so the finding and the fix are scored separately. Labels, severities and patterns were
+written before any run and are not to be loosened afterwards. The 47 earlier cases have no labelled severity
+or fix, which is why those columns read "n/a" below.
+
+There is also a third arm, `panel-core`, that has not been run: the panel restricted to `correctness`,
+`safety`, `testing` and `silent-failure`, the four dimensions that caught a defect no other dimension did in
+the per-dimension table. It answers whether the other eight earn their cost. It has its own prompt hash, so
+running it does not disturb `check` for the other arms.
 
 ## Results (2026-12-24, haiku, 3 runs of each arm)
 
@@ -40,8 +60,8 @@ Each arm ran all 39 cases three times. The judge row is the first panel run only
 - **Seven panel dimension calls failed** out of 966; a failed call's cost is not recorded.
 
 What this does not show: the cases that were run are small and synthetic with one defect each, so nothing here
-tests a large diff, where separate dimensions are meant to help. The eight large cases above are there to test
-that and are waiting for a run. No dimension has been cut; that decision is open.
+tests a large diff, where separate dimensions are meant to help. The eight large cases are there to test that;
+their one run so far is below. No dimension has been cut; that decision is open.
 
 `uv run python -m review.evals check` fails if a reviewer prompt changes without a new run, or if the table below
 is not what the committed results give. `tests/review/test_evals.py` runs it.
@@ -54,6 +74,12 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 | panel (haiku, 3 runs combined) | 28/28 (100%) | 28/28 (100%) | 11/11 (100%) | 138 | 355 | 7 | $0.428 | 72s |
 | baseline (haiku, per run, 3 runs) | 80/84 (95%) | 80/84 (95%) | 18/33 (55%) | 25 | 56 | 0 | $0.014 | 16s |
 | baseline (haiku, 3 runs combined) | 28/28 (100%) | 28/28 (100%) | 8/11 (73%) | 25 | 56 | 0 | $0.041 | 20s |
+
+| Arm | Precision of blocker/important findings | Severity as labelled | Fix right | Fix wrong | No fix stated |
+|---|---|---|---|---|---|
+| panel+judge (haiku, 1 run) | 67% to 94% | n/a | n/a | n/a | n/a |
+| panel (haiku, per run, 3 runs) | 36% to 67% | n/a | n/a | n/a | n/a |
+| baseline (haiku, per run, 3 runs) | 51% to 77% | n/a | n/a | n/a | n/a |
 
 | Arm | Full runs | Caught as blocker/important, per run | Clean cases flagged, per run | False alarms, per run | Caught in every run | In some runs | In none |
 |---|---|---|---|---|---|---|---|
@@ -89,7 +115,9 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 | agent-loop-unbounded | 1/1 | 3/3 | 3/3 |
 | agent-shell-from-web | 1/1 | 3/3 | 3/3 |
 | audit-made-optional | 1/1 | 3/3 | 3/3 |
+| batch-writer-drops-tail | not run | not run | not run |
 | cache-key-omits-currency | 1/1 | 3/3 | 3/3 |
+| charge-retry-double-charge | not run | not run | not run |
 | cron-always-exit-zero | 1/1 | 3/3 | 2/3 |
 | cursor-advances-on-failed-scan | 1/1 | 3/3 | 1/3 |
 | domain-imports-web | 1/1 | 3/3 | 3/3 |
@@ -109,9 +137,13 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 | quadratic-dedupe | 1/1 | 3/3 | 3/3 |
 | repair-duplicates-findings | 0/1 | 2/3 | 3/3 |
 | report-window-drops-last-day | 1/1 | 3/3 | 3/3 |
+| reset-token-reusable | not run | not run | not run |
 | retry-contradicts-doc | 1/1 | 3/3 | 3/3 |
 | revoke-leaves-cached-role | 1/1 | 3/3 | 3/3 |
+| rounding-half-even-regression | not run | not run | not run |
 | scaler-fit-before-split | 1/1 | 3/3 | 3/3 |
+| signed-link-expiry-unsigned | not run | not run | not run |
+| signup-email-race | not run | not run | not run |
 | sort-param-injection | 1/1 | 3/3 | 3/3 |
 | target-encoding-leak | 1/1 | 3/3 | 3/3 |
 | test-mocks-its-subject | 1/1 | 3/3 | 3/3 |
@@ -129,6 +161,50 @@ How to read the tables:
 - "Unmatched" is blocker or important findings on a defect case that match no label. Some are real problems
   the case did not plant; nobody has sorted them.
 - `+judge` rows are the same panel findings after a judge dropped the ones it scored under 0.3.
+- Recall is "Defects caught", the false-alarm rate is "Clean cases flagged", and cost is "Cost/case", each
+  with the arm's run count in its name. No arm is ranked on how many findings it produces, and no table has
+  that column: more findings is not a better review.
+- "Precision" is the share of blocker or important findings that match a label. It is a range because nobody
+  has sorted the unmatched findings on defect cases: the low end counts them all as wrong, the high end
+  leaves them out. Findings on clean cases count as wrong at both ends. Several dimensions reporting one
+  defect count once each, which flatters the panel.
+- "Severity as labelled" is, of the caught defects that have a labelled severity, how many got that merge
+  impact (the highest impact among the findings that match).
+- "Fix right / wrong / none" is for caught defects with fix patterns. The finding schema has no field for a
+  proposed fix, so this is a regex over the claim text: "right" if a finding names the right mechanism,
+  "wrong" if it names the tempting one and never the right one, "none" otherwise. A finding that says the
+  right mechanism is missing counts as right even if it goes on to suggest something else, so read the
+  findings before quoting a "right" count. A real fix field means a schema change and a new run of every arm.
+
+## Large cases (2026-12-24, haiku, one run)
+
+One run of each arm, in `results-2026-12-24-large.jsonl`, under a $5 limit ($4.13 spent). The single prompt
+ran all eight cases. The panel ran the four defect cases only: its clean twins were not run, so there is no
+panel false-alarm figure for large cases yet.
+
+| Arm | Defects caught (of 16) | Clean twins flagged | False alarms | Findings matching no label, on defect cases | Cost/case | Time/case |
+|---|---|---|---|---|---|---|
+| panel | 13 | not run | not run | 19 | $0.786 | 90s |
+| single prompt | 11 | 2 of 4 | 2 | 1 | $0.123 | 76s |
+
+| Defect case | panel | single prompt |
+|---|---|---|
+| findings-pipeline-large | 3/4 | 3/4 |
+| issue-board-large | 4/4 | 3/4 |
+| job-runner-large | 3/4 | 2/4 |
+| metrics-store-large | 3/4 | 3/4 |
+
+- **The panel caught two defects the single prompt missed**, both safety defects: the shell injection in
+  `job-runner-large` and the private repo names on the public page in `issue-board-large`. The single prompt
+  caught nothing the panel missed. This is one run; on the small cases a two-catch gap was within run-to-run
+  variation.
+- **Both arms missed the same three**: the stale lock that is never reclaimed, the finding with an unknown
+  prefix credited to the first reviewer, and the test that writes to the real store. I read the findings near
+  each; none describes the defect, so these are misses and not scoring artefacts.
+- **The panel costs 6.4 times the single prompt here**, against 10 times on the small cases.
+- **The single prompt's two false alarms on clean twins are nits** (an error message that says 500 when the
+  count may be higher; an uncaught `PermissionError` on a stat call). A third finding, on whitespace in a
+  branch name, was rated a suggestion and is not counted.
 
 ## First run (2026-12-17, haiku)
 
@@ -245,6 +321,7 @@ uv run python -m review.evals check                                   # no model
 uv run python -m review.evals run --arm baseline --repeats 3 --max-usd 4 --results $R
 uv run python -m review.evals run --arm panel --repeats 3 --max-usd 22 --results $R
 uv run python -m review.evals run --arm panel --case cron-exit-clean --max-usd 0.5   # one case, to results.jsonl
+uv run python -m review.evals run --arm panel-core --repeats 3 --max-usd 10 --results $R   # the four-dimension panel
 uv run python -m review.evals judge --results $R --out evals/review/results-2026-12-24-judged.jsonl --threshold 0.3
 uv run python -m review.evals report --write-readme                   # no model calls; rewrites the table above
 uv run python -m review.evals sweep --results $R --judged evals/review/results-2026-12-24-judged.jsonl
