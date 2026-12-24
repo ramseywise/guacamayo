@@ -114,7 +114,7 @@ def test_hygiene_reports_every_branch_delete() -> None:
     """Each `git push --delete` in hygiene.sh prints its result; none is silenced (#190)."""
     lines = [
         line
-        for line in (ROOT / "scripts" / "hygiene.sh").read_text().splitlines()
+        for line in (ROOT / "src" / "tools" / "hygiene.sh").read_text().splitlines()
         if "push origin --delete" in line and not line.lstrip().startswith("#")
     ]
     assert len(lines) == 2  # the merged-PR path and the empty-branch path

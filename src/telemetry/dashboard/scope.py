@@ -19,6 +19,7 @@ from telemetry.dashboard.series import (
     GROUP_NO_EDITS,
     GROUP_TOOLING,
     _work_sessions,
+    ran_stage_skill,
     session_group,
     session_groups,
 )
@@ -77,9 +78,9 @@ def render_scope_line(
     groups = session_groups(everything)
     # A session that changed no file is not always idle: wake, insights and review runs
     # edit nothing. Counted here so the size of that group is not read as empty sessions.
-    ran_skill = sum(
-        1 for row in everything if session_group(row) == GROUP_NO_EDITS and skill_runs(row)
-    )
+    no_edits = [row for row in everything if session_group(row) == GROUP_NO_EDITS]
+    ran_skill = sum(1 for row in no_edits if skill_runs(row))
+    ran_stage = sum(1 for row in no_edits if ran_stage_skill(row))
     refreshed = f" Refreshed {html.escape(today)}." if today else ""
     return (
         '<p class="card-note scope-line"><b>Scope:</b> '
@@ -87,7 +88,7 @@ def render_scope_line(
         f"{html.escape(newest)} across {len(repos)} registered repos and Other, "
         f"{sum(recent.values()):,} in the last {RECENT_DAYS} days (in brackets). "
         f"{' \u00b7 '.join(parts)}. Sessions not counted in any tile: "
-        f"{groups[GROUP_NO_EDITS]:,} with no edits ({ran_skill:,} of them ran a skill), "
+        f"{groups[GROUP_NO_EDITS]:,} with no edits ({ran_skill:,} of them ran a skill, {ran_stage:,} a scope, plan, build or review skill), "
         f"{groups[GROUP_TOOLING]:,} with config-only edits.{refreshed} "
         f"{html.escape(tail)}</p>"
     )

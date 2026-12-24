@@ -1,11 +1,11 @@
-"""Check the launchd job files that scripts/install-jobs.sh rendered into a folder.
+"""Check the launchd job files that src/tools/jobs/install-jobs.sh rendered into a folder.
 
-Usage: python3 scripts/check_job_files.py RENDERED_DIR
+Usage: python3 src/tools/check_job_files.py RENDERED_DIR
 
 Runs anywhere Python does, so CI can check the job files without waiting for a macOS
 runner. Each file must parse as a property list, carry the keys launchd needs, be named
 after its Label, and have no template placeholder left. There must be one rendered file
-per template in scripts/. Exit 1 lists every problem found.
+per template in src/tools/jobs/. Exit 1 lists every problem found.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-TEMPLATES = Path(__file__).resolve().parent
+TEMPLATES = Path(__file__).resolve().parent / "jobs"
 PLACEHOLDERS = ("__REPO__", "__HOME__")
 SCHEDULE_KEYS = ("StartCalendarInterval", "StartInterval", "RunAtLoad", "WatchPaths")
 

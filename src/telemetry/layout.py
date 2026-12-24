@@ -10,7 +10,7 @@ banner removed. It is made again whenever the layout changes, so an edit to the 
 file reaches the local page on the next run. A hand edit to the local page outside a
 region does not survive that; edit the layout.
 
-This module imports nothing from the rest of the package: `scripts/make_demo.py` uses it
+This module imports nothing from the rest of the package: `src/tools/make_demo.py` uses it
 before the environment the session parser reads is set.
 """
 
@@ -30,7 +30,7 @@ SAMPLE_BANNER = (
     '<div id="sample-banner" style="background:#fff3cd;color:#5c4400;padding:10px 16px;'
     'font:600 14px system-ui;text-align:center;border-bottom:1px solid #e6d28a">'
     "Sample data. Every session and repo on this page is made up by "
-    "<code>scripts/make_demo.py</code>; the layout and the calculations are the real ones."
+    "<code>src/tools/make_demo.py</code>; the layout and the calculations are the real ones."
     "</div>"
 )
 

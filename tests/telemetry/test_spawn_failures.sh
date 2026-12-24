@@ -8,7 +8,7 @@
 # Run: bash tests/telemetry/test_spawn_failures.sh
 set -uo pipefail
 
-SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/scripts/telemetry-cron.sh"
+SCRIPT="$(cd "$(dirname "$0")/../.." && pwd)/src/tools/jobs/telemetry-cron.sh"
 TODAY="$(date '+%Y-%m-%d')"
 PASS=0
 FAIL=0
@@ -126,12 +126,14 @@ check "odd report name: evidence names the report" '2026-01-01-retro-"R1.md' "$(
 rm -rf "${TMP}"
 
 # Every unattended spawn carries its bounds (#190): a turn cap, a spend cap, and no
-# tool that commits, pushes, opens a PR or reaches the network.
+# tool that commits, pushes, opens a PR or reaches the network, and no tool or MCP
+# server beyond the list the loop skills use.
 setup
 stub_claude "${TMP}/bin/claude" "printf '%s\\n' \"\$@\" > '${TMP}/argv'; echo proposals > '${OUTPUT}'"
 tick
 argv_has() { grep -qxF -- "$1" "${TMP}/argv" 2>/dev/null && echo yes || echo no; }
-for flag in --max-turns --max-budget-usd --disallowedTools \
+for flag in --max-turns --max-budget-usd --tools "Read,Grep,Glob,Edit,Write,Bash,Skill" \
+    --strict-mcp-config --disallowedTools \
     "Bash(git commit:*)" "Bash(git push:*)" "Bash(git -C * commit*)" "Bash(git -C * push*)" \
     "Bash(gh pr create:*)" "Bash(gh pr merge:*)" "Bash(curl:*)" WebFetch; do
     check "spawn argv carries ${flag}" yes "$(argv_has "${flag}")"

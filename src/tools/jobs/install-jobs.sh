@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Install the launchd jobs for this clone.
 #
-# The plists in scripts/ are templates: __REPO__ stands for this repo's path and
+# The plists beside this script are templates: __REPO__ stands for this repo's path and
 # __HOME__ for the home directory. This script fills both in, writes the result to
 # ~/Library/LaunchAgents and reloads each job.
 #
-# Usage: scripts/install-jobs.sh [--dest DIR] [--no-load]
+# Usage: src/tools/jobs/install-jobs.sh [--dest DIR] [--no-load]
 #   --dest DIR   write the plists to DIR instead of ~/Library/LaunchAgents
 #   --no-load    write the files only; do not call launchctl
 set -euo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 DEST="${HOME}/Library/LaunchAgents"
 LOAD=1
 
@@ -24,7 +24,7 @@ done
 
 mkdir -p "${DEST}" "${REPO}/logs"
 
-for template in "${REPO}"/scripts/*.plist; do
+for template in "${REPO}"/src/tools/jobs/*.plist; do
     name="$(basename "${template}")"
     target="${DEST}/${name}"
     sed -e "s|__REPO__|${REPO}|g" -e "s|__HOME__|${HOME}|g" "${template}" > "${target}"

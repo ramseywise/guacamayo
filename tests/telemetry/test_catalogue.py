@@ -315,7 +315,13 @@ def test_the_scope_line_counts_every_work_session_once(tmp_path: Path) -> None:
             _session("s1", "2026-07-01", session_repos=json.dumps({"a": 5})),
             _session("s2", "2026-09-01", session_repos=json.dumps({"p": 5})),
             _session("s3", "2026-09-02"),
-            _session("m1", "2026-09-02", is_meta=True, session_repos=json.dumps({"a": 5})),
+            _session(
+                "m1",
+                "2026-09-02",
+                is_meta=True,
+                session_repos=json.dumps({"a": 5}),
+                skill_runs=json.dumps({"proto-review": {"user": 0, "model": 1}}),
+            ),
         ],
     )
 
@@ -323,7 +329,10 @@ def test_the_scope_line_counts_every_work_session_once(tmp_path: Path) -> None:
 
     assert "3 work sessions from 2026-07-01 to 2026-09-02 across 2 registered repos" in line
     assert "2 in the last 30 days" in line
-    assert "1 with no edits (0 of them ran a skill), 0 with config-only edits" in line
+    assert (
+        "1 with no edits (1 of them ran a skill, 1 a scope, plan, build or review skill), "
+        "0 with config-only edits"
+    ) in line
     assert "a 1 (0)" in line
     assert "private repo 1 (1)" in line
     assert "Other (no registered repo) 1 (1)" in line

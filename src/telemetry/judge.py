@@ -11,7 +11,7 @@ order and the two readings are averaged, and counting and thresholds stay in cod
 Backends:
 
 - `HaikuCliJudge` runs the `claude` CLI with `--model haiku` and no tools, on the plan
-  (the API key is dropped, as in `scripts/telemetry-cron.sh`). Its probabilities are the
+  (the API key is dropped, as in `src/tools/jobs/telemetry-cron.sh`). Its probabilities are the
   model's own stated numbers, not token probabilities, so treat them as a ranking and
   check them against decided cases before trusting a threshold.
 - `JevJudge` posts to Jev, which returns measured probabilities. It needs
@@ -120,7 +120,7 @@ _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 
 
 def resolve_claude() -> str | None:
-    """The claude binary, found the way `scripts/telemetry-cron.sh` finds it: launchd's
+    """The claude binary, found the way `src/tools/jobs/telemetry-cron.sh` finds it: launchd's
     PATH does not include it."""
     if override := os.environ.get(CLAUDE_BIN_ENV):
         return override if os.access(override, os.X_OK) else None

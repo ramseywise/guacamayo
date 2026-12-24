@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-INSTALLER = REPO_ROOT / "scripts" / "install-jobs.sh"
-TEMPLATES = sorted((REPO_ROOT / "scripts").glob("*.plist"))
+INSTALLER = REPO_ROOT / "src" / "tools" / "jobs" / "install-jobs.sh"
+TEMPLATES = sorted((REPO_ROOT / "src" / "tools" / "jobs").glob("*.plist"))
 JOBS = [
     "com.wiseer.eval-runner.plist",
     "com.wiseer.guacamayo.board.plist",
@@ -116,7 +116,7 @@ def test_installer_rejects_unknown_arguments() -> None:
     assert result.returncode == 2
 
 
-CHECKER = REPO_ROOT / "scripts" / "check_job_files.py"
+CHECKER = REPO_ROOT / "src" / "tools" / "check_job_files.py"
 
 
 def _check(rendered: Path) -> subprocess.CompletedProcess[str]:

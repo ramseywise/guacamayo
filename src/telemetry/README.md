@@ -19,7 +19,7 @@ uv run telemetry --consistency  # cross-check derived values against the store
 
 ## Scheduled jobs (launchd)
 
-Four agents, installed by `scripts/install-jobs.sh`. launchd rather than crontab because cron silently skips
+Four agents, installed by `src/tools/jobs/install-jobs.sh`. launchd rather than crontab because cron silently skips
 windows while the Mac sleeps; launchd re-fires on wake.
 
 | Job | Schedule | Runs | Writes |
@@ -27,7 +27,7 @@ windows while the Mac sleeps; launchd re-fires on wake.
 | `com.wiseer.guacamayo.telemetry` | daily 09:00 | `uv run telemetry --facts` | `sessions.db`, `logs/telemetry-facts.log` |
 | `com.wiseer.guacamayo.board` | every 10 min | `uv run telemetry --board` | `.sounding/telemetry/board.json`, `logs/board-launchd.log` |
 | `com.wiseer.guacamayo.sweep` | Mon 08:00 | `uv run telemetry --sweep` | `.sounding/sweeps/`, `logs/sweep-launchd.log` |
-| `com.wiseer.eval-runner` | Mon 10:00 | `scripts/eval-runner.sh` | `.sounding/eval-results.jsonl`, `logs/eval-runner.log` |
+| `com.wiseer.eval-runner` | Mon 10:00 | `src/tools/jobs/eval-runner.sh` | `.sounding/eval-results.jsonl`, `logs/eval-runner.log` |
 
 The **facts job** matters for data durability: session JSONL in `~/.claude/projects/`
 rotates on a platform-managed schedule (window unknown — the oldest surviving transcript as
@@ -41,7 +41,7 @@ and evidence. `/meta-wake` renders them as one accept/reject batch; decisions ap
 that defaults **off**.
 
 ```bash
-scripts/install-jobs.sh                      # fills in this clone's path, then loads all four
+src/tools/jobs/install-jobs.sh                      # fills in this clone's path, then loads all four
 launchctl start com.wiseer.guacamayo.board   # run immediately
 ```
 

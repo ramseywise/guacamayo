@@ -1,6 +1,6 @@
 """Check the age of every commit-pinned `uses:` line in the GitHub workflows.
 
-Usage: python3 scripts/check_ci_pins.py [--today YYYY-MM-DD] [WORKFLOWS_DIR]
+Usage: python3 src/tools/check_ci_pins.py [--today YYYY-MM-DD] [WORKFLOWS_DIR]
 
 A workflow or action pinned to a commit cannot change under this repo unreviewed, and
 nothing moves it forward either: the pin on the shared Python CI workflow was seven weeks
@@ -22,7 +22,7 @@ import re
 import sys
 from pathlib import Path
 
-WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 WARN_DAYS = 90
 FAIL_DAYS = 180
 

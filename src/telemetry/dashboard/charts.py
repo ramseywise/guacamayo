@@ -105,8 +105,12 @@ def _svg_line(
     height: int = 160,
     unit: str = "count",
     experiments: list[Experiment] | None = None,
+    changes: list[tuple[str, str]] | None = None,
 ) -> str:
     """A minimal 2px trend line with y-axis labels and x-axis month ticks.
+
+    `changes` is a list of (date, label): each draws a labelled vertical line where the
+    metric's definition changed, so a step there is not read as a change in behaviour.
 
     `experiments` (LIB-59) draws one dated vertical annotation line per mapped
     ledger experiment that falls within the plotted date range -- see
@@ -165,6 +169,7 @@ def _svg_line(
         )
 
     annotations = _render_annotations(points, experiments, _x, plot_h) if experiments else ""
+    annotations += _render_changes(points, changes or [], _x, plot_h, width)
 
     return (
         f'<svg viewBox="0 0 {width} {height}" role="img" preserveAspectRatio="none">'
@@ -212,6 +217,37 @@ def _render_annotations(
             f'<line x1="{x:.1f}" y1="0" x2="{x:.1f}" y2="{plot_h:.1f}" '
             f'stroke="{_ANNOTATION_COLOR}" stroke-width="1.5" stroke-dasharray="3,2" '
             f'class="annotation-line"><title>{title}</title></line>'
+        )
+    return marks
+
+
+def _render_changes(
+    points: list[Point],
+    changes: list[tuple[str, str]],
+    x_of: Callable[[int], float],
+    plot_h: float,
+    width: float,
+) -> str:
+    """One labelled vertical line per definition change inside the plotted range.
+
+    Unlike an experiment annotation the label is printed, not left to a tooltip: a reader
+    who misses it compares two different measurements.
+    """
+    marks = ""
+    for day, label in changes:
+        if not points or not (points[0].date <= day <= points[-1].date):
+            continue
+        x = _annotation_x(points, day, x_of)
+        if x is None:
+            continue
+        left = x > width * 0.6
+        text_x, anchor = (x - 4, "end") if left else (x + 4, "start")
+        marks += (
+            f'<line x1="{x:.1f}" y1="0" x2="{x:.1f}" y2="{plot_h:.1f}" stroke="var(--text-2)" '
+            f'stroke-width="1" stroke-dasharray="2,3" class="definition-change">'
+            f"<title>{html.escape(f'{day}: {label}')}</title></line>"
+            f'<text x="{text_x:.1f}" y="9" text-anchor="{anchor}" font-size="9" '
+            f'fill="var(--text-2)">{html.escape(label)}</text>'
         )
     return marks
 

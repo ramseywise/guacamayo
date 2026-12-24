@@ -98,7 +98,7 @@ jq '{collected_at, stages: (.stages | map_values(del(.last_spawn))), proposals, 
 - **`stages.insights.overdue`, `stages.feedback.overdue` or `stages.retro.overdue` is true**: the scheduler should have
   run that stage and did not. Surface it under **Needs your input** with the stage's
   `last_spawn` (`outcome` and `reason`): a `failed` row names the cause, and no row at all means
-  the launchd job is not loaded (`launchctl list | grep guacamayo`, then `scripts/install-jobs.sh`).
+  the launchd job is not loaded (`launchctl list | grep guacamayo`, then `src/tools/jobs/install-jobs.sh`).
 - **`stages.feedback.last` is null**: report `feedback: never run`. The retro job runs feedback
   unattended when the insights log is newer than the last run, so `next_due` is null while it
   is up to date. Its verdicts are advice; report its `age_days` otherwise.

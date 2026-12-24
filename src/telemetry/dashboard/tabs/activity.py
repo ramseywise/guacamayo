@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from telemetry.catalogue import (
+    AGENT,
     NO_STAGE,
     OTHER,
     SKILL,
@@ -370,6 +371,46 @@ def _stage_table(rows: list[dict[str, Any]], entries: tuple[Entry, ...], since: 
     )
 
 
+def _agent_stage_table(
+    rows: list[dict[str, Any]], entries: tuple[Entry, ...], since: str | None
+) -> str:
+    """Agent spawns by pipeline stage: one row per agent a public registered repo defines."""
+    declared = {
+        name: next((d for d in defs if not d.private), None)
+        for name, defs in owners(entries, AGENT).items()
+    }
+    order = {stage: n for n, stage in enumerate((*STAGES, NO_STAGE))}
+    shown, left_out = [], 0
+    for name, used in agent_usage(rows, since).items():
+        entry = declared.get(name)
+        if entry is None:
+            left_out += used.runs
+            continue
+        shown.append((entry.stage or stage_of(name), name, used))
+    if not shown and not left_out:
+        return '<p class="empty">No agent was started in this window.</p>'
+    body = ""
+    for stage, name, used in sorted(shown, key=lambda r: (order.get(r[0], len(order)), -r[2].runs)):
+        cost = _fmt_value(used.cost, "cost") if used.cost else "not attributed"
+        body += (
+            f"<tr><td>{html.escape(stage)}</td><td><code>{html.escape(name)}</code></td>"
+            f"<td>{used.runs:,}</td><td>{cost}</td><td>{html.escape(used.last)}</td></tr>"
+        )
+    note = (
+        f"{_FOOT}{left_out:,} starts of agents no public registered repo defines "
+        "(built-in agents among them) are left out.</p>"
+        if left_out
+        else ""
+    )
+    if not shown:
+        return f'<p class="empty">No agent from a public repo was started in this window.</p>{note}'
+    return (
+        '<div class="table-view"><table><thead><tr><th>Stage</th><th>Agent</th>'
+        "<th>Starts</th><th>Cost</th><th>Last start</th></tr></thead>"
+        f"<tbody>{body}</tbody></table></div>{note}"
+    )
+
+
 def render_skill_stages_region(
     store: Path, entries: tuple[Entry, ...] | None = None, repos: tuple[Repo, ...] | None = None
 ) -> str:
@@ -394,10 +435,12 @@ def render_skill_stages_region(
         hidden = "" if default else ' style="display:none"'
         panels += (
             f'<div class="win-panel" data-win="{key}"{hidden}>'
-            f"{_stage_table(rows, entries, _since(newest, days))}</div>"
+            f"{_stage_table(rows, entries, _since(newest, days))}"
+            '<div class="card-title" style="margin-top:14px">Agents by stage</div>'
+            f"{_agent_stage_table(rows, entries, _since(newest, days))}</div>"
         )
     return (
-        '<div class="card"><div class="card-title">Skills by stage and family</div>'
+        '<div class="card"><div class="card-title">Skills and agents by stage</div>'
         '<p class="card-note">Each skill run is placed in a pipeline stage and a family. '
         "A <code>stage:</code> or <code>family:</code> line in the skill's frontmatter wins "
         f"({declared} skills declare a stage); otherwise the stage comes from the name "
@@ -411,7 +454,9 @@ def render_skill_stages_region(
         f"of a skill, typed or started by the model, from {SKILL_RUNS_SINCE}; before that "
         "date only typed slash commands were recorded, so earlier counts are low. Cost is "
         "the cost of the typed runs alone. Review findings are not recorded per skill run "
-        "and have no column.</p>"
+        "and have no column. An agent's stage comes from its file the same way; its cost "
+        "is what its own transcripts record, which older ones do not attribute to an "
+        "agent.</p>"
         f'<div class="win-toggle" role="group" aria-label="Time window">{buttons}</div>'
         f"{panels}</div>"
     )

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# scripts/check_tracked_private.sh — fail if a local-only file is tracked.
+# src/tools/check_tracked_private.sh — fail if a local-only file is tracked.
 #
 # This is a PUBLIC repo. The pre-commit hooks no-sounding-staged and no-dotenv-staged
 # stop these files at commit time, but only on a machine where `pre-commit install`
 # ran and only without --no-verify. CI runs this over the tracked tree, so a file that
 # got past the hook fails the build. Keep the patterns the same as the hooks'.
 #
-# Usage: scripts/check_tracked_private.sh [REPO_DIR]
+# Usage: src/tools/check_tracked_private.sh [REPO_DIR]
 set -uo pipefail
 
-cd "${1:-$(dirname "$0")/..}" || exit 2
+cd "${1:-$(dirname "$0")/../..}" || exit 2
 if ! tracked="$(git ls-files)"; then
     echo "check_tracked_private: git ls-files failed" >&2
     exit 2

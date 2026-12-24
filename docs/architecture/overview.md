@@ -95,8 +95,8 @@ registry and how to add a dimension are in `src/review/README.md`.
 
 ## Scheduled jobs
 
-Four launchd agents in `scripts/`, committed as templates and installed for a clone by
-`scripts/install-jobs.sh`. `telemetry-cron.sh` is the single entry point for the
+Four launchd agents in `src/tools/jobs/`, committed as templates and installed for a clone by
+`src/tools/jobs/install-jobs.sh`. `telemetry-cron.sh` is the single entry point for the
 telemetry jobs.
 
 | Job | Schedule | Does |
@@ -104,7 +104,7 @@ telemetry jobs.
 | `com.wiseer.guacamayo.telemetry` | daily 09:00 | `telemetry --facts`, then spawns insights and retro when due |
 | `com.wiseer.guacamayo.board` | every 10 min | `telemetry --board` and the proposal evaluator |
 | `com.wiseer.guacamayo.sweep` | Mondays 08:00 | `telemetry --sweep` across `repos.toml` |
-| `com.wiseer.eval-runner` | Mondays 10:00 | `scripts/eval-runner.sh` |
+| `com.wiseer.eval-runner` | Mondays 10:00 | `src/tools/jobs/eval-runner.sh` |
 
 A job counts as done only if it exited 0 and its output changed. Failures are written to
 `actions.jsonl` as `failed` rows and shown on the Loop Health tab.

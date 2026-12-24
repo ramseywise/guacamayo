@@ -23,11 +23,11 @@
 #
 # Scheduling is launchd, not crontab — cron does not fire while the Mac is asleep
 # and silently skips the window; launchd re-fires on wake. See
-# scripts/com.wiseer.guacamayo.telemetry.plist and
-# scripts/com.wiseer.guacamayo.board.plist,
-# scripts/com.wiseer.guacamayo.retro.plist and
-# scripts/com.wiseer.guacamayo.sweep.plist (Ramsey loads them with
-# scripts/install-jobs.sh).
+# src/tools/jobs/com.wiseer.guacamayo.telemetry.plist and
+# src/tools/jobs/com.wiseer.guacamayo.board.plist,
+# src/tools/jobs/com.wiseer.guacamayo.retro.plist and
+# src/tools/jobs/com.wiseer.guacamayo.sweep.plist (Ramsey loads them with
+# src/tools/jobs/install-jobs.sh).
 #
 # An unattended skill run happens at most once a day. It counts only if its output
 # file changed; anything else is a `failed` row in actions.jsonl. facts, board and
@@ -40,9 +40,9 @@ set -euo pipefail
 
 MODE="${1:-facts}"
 
-# Repo root is one level up from scripts/.
+# Repo root is three levels up from src/tools/jobs/.
 # TELEMETRY_CRON_REPO_DIR may override for testing (normally absent).
-REPO_DIR="${TELEMETRY_CRON_REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+REPO_DIR="${TELEMETRY_CRON_REPO_DIR:-$(cd "$(dirname "$0")/../../.." && pwd)}"
 
 # One log per mode, same convention as librarian even with a single mode today —
 # a shared log file is how a daily failure gets buried (librarian #60).
@@ -172,6 +172,13 @@ SPAWN_TIMEOUT_SECS="${TELEMETRY_SPAWN_TIMEOUT_SECS:-3600}"
 # reaches the network. A spawn that hits a cap exits non-zero and is recorded `failed`.
 SPAWN_MAX_TURNS="${TELEMETRY_SPAWN_MAX_TURNS:-150}"
 SPAWN_MAX_BUDGET_USD="${TELEMETRY_SPAWN_MAX_BUDGET_USD:-10}"
+# The tools a spawn has at all (#190). The three loop skills declare Read, Grep, Glob,
+# Bash, Edit and Write; Skill lets one load. Nothing else exists for the spawn: no
+# Agent, no web tool, and (--strict-mcp-config) no MCP server or account connector, so
+# transcript text a spawn reads cannot steer it into mail, a drive or another agent.
+# --disallowedTools then narrows Bash. Checked live on 2026-12-24 (CLI 2.1.358): a
+# skill whose own `allowed-tools` names a denied command does not get it back.
+SPAWN_TOOLS="${TELEMETRY_SPAWN_TOOLS:-Read,Grep,Glob,Edit,Write,Bash,Skill}"
 SPAWN_DISALLOWED_TOOLS=(
     "Bash(git commit:*)" "Bash(git push:*)" "Bash(git -C * commit*)" "Bash(git -C * push*)"
     "Bash(gh pr create:*)" "Bash(gh pr merge:*)" "Bash(gh issue create:*)" "Bash(gh api:*)"
@@ -255,6 +262,7 @@ run_skill() {
     env -u ANTHROPIC_API_KEY perl -e 'alarm shift; exec @ARGV or exit 127' "${SPAWN_TIMEOUT_SECS}" \
         "${bin}" -p "${prompt}" --model sonnet \
         --max-turns "${SPAWN_MAX_TURNS}" --max-budget-usd "${SPAWN_MAX_BUDGET_USD}" \
+        --tools "${SPAWN_TOOLS}" --strict-mcp-config \
         --disallowedTools "${SPAWN_DISALLOWED_TOOLS[@]}" \
         < /dev/null >> "${LOG_FILE}" 2>&1 || code=$?
     if [ "${code}" -ne 0 ]; then

@@ -1,5 +1,6 @@
 ---
 name: build-scout
+stage: Build
 description: Build pipeline agent — executes one stage of the build loop (execute/review/fix) per invocation. Dispatched by /workflow-build. Read files before editing them.
 tools: Read, Grep, Glob, Bash, Edit, Write
 model: sonnet

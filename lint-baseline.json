@@ -1,5 +1,5 @@
 {
-  "note": "Hits that existed when the gate was added. Shrinks only; see scripts/lint_gate.py.",
+  "note": "Hits that existed when the gate was added. Shrinks only; see src/tools/lint_gate.py.",
   "rules": [
     "C901",
     "PLR0915",

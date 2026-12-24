@@ -12,7 +12,7 @@
          Monday 10:00 — after cartographer.cron (09:30) so logs don't collide. -->
     <key>ProgramArguments</key>
     <array>
-        <string>__REPO__/scripts/eval-runner.sh</string>
+        <string>__REPO__/src/tools/jobs/eval-runner.sh</string>
     </array>
 
     <key>WorkingDirectory</key>
@@ -46,7 +46,7 @@
 </plist>
 <!-- INSTALL (Ramsey's step — not done by the agent):
      mkdir -p ~/workspace/guacamayo/logs
-     scripts/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
+     src/tools/jobs/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
 
      To run immediately after install:
      launchctl start com.wiseer.eval-runner

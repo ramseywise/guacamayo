@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from telemetry.catalogue import (
+    AGENT,
     NO_STAGE,
     SKILL,
     Entry,
@@ -295,6 +296,35 @@ def test_a_stage_row_with_few_runs_shows_its_count_only(tmp_path: Path) -> None:
 
 def test_the_stage_region_says_so_when_there_are_no_sessions(tmp_path: Path) -> None:
     assert "No session data yet." in render_skill_stages_region(_store(tmp_path, []), ())
+
+
+def test_agents_are_listed_by_stage_and_an_undefined_one_is_only_counted(tmp_path: Path) -> None:
+    entries = (
+        Entry("review", AGENT, "a", False, "Review"),
+        Entry("research-scout", AGENT, "a", False, "Scope"),
+        Entry("secret-agent", AGENT, "b", True, "Build"),
+    )
+    spawns = [{"type": "review"}, {"type": "review"}, {"type": "research-scout"}]
+    spawns += [{"type": "secret-agent"}, {"type": "Explore"}]
+    rows = [
+        _session(
+            "s1",
+            agent_spawns=json.dumps(spawns),
+            subagent_costs=json.dumps({"by_agent": {"review": {"cost": 3.0}}}),
+        )
+    ]
+
+    out = render_skill_stages_region(_store(tmp_path, rows), entries)
+    panel = out.split('class="win-panel" data-win="all" style="display:none">')[1]
+
+    assert "<td>Review</td><td><code>review</code></td><td>2</td>" in panel
+    assert (
+        "<td>Scope</td><td><code>research-scout</code></td><td>1</td><td>not attributed</td>"
+        in panel
+    )
+    assert panel.index("research-scout") < panel.index("<code>review</code>")
+    assert "2 starts of agents no public registered repo defines" in panel
+    assert "secret-agent" not in out and "Explore" not in out
 
 
 # --- Retro tab ---------------------------------------------------------------

@@ -1,7 +1,7 @@
 #!/bin/bash
 # eval-runner.sh — Cron-based skill eval runner for guacamayo.
 #
-# PLACEMENT: guacamayo/scripts/ (not librarian or ~/.claude — both mid-flight on other
+# PLACEMENT: guacamayo/src/tools/jobs/ (not librarian or ~/.claude — both mid-flight on other
 # branches at time of authoring; GUA-49 placement note).
 #
 # WHAT IT DOES
@@ -34,11 +34,11 @@
 #     notes       string  Human-readable reason — what matched/failed, or skip reason
 #
 # INVOCATION
-#   ./scripts/eval-runner.sh              # run all runnable evals
-#   ./scripts/eval-runner.sh --dry-run   # print what would run, no output written
+#   ./src/tools/jobs/eval-runner.sh              # run all runnable evals
+#   ./src/tools/jobs/eval-runner.sh --dry-run   # print what would run, no output written
 #
-# INSTALL (launchd — see scripts/com.wiseer.eval-runner.plist):
-#   cp scripts/com.wiseer.eval-runner.plist ~/Library/LaunchAgents/
+# INSTALL (launchd — see src/tools/jobs/com.wiseer.eval-runner.plist):
+#   cp src/tools/jobs/com.wiseer.eval-runner.plist ~/Library/LaunchAgents/
 #   launchctl load ~/Library/LaunchAgents/com.wiseer.eval-runner.plist
 #
 # DEPENDENCIES: bash 3.2+, jq (homebrew), find, date (macOS BSD)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
-    "check_md_links", REPO / "scripts" / "check_md_links.py"
+    "check_md_links", REPO / "src" / "tools" / "check_md_links.py"
 )
 assert _spec and _spec.loader
 links = importlib.util.module_from_spec(_spec)

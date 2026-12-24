@@ -451,7 +451,7 @@ def _facts_parser(repo_root: Path) -> argparse.ArgumentParser:
     p.add_argument(
         "--eval-results",
         default=str(repo_root / ".sounding" / "eval-results.jsonl"),
-        help="Skill eval results JSONL (written by scripts/eval-runner.sh) for the eval tab",
+        help="Skill eval results JSONL (written by src/tools/jobs/eval-runner.sh) for the eval tab",
     )
     p.add_argument(
         "--ledger",
@@ -694,7 +694,7 @@ def _run_facts() -> None:
 
 def _facts_pipeline(repo_root: Path, argv: list[str] | None) -> None:
     """The facts run against a given root. Every default path hangs off `repo_root`,
-    so `scripts/make_demo.py` can run the whole pipeline inside a sandbox folder.
+    so `src/tools/make_demo.py` can run the whole pipeline inside a sandbox folder.
     `argv` of None means the process command line."""
     args = _facts_parser(repo_root).parse_args(argv)
 

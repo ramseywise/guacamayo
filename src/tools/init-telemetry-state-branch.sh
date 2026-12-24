@@ -7,7 +7,7 @@
 #
 # Usage:
 #   cd ~/workspace/guacamayo
-#   bash scripts/init-telemetry-state-branch.sh
+#   bash src/tools/init-telemetry-state-branch.sh
 #
 # After this script exits, push the branch:
 #   git push origin telemetry-state
@@ -24,7 +24,7 @@
 set -euo pipefail
 
 BRANCH="telemetry-state"
-REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "${REPO_DIR}"
 
 if git rev-parse --verify --quiet "${BRANCH}" > /dev/null 2>&1; then

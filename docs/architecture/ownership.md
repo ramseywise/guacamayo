@@ -32,7 +32,7 @@ only what the "what the page takes" table below allows.
 | `.sounding/telemetry` | guacamayo | telemetry CLI, hooks, `telemetry-cron.sh`, `/meta-wake`, `/meta-feedback` | Private |
 | `.sounding/insights` | guacamayo | `/meta-insights`, `/meta-retro` | Private |
 | `.sounding/tooling-ledger.md` | guacamayo | `/track`, `/meta-retro` | Private |
-| `.sounding/eval-results.jsonl` | guacamayo | `scripts/eval-runner.sh` | Private |
+| `.sounding/eval-results.jsonl` | guacamayo | `src/tools/jobs/eval-runner.sh` | Private |
 | `.sounding/sweeps` | guacamayo | `telemetry --sweep` | Private |
 | `.claude/docs/review-findings.jsonl` | guacamayo | `review-cli` | Private |
 | `.claude/docs/plans` | guacamayo | workflow skills | Private |
