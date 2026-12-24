@@ -471,3 +471,182 @@ def test_stale_merged_branches() -> None:
         ]
     )
     assert signals.resolve("stale-merged-branches", src_clean) == 0.0
+
+
+# --- signals registered 2026-12-24 (#187) -----------------------------------
+
+
+def test_bash_antipatterns_mean_is_not_the_median() -> None:
+    """One long session carries the total: the median is 0, the mean is not."""
+    src = SignalSources(
+        sessions=[
+            _session(bash_antipatterns=0),
+            _session(bash_antipatterns=0),
+            _session(bash_antipatterns=90),
+            _session(bash_antipatterns=None),  # not parsed: left out, not a zero
+        ]
+    )
+    assert signals.resolve("bash-antipatterns", src) == 0.0
+    assert signals.resolve("bash-antipatterns-mean", src) == 30.0
+
+
+def test_bash_antipatterns_mean_none_without_data() -> None:
+    assert signals.resolve("bash-antipatterns-mean", SignalSources(sessions=[_session()])) is None
+
+
+def test_file_not_found_per_100_tool_calls_divides_by_calls() -> None:
+    """A session with tool calls and no errors adds to the calls, not to the errors."""
+    src = SignalSources(
+        sessions=[
+            _session(
+                tool_counts=json.dumps({"Read": 150, "Bash": 50}),
+                tool_errors=json.dumps({"file_not_found": 3, "command_failed": 9}),
+            ),
+            _session(tool_counts=json.dumps({"Read": 200}), tool_errors=""),
+            # no tool counts: cannot be a denominator, so its errors are left out too
+            _session(tool_counts=None, tool_errors=json.dumps({"file_not_found": 50})),
+        ]
+    )
+    assert signals.resolve("file-not-found-per-100-tool-calls", src) == 0.75
+
+
+def test_file_not_found_per_100_tool_calls_none_without_tool_counts() -> None:
+    src = SignalSources(sessions=[_session(tool_errors=json.dumps({"file_not_found": 2}))])
+    assert signals.resolve("file-not-found-per-100-tool-calls", src) is None
+
+
+def test_file_not_found_per_100_tool_calls_zero_is_a_real_zero() -> None:
+    src = SignalSources(sessions=[_session(tool_counts=json.dumps({"Read": 10}))])
+    assert signals.resolve("file-not-found-per-100-tool-calls", src) == 0.0
+
+
+def _agent_file(directory: Path, name: str, frontmatter: str) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{name}.md").write_text(f"---\nname: {name}\n{frontmatter}---\n\nmodel: opus\n")
+
+
+def _spawns(project: Path, *spawns: tuple[str, str | None]) -> dict[str, Any]:
+    return _session(
+        project=str(project),
+        agent_spawns=json.dumps([{"type": t, "model": m} for t, m in spawns]),
+    )
+
+
+def test_agent_calls_on_session_default_reads_call_then_agent_file(tmp_path: Path) -> None:
+    """A model on the call or in the agent file is a choice; anything else is the default."""
+    repo = tmp_path / "repo"
+    home = tmp_path / "home"
+    _agent_file(repo / ".claude" / "agents", "reader", "model: haiku\n")
+    _agent_file(repo / ".claude" / "agents", "inheritor", "model: inherit\n")
+    # `model:` appears in this file's body only, which is not a pin
+    _agent_file(repo / ".claude" / "agents", "unpinned", "")
+    _agent_file(home / ".claude" / "agents", "global-agent", 'model: "sonnet"\n')
+    src = SignalSources(
+        sessions=[
+            _spawns(
+                repo,
+                ("reader", None),  # pinned by the repo's agent file
+                ("global-agent", None),  # pinned by the user's agent file
+                ("general-purpose", "haiku"),  # set on the call
+                ("general-purpose", None),  # default
+                ("inheritor", None),  # default: inherit names the session model
+                ("unpinned", None),  # default
+                ("plugin:agent", None),  # default: never looked up as a file
+                ("fork", None),  # left out: no choice to make
+            ),
+        ],
+        home=home,
+    )
+    # 7 resolved calls, 4 on the default
+    assert signals.resolve("agent-calls-on-session-default", src) == 57.1
+
+
+def test_agent_calls_on_session_default_leaves_out_calls_it_cannot_resolve(
+    tmp_path: Path,
+) -> None:
+    """With the project gone, only a call that names its model can be judged."""
+    gone = tmp_path / "deleted-repo"
+    src = SignalSources(sessions=[_spawns(gone, ("reader", None), ("reader", "haiku"))])
+    assert signals.resolve("agent-calls-on-session-default", src) == 0.0
+
+    unresolved = SignalSources(sessions=[_spawns(gone, ("reader", None))])
+    assert signals.resolve("agent-calls-on-session-default", unresolved) is None
+
+
+def test_agent_calls_on_session_default_none_without_spawns(tmp_path: Path) -> None:
+    src = SignalSources(
+        sessions=[
+            _session(agent_spawns=None),
+            _session(agent_spawns="[]"),
+            _session(agent_spawns="not json"),
+            _spawns(tmp_path, ("fork", None)),
+        ]
+    )
+    assert signals.resolve("agent-calls-on-session-default", src) is None
+
+
+def test_heavy_sessions_without_todowrite_is_a_rate() -> None:
+    src = SignalSources(
+        sessions=[
+            _session(tool_counts=json.dumps({"Bash": 120})),
+            _session(tool_counts=json.dumps({"Bash": 120})),
+            _session(tool_counts=json.dumps({"Bash": 120, "TodoWrite": 3})),
+            _session(tool_counts=json.dumps({"Bash": 100, "TodoWrite": 1})),
+            _session(tool_counts=json.dumps({"Bash": 5})),  # light: ignored
+        ]
+    )
+    assert signals.resolve("heavy-sessions-without-todowrite", src) == 50.0
+
+
+def test_heavy_sessions_without_todowrite_none_when_the_tool_is_never_called() -> None:
+    """No TodoWrite call anywhere: the tool may be gone, so this is no data, not 100%."""
+    src = SignalSources(
+        sessions=[
+            _session(tool_counts=json.dumps({"Bash": 120})),
+            _session(tool_counts=json.dumps({"Read": 300})),
+        ]
+    )
+    assert signals.resolve("heavy-sessions-without-todowrite", src) is None
+    # the older count cannot tell the difference
+    assert signals.resolve("todowrite-in-heavy-sessions", src) == 2.0
+
+
+def test_heavy_sessions_without_todowrite_counts_a_light_session_as_proof_of_the_tool() -> None:
+    src = SignalSources(
+        sessions=[
+            _session(tool_counts=json.dumps({"Bash": 120})),
+            _session(tool_counts=json.dumps({"TodoWrite": 1})),
+        ]
+    )
+    assert signals.resolve("heavy-sessions-without-todowrite", src) == 100.0
+
+
+def test_non_event_action_rows_per_day_counts_declines_over_days_with_rows() -> None:
+    src = SignalSources(
+        actions=[
+            {"ts": "2026-12-20T07:00:00Z", "action": "spawn_retro", "outcome": "declined"},
+            {"ts": "2026-12-20T07:30:00Z", "action": "spawn_retro", "outcome": "declined"},
+            {"ts": "2026-12-20T08:00:00Z", "action": "spawn_insights", "outcome": "acted"},
+            {"ts": "2026-12-22T07:00:00Z", "action": "spawn_retro", "outcome": "failed"},
+            {"action": "spawn_retro", "outcome": "declined"},  # undated: left out
+        ]
+    )
+    assert signals.resolve("non-event-action-rows-per-day", src) == 1.0
+    assert signals.resolve("non-event-action-rows-per-day", src.since("2026-12-20")) == 0.0
+
+
+def test_non_event_action_rows_per_day_none_without_rows() -> None:
+    """An empty log is a stopped scheduler or a missing file, not a clean one."""
+    assert signals.resolve("non-event-action-rows-per-day", SignalSources()) is None
+
+
+def test_every_name_an_active_ledger_row_may_use_is_scorable() -> None:
+    for name in (
+        "bash-antipatterns-mean",
+        "file-not-found-per-100-tool-calls",
+        "agent-calls-on-session-default",
+        "heavy-sessions-without-todowrite",
+        "non-event-action-rows-per-day",
+        "update-ref-coverage-in-galactus-destructive_cmd_guard",
+    ):
+        assert signals.is_scorable(name), name

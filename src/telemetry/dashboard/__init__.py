@@ -193,9 +193,7 @@ from telemetry.dashboard.tabs.experiments import (  # noqa: F401 — moved; re-e
     render_verdict_trajectories_region,
 )
 from telemetry.dashboard.tabs.loop_health import (  # noqa: F401 — moved; re-exported until callers import from there
-    _FEEDBACK_RUN_HEADER,
     _HARNESS_WINDOW_DAYS,
-    _INSIGHTS_DATE,
     _JOB_FINISHED,
     _OUTCOME_PILL,
     _PLANE_LABEL,

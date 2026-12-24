@@ -34,14 +34,26 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 | `/track` | Any session | Adds a typed hypothesis row to `tooling-ledger.md` with a verification metric (`absence:`, `count-drop:`, `presence:`, `ratio:`) |
 | `/portfolio-sweep` | Weekly (launchd) or on demand | Runs `uv run telemetry --sweep` over every repo in `repos.toml` — git/PR state + review of what changed on each default branch — and summarises `.sounding/sweeps/<date>.md`. Report only |
 
-> **Note** (GUA-150, 2026-08-20): The SessionStart cascade edge is live — the nudge
-> reports compacts / grows_due / board staleness / growth count. The cron→insights and
-> cron→retro spawns in `scripts/telemetry-cron.sh` sit behind a lockfile + once-per-day stamp.
+> **Note** (GUA-150, 2026-08-20; loop status added 2026-12-24, #187): `uv run telemetry
+> --loop-status` writes `.sounding/telemetry/loop-status.json`: each loop stage's last run,
+> next due date and `overdue` flag, and the count of undecided retro proposals. The
+> SessionStart nudge, `/meta-wake`, `/meta-grow`, `/meta-dream` and the Loop Health tab read
+> that file or `src/telemetry/loop_status.py`; none derives a stage date itself. The nudge
+> prints the loop line, board staleness and growth count. The cascade counters
+> (`cascade-state.json`) have had no writer since 2026-09-01 and nothing in the loop reads them.
+> The cron→insights spawn (facts job) and the cron→retro spawn (its own daily job,
+> `telemetry-cron.sh retro`) sit behind a lockfile + once-per-day stamp.
 > Until 2026-12-17 every attempt failed (`claude` was not on launchd's PATH) and was logged as
 > `exited 0`. The script now finds the CLI itself, counts a run as done only if its output file
 > changed, and records `failed` rows in `actions.jsonl`, which the Loop Health tab shows. The
-> retro runs when no retro report is newer than 7 days, or the compaction counter says one is due;
+> retro runs when no retro report is newer than 7 days;
 > it is propose-only: it writes `.sounding/insights/<date>-retro-auto.md` and nothing else.
+> **The loop applies one change unattended** (2026-12-24, #187): after `--facts`, the facts job
+> runs `uv run telemetry --graduate` (`src/telemetry/graduation.py`), which moves an active
+> ledger row to `tooling-ledger-log.md` as `verified` once its typed verdict has read
+> `confirmed` on registered signals for 4 days (two insights runs). A row that fails, trends,
+> names an unregistered signal or says its lever is not applied stays put. Each move is a
+> `graduate_ledger_row` row in `actions.jsonl`; `--graduate --dry-run` prints every row's reason.
 
 The dashboard (`docs/dashboard.html`) is the shared artifact connecting all skills — /meta-wake reads it, /meta-grow refreshes it, /meta-dream finalizes it. Seven tabs: **Overview** (system architecture diagram), **Cost & Efficiency**, **Session Health**, **Context Health**, **Loop Health** (pipeline stage liveness — last-fire timestamps for capture/insights/feedback/retro/config + pending hypothesis count; populated by `render_pipeline_health_region()`), **Experiments**, **Retro** (graduation rate). Auto-updates via `uv run telemetry --facts`. Full tab descriptions in `README.md §The Dashboard`.
 
@@ -208,7 +220,7 @@ the cron mode unsets `ANTHROPIC_API_KEY`.
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.
 
-**Signal registry.** `src/telemetry/signals.py` declares 69 signal names (32 `Signal()` entries + 37 `_UNOBSERVABLE`), 30 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
+**Signal registry.** `src/telemetry/signals.py` declares 75 signal names (38 `Signal()` entries + 37 `_UNOBSERVABLE`), 36 registered with resolvers. Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
 
 ---
 

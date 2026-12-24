@@ -28,13 +28,14 @@ The registry has two parts: ``_ENTRIES`` (Signal objects with REGISTERED /
 NEEDS_COLLECTION / UNOBSERVABLE states) and ``_UNOBSERVABLE`` (names that have
 no conceivable event stream). Together they cover every slug an author might
 write. Run ``python -m telemetry.signals`` for the live count; as of 2026-12-17:
-32 ``_ENTRIES`` (30 REGISTERED) + 37 ``_UNOBSERVABLE`` names = 69 declared.
+32 ``_ENTRIES`` (30 REGISTERED) + 37 ``_UNOBSERVABLE`` names = 69 declared; as of
+2026-12-24: 38 ``_ENTRIES`` (36 REGISTERED) + 37 = 75.
 
 Source bundle
 -------------
 Resolvers receive a `SignalSources` bundle rather than only `sessions` rows,
-because the answerable signals live across four stores (session facts, git
-tables, the hook logs, and repo file content). A resolver returns `None` when its
+because the answerable signals live across five stores (session facts, git
+tables, the hook logs, the actions log, and repo file content). A resolver returns `None` when its
 source has no data for the window -- distinct from a genuine zero, so an absence
 claim is never confirmed by silence.
 """
@@ -69,6 +70,7 @@ KIND_GIT = "git"
 KIND_HOOKLOG = "hooklog"
 KIND_FINDINGS = "findings"
 KIND_REPOFILE = "repofile"
+KIND_ACTIONS = "actions"
 
 
 @dataclass
@@ -88,7 +90,11 @@ class SignalSources:
     hook_log: list[dict[str, Any]] = field(default_factory=list)
     hook_pass_log: list[dict[str, Any]] = field(default_factory=list)
     branches: list[dict[str, Any]] = field(default_factory=list)
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    """Rows of `.sounding/telemetry/actions.jsonl`: what the scheduled jobs did."""
     workspace: Path | None = None
+    home: Path | None = None
+    """The user's home, for `~/.claude/agents/`. None means user-level agents are not read."""
 
     def since(self, start: str) -> SignalSources:
         """Only the rows dated after `start` (YYYY-MM-DD).
@@ -113,6 +119,7 @@ class SignalSources:
             findings=after(self.findings, "occurred", "date"),
             hook_log=after(self.hook_log, "ts"),
             hook_pass_log=after(self.hook_pass_log, "ts"),
+            actions=after(self.actions, "ts"),
         )
 
 
@@ -160,6 +167,23 @@ def _output_tokens_p90(src: SignalSources) -> float | None:
     ordered = sorted(values)
     idx = min(round(0.9 * (len(ordered) - 1)), len(ordered) - 1)
     return float(ordered[idx])
+
+
+def _bash_antipatterns_mean(src: SignalSources) -> float | None:
+    """Mean Bash anti-patterns per session (retro R16, successor to the p50 row).
+
+    The median reached 0 while the mean stayed at 25.7 (2026-12-24): more than half the
+    sessions are short and clean, and the long ones carry all of it. A target on the
+    median was met without the total moving.
+    """
+    values = [
+        float(r["bash_antipatterns"])
+        for r in src.sessions
+        if r.get("bash_antipatterns") is not None
+    ]
+    if not values:
+        return None
+    return round(sum(values) / len(values), 1)
 
 
 _EXECUTION_GUARDRAIL_SKILLS = frozenset(
@@ -266,6 +290,146 @@ def _file_not_found_per_100_sessions(src: SignalSources) -> float | None:
     if total is None:
         return None
     return round(100.0 * total / len(sessions), 1)
+
+
+def _tool_calls(row: dict[str, Any]) -> float:
+    """Total tool calls in one session row; 0 when `tool_counts` is absent or unreadable."""
+    try:
+        counts: dict[str, Any] = json.loads(row.get("tool_counts") or "{}")
+    except (TypeError, ValueError):
+        return 0.0
+    if not isinstance(counts, dict):
+        return 0.0
+    return sum(float(v or 0) for v in counts.values() if isinstance(v, int | float))
+
+
+def _file_not_found_per_100_tool_calls(src: SignalSources) -> float | None:
+    """`file_not_found` tool errors per 100 tool calls (retro R15 P6, R16 F5).
+
+    Sessions got longer, so the per-100-sessions rate rose (63.5 to 96.6) with no proof
+    that paths were guessed more often. Tool calls are the opportunities to guess a path.
+    Only sessions that made a tool call count; one with no recorded errors counts as zero
+    errors. None when no session in the window has tool counts.
+    """
+    calls = 0.0
+    errors = 0.0
+    for r in src.sessions:
+        n = _tool_calls(r)
+        if not n:
+            continue
+        calls += n
+        try:
+            kinds: dict[str, Any] = json.loads(r.get("tool_errors") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(kinds, dict):
+            continue
+        errors += sum(float(c or 0) for kind, c in kinds.items() if "file_not_found" in kind)
+    if not calls:
+        return None
+    return round(100.0 * errors / calls, 2)
+
+
+_FRONTMATTER_MODEL = re.compile(r"^model:[ \t]*[\"']?([^\s\"'#]+)", re.MULTILINE)
+
+_NO_MODEL_CHOICE_AGENTS = frozenset({"fork"})
+"""Agent types whose model cannot be set: a fork always runs on the parent's model."""
+
+
+def _agent_file_model(agent_type: str, dirs: list[Path], cache: dict[Path, str | None]) -> bool:
+    """True when an agent file for `agent_type` in `dirs` pins a model in its frontmatter.
+
+    `model: inherit` is not a pin: it names the session's model. A type name that is not
+    a plain file name (a plugin's `plugin:agent`, a path) is never looked up.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", agent_type or ""):
+        return False
+    for directory in dirs:
+        path = directory / f"{agent_type}.md"
+        if path not in cache:
+            model: str | None = None
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+            if text.startswith("---"):
+                m = _FRONTMATTER_MODEL.search(text.split("\n---", 1)[0])
+                model = m.group(1).lower() if m else None
+            cache[path] = model
+        if cache[path] and cache[path] != "inherit":
+            return True
+    return False
+
+
+def _agent_spawns(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """One session's `Agent` calls that had a model to choose: forks are left out."""
+    try:
+        spawns = json.loads(row.get("agent_spawns") or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(spawns, list):
+        return []
+    return [
+        s
+        for s in spawns
+        if isinstance(s, dict) and str(s.get("type") or "") not in _NO_MODEL_CHOICE_AGENTS
+    ]
+
+
+def _agent_calls_on_session_default_pct(src: SignalSources) -> float | None:
+    """Percent of `Agent` calls that ran on the session's model (retro R16 F1).
+
+    Successor to `agent-calls-model-set`, which counts only `model:` on the call and so
+    reads 3% while most calls name a typed agent whose file pins the model. Here a call
+    has a chosen model when it passes `model:`, or when its `subagent_type` has an agent
+    file with `model:` in the frontmatter: the session project's `.claude/agents/`, then
+    `~/.claude/agents/`. Every other call falls back to the session default.
+
+    Two limits. The agent files are read as they are today, so a pin added later counts
+    for earlier calls. A call with no `model:` whose project directory is gone cannot be
+    resolved and is left out of both sides. Forks are left out: their model is not a choice.
+    Reads the `agent_spawns` column; None when no call in the window can be resolved.
+    """
+    cache: dict[Path, str | None] = {}
+    home_dirs = [src.home / ".claude" / "agents"] if src.home else []
+    resolved = 0
+    on_default = 0
+    for r in src.sessions:
+        project = Path(str(r.get("project") or ""))
+        project_known = project.is_absolute() and project.is_dir()
+        dirs = ([project / ".claude" / "agents"] if project_known else []) + home_dirs
+        for spawn in _agent_spawns(r):
+            if spawn.get("model"):
+                resolved += 1
+            elif project_known:
+                resolved += 1
+                if not _agent_file_model(str(spawn.get("type") or ""), dirs, cache):
+                    on_default += 1
+    if not resolved:
+        return None
+    return round(100.0 * on_default / resolved, 1)
+
+
+def _non_event_action_rows_per_day(src: SignalSources) -> float | None:
+    """`declined` rows in `actions.jsonl` per day that has any row (retro R16 F4).
+
+    A declined row records a job that looked and did nothing. On 2026-12-24 they were
+    5,388 of the file's rows against 18 retro spawns that acted, which buried every rate
+    read from it. Days with no rows at all are not counted, so a stopped scheduler does
+    not read as an improvement. None when the window has no action rows.
+    """
+    days: set[str] = set()
+    declined = 0
+    for row in src.actions:
+        day = str(row.get("ts") or "")[:10]
+        if not day:
+            continue
+        days.add(day)
+        if row.get("outcome") == "declined":
+            declined += 1
+    if not days:
+        return None
+    return round(declined / len(days), 1)
 
 
 def _agent_calls_model_set_pct(src: SignalSources) -> float | None:
@@ -437,6 +601,36 @@ def _todowrite_in_heavy_sessions(src: SignalSources) -> float | None:
         if not float(counts.get("TodoWrite") or 0):
             missing += 1
     return float(missing) if seen else None
+
+
+def _heavy_sessions_without_todowrite_pct(src: SignalSources) -> float | None:
+    """Percent of heavy sessions with no TodoWrite call (retro R16, successor to the count).
+
+    The count had a target of 1 against a reading of 367, and it grows with the window.
+    None when no session in the window calls TodoWrite at all: the tool is then missing
+    from the harness or unused everywhere, and the store cannot tell which. On 2026-12-24
+    that was the case for every month on record, so this reads None until the tool returns.
+    """
+    heavy = 0
+    missing = 0
+    any_todowrite = False
+    for r in src.sessions:
+        try:
+            counts: dict[str, Any] = json.loads(r.get("tool_counts") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(counts, dict) or not counts:
+            continue
+        used = bool(float(counts.get("TodoWrite") or 0))
+        any_todowrite = any_todowrite or used
+        if _tool_calls(r) < _HEAVY_SESSION_TOOL_CALLS:
+            continue
+        heavy += 1
+        if not used:
+            missing += 1
+    if not heavy or not any_todowrite:
+        return None
+    return round(100.0 * missing / heavy, 1)
 
 
 def _skill_candidate_count(src: SignalSources) -> float | None:
@@ -716,6 +910,60 @@ _ENTRIES: list[Signal] = [
         KIND_HOOKLOG,
         _hook_blocks("task_complete_check"),
         "task_complete_check block events (exit 2).",
+    ),
+    # --- registered 2026-12-24 (#187): the signals retro R16 could not track ---
+    Signal(
+        "bash-antipatterns-mean",
+        REGISTERED,
+        KIND_SESSION,
+        _bash_antipatterns_mean,
+        "Mean Bash anti-patterns per session (25.7 on 2026-12-24, when the median was 0). "
+        "Successor to bash-antipatterns for targets: the median no longer moves.",
+    ),
+    Signal(
+        "file-not-found-per-100-tool-calls",
+        REGISTERED,
+        KIND_SESSION,
+        _file_not_found_per_100_tool_calls,
+        "file_not_found tool errors per 100 tool calls. Successor to "
+        "file-not-found-per-100-sessions, which rises as sessions get longer.",
+    ),
+    Signal(
+        "agent-calls-on-session-default",
+        REGISTERED,
+        KIND_SESSION,
+        _agent_calls_on_session_default_pct,
+        "Percent of Agent calls with no model on the call and none pinned in the agent "
+        "file, so they ran on the session's model. Successor to agent-calls-model-set. "
+        "Reads agent_spawns and today's agent files; forks are left out.",
+    ),
+    Signal(
+        "heavy-sessions-without-todowrite",
+        REGISTERED,
+        KIND_SESSION,
+        _heavy_sessions_without_todowrite_pct,
+        "Percent of heavy sessions (100 or more tool calls) with no TodoWrite call. None "
+        "while no session calls TodoWrite at all, which was every month on record at "
+        "registration: do not write a row on it until the tool is back.",
+    ),
+    Signal(
+        "non-event-action-rows-per-day",
+        REGISTERED,
+        KIND_ACTIONS,
+        _non_event_action_rows_per_day,
+        "Declined rows in actions.jsonl per day that has any row: jobs that looked and "
+        "did nothing.",
+    ),
+    Signal(
+        "update-ref-coverage-in-galactus-destructive_cmd_guard",
+        REGISTERED,
+        KIND_REPOFILE,
+        _repofile_resolver(
+            FileClaim("galactus", ".claude/hooks/destructive_cmd_guard.sh", r"update-ref")
+        ),
+        "galactus's destructive_cmd_guard covering `git update-ref -d`. The R16 rewrite of "
+        "the risky_git_guard row named this signal before it was registered.",
+        snapshot=True,
     ),
     # --- Class B: repo-file content ---
     Signal(

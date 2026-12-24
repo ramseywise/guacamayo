@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# tests/telemetry/test_retro_spawn.sh — Shell-level tests for Step 7 retro spawn.
+# tests/telemetry/test_retro_spawn.sh — Shell-level tests for the unattended retro spawn.
 #
 # Tests:
-#   (a) due state (retro_due > retro_acked) → exactly one spawn
-#   (b) second run same day → no spawn (stamp guard)
-#   (c) retro_due == retro_acked and a recent report → no spawn
+#   (a) no retro report at all → exactly one spawn
+#   (b) second run same day → no spawn (the new report is under 7 days old)
+#   (c) a recent manual report → no spawn
 #   (d) lockfile held → no spawn
-#   (e) counter not due, but no report in 7 days → spawn
-#   (f) same with cascade-state.json missing → spawn
+#   (e) newest report older than 7 days → spawn
+#   (f) a due cascade counter alone → no spawn (the counter rule was removed)
+#   (g) board mode → no spawn (the retro has its own job)
 #
 # The stub `claude` records its argv to a file; we assert on it.
 # Run: bash tests/telemetry/test_retro_spawn.sh
@@ -84,7 +85,7 @@ exit 0
 EOF
     chmod +x "${CLAUDE_BIN}/claude"
 
-    # Stub: uv exits 0 (board tick)
+    # Stub: uv exits 0 (the loop-status refresh)
     cat > "${CLAUDE_BIN}/uv" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -105,22 +106,25 @@ write_state() {
         "${due}" "${acked}" > "${CASCADE_STATE}"
 }
 
-run_board() {
+run_mode() {
     # TELEMETRY_CRON_REPO_DIR overrides REPO_DIR inside the script.
     TELEMETRY_CRON_REPO_DIR="${FAKE_REPO}" \
     PATH="${CLAUDE_BIN}:${PATH}" \
-        bash "${SCRIPT}" board 2>/dev/null || true
+        bash "${SCRIPT}" "$1" 2>/dev/null || true
 }
 
+run_retro() { run_mode retro; }
+
+recent_report() { echo "report" > "${FAKE_REPO}/.sounding/insights/2026-01-01-retro-R1.md"; }
+
 # ---------------------------------------------------------------------------
-# (a) due state → exactly one spawn
+# (a) no report → exactly one spawn
 # ---------------------------------------------------------------------------
 
 test_due_spawns_once() {
     setup
-    write_state 2 1   # retro_due=2 > retro_acked=1
 
-    run_board
+    run_retro
 
     local n
     n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
@@ -155,16 +159,15 @@ test_due_spawns_once() {
 
 test_second_run_same_day_no_spawn() {
     setup
-    write_state 2 1
 
-    # First run — populates stamp
-    run_board
+    # First run writes today's report
+    run_retro
 
-    # Reset argv log; keep stamp and actions log
+    # Reset argv log; keep the report and actions log
     printf '' > "${CLAUDE_ARGV_LOG}"
 
-    # Second run same day — stamp is already present
-    run_board
+    # Second run same day: the report is under 7 days old
+    run_retro
 
     local n
     n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
@@ -174,43 +177,42 @@ test_second_run_same_day_no_spawn() {
         fail "(b) expected 0 claude calls on second run, got: ${n}"
     fi
 
-    # Confirm already_ran_today declined record
-    local declined
-    declined="$(count_in "${ACTIONS_LOG}" 'already_ran_today')"
-    if [ "${declined}" -ge "1" ] 2>/dev/null; then
-        pass "(b) actions.jsonl contains already_ran_today declined record"
+    # Not due is not a decision: no second row
+    local rows
+    rows="$(count_in "${ACTIONS_LOG}" '"action":"spawn_retro"')"
+    if [ "${rows}" = "1" ]; then
+        pass "(b) second run adds no actions.jsonl row"
     else
-        fail "(b) missing already_ran_today declined record in actions.jsonl (log: $(cat "${ACTIONS_LOG}" 2>/dev/null || echo '<missing>'))"
+        fail "(b) expected 1 spawn_retro row after two runs, got: ${rows}"
     fi
 
     teardown
 }
 
 # ---------------------------------------------------------------------------
-# (c) retro_due == retro_acked → no spawn
+# (c) a recent manual report → no spawn
 # ---------------------------------------------------------------------------
 
 test_acked_no_spawn() {
     setup
-    write_state 1 1   # equal → counter not due
     # A manual retro counts as a recent report, not only the unattended ones.
-    echo "report" > "${FAKE_REPO}/.sounding/insights/2026-01-01-retro-R1.md"
+    recent_report
 
-    run_board
+    run_retro
 
     local n
     n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
     if [ "${n}" = "0" ]; then
-        pass "(c) retro_due==retro_acked → no spawn"
+        pass "(c) recent manual report → no spawn"
     else
-        fail "(c) expected no spawn when acked, got claude calls: ${n}"
+        fail "(c) expected no spawn with a recent report, got claude calls: ${n}"
     fi
 
     # Confirm no spawn_retro line in actions.jsonl at all
     local s
     s="$(count_in "${ACTIONS_LOG}" '"action":"spawn_retro"')"
     if [ "${s}" = "0" ]; then
-        pass "(c) no spawn_retro line in actions.jsonl when acked"
+        pass "(c) no spawn_retro line in actions.jsonl with a recent report"
     else
         fail "(c) unexpected spawn_retro line in actions.jsonl: ${s} (log: $(cat "${ACTIONS_LOG}" 2>/dev/null || echo '<missing>'))"
     fi
@@ -224,12 +226,10 @@ test_acked_no_spawn() {
 
 test_lockfile_held_no_spawn() {
     setup
-    write_state 3 1   # clearly due
-
     # Pre-create the lockfile directory (simulating a held lock)
     mkdir -p "${RETRO_LOCK}"
 
-    run_board
+    run_retro
 
     local n
     n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
@@ -253,26 +253,65 @@ test_lockfile_held_no_spawn() {
 }
 
 # ---------------------------------------------------------------------------
-# (e)/(f) no report in 7 days → spawn even though the counter says nothing is due
+# (e) newest report older than 7 days → spawn
 # ---------------------------------------------------------------------------
 
 test_old_report_spawns() {
-    local label="$1" state="$2"
     setup
-    [ "${state}" = "present" ] && write_state 1 1
     local old="${FAKE_REPO}/.sounding/insights/2026-01-01-retro-R1.md"
     echo "report" > "${old}"
     touch -t 202601010000 "${old}"
 
-    run_board
+    run_retro
 
     local n a
     n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
     a="$(count_in "${ACTIONS_LOG}" 'no_report_in_7_days')"
     if [ "${n}" = "1" ] && [ "${a}" -ge "1" ]; then
-        pass "(${label}) old report spawns once and records the reason"
+        pass "(e) old report spawns once and records the reason"
     else
-        fail "(${label}) expected 1 spawn with reason, got calls=${n} reason rows=${a} (log: $(cat "${ACTIONS_LOG}" 2>/dev/null || echo '<missing>'))"
+        fail "(e) expected 1 spawn with reason, got calls=${n} reason rows=${a} (log: $(cat "${ACTIONS_LOG}" 2>/dev/null || echo '<missing>'))"
+    fi
+    teardown
+}
+
+# ---------------------------------------------------------------------------
+# (f) a due cascade counter alone → no spawn. The counters have had no writer since
+#     2026-09-01; a stale retro_due > retro_acked must not start a retro.
+# ---------------------------------------------------------------------------
+
+test_cascade_counter_is_ignored() {
+    setup
+    write_state 5 1
+    recent_report
+
+    run_retro
+
+    local n
+    n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
+    if [ "${n}" = "0" ]; then
+        pass "(f) retro_due > retro_acked with a recent report → no spawn"
+    else
+        fail "(f) the cascade counter started a retro (claude calls=${n})"
+    fi
+    teardown
+}
+
+# ---------------------------------------------------------------------------
+# (g) board mode never spawns a retro, however overdue
+# ---------------------------------------------------------------------------
+
+test_board_mode_does_not_spawn() {
+    setup
+
+    run_mode board
+
+    local n
+    n="$(count_in "${CLAUDE_ARGV_LOG}" "/meta-retro")"
+    if [ "${n}" = "0" ]; then
+        pass "(g) board tick with no report → no spawn"
+    else
+        fail "(g) board tick started a retro (claude calls=${n})"
     fi
     teardown
 }
@@ -285,8 +324,9 @@ test_due_spawns_once
 test_second_run_same_day_no_spawn
 test_acked_no_spawn
 test_lockfile_held_no_spawn
-test_old_report_spawns e present
-test_old_report_spawns f missing
+test_old_report_spawns
+test_cascade_counter_is_ignored
+test_board_mode_does_not_spawn
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

@@ -298,6 +298,9 @@ first. End with:
    the "retro overdue" check both read it. (Unattended runs are propose-only and write no
    header.) Then move verified/failed rows there (append).
    Active ledger stays lean (hypotheses only). Archive is the audit trail.
+   Rows whose typed verdict has read `confirmed` for 4 days are already moved by
+   `uv run telemetry --graduate` (the facts job), under `## Auto-graduated — <date>`. Do not
+   move those again; `--graduate --dry-run` says why each remaining row is still active.
 3. **Feedback loop (GUA-119)**: read the acceptance rates from the AUTOMATED-ACTIONS tile in `docs/dashboard.html` (or parse `.sounding/telemetry/actions.jsonl` directly) and, for any proposal type with sustained high acceptance (>= 80% over >= 5 decidable records), PROPOSE promoting it to auto-mutation as a tooling-ledger hypothesis row (status `PROPOSED`, never applied — Ramsey decides).
 
 Through Step 4 nothing is written outside the retro report. Then stop and hand the report

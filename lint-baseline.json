@@ -65,8 +65,7 @@
       "C901": 1
     },
     "src/telemetry/dashboard/tabs/loop_health.py::render_pipeline_health_region": {
-      "C901": 1,
-      "PLR0915": 1
+      "C901": 1
     },
     "src/telemetry/dashboard/tabs/retro.py::render_insights_tab_region": {
       "ARG001": 1

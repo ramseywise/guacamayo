@@ -28,8 +28,8 @@ setup() {
     STAMP="${REPO}/.sounding/telemetry/stamps/retro-spawn-${TODAY}"
     OUTPUT="${REPO}/.sounding/insights/${TODAY}-retro-auto.md"
     CALLS="${TMP}/calls"
-    mkdir -p "${REPO}/.sounding/telemetry" "${TMP}/bin" "${TMP}/home"
-    printf '{"retro_due":2,"retro_acked":1}\n' > "${REPO}/.sounding/telemetry/cascade-state.json"
+    # No retro report at all: the retro is due.
+    mkdir -p "${REPO}/.sounding/telemetry" "${REPO}/.sounding/insights" "${TMP}/bin" "${TMP}/home"
     printf '#!/bin/sh\nexit 0\n' > "${TMP}/bin/uv"
     chmod +x "${TMP}/bin/uv"
     ln -s "$(command -v jq)" "${TMP}/bin/jq"
@@ -47,7 +47,7 @@ stub_claude() {
 # Extra arguments are VAR=value pairs.
 tick() {
     env -i HOME="${TMP}/home" PATH="${TMP}/bin:/usr/bin:/bin" \
-        TELEMETRY_CRON_REPO_DIR="${REPO}" "$@" bash "${SCRIPT}" board 2>/dev/null
+        TELEMETRY_CRON_REPO_DIR="${REPO}" "$@" bash "${SCRIPT}" retro 2>/dev/null
 }
 
 calls() { [ -f "${CALLS}" ] && wc -l < "${CALLS}" | tr -d ' ' || echo 0; }
@@ -108,19 +108,67 @@ tick
 check "the spawn does not inherit the API key" unset "$(cat "${OUTPUT}" 2>/dev/null)"
 rm "${STAMP}"
 tick
-check "unreviewed proposals block a new retro" proposals_pending "$(last reason)"
-check "unreviewed proposals: CLI not called again" 1 "$(calls)"
+check "a report under 7 days old blocks a new retro: CLI not called again" 1 "$(calls)"
+check "a report under 7 days old: no new row" 1 "$(wc -l < "${ACTIONS}" | tr -d ' ')"
 rm -rf "${TMP}"
 
-# A counter that is not a number used to be pasted into the row unquoted, leaving a line
-# no reader could parse. Every row must be JSON whatever the inputs were.
+# Evidence used to be pasted into the row unquoted, so one odd value left a line no
+# reader could parse. Every row must be JSON whatever the inputs were.
 setup
-printf '{"retro_due":"x\\"y","retro_acked":1}\n' > "${REPO}/.sounding/telemetry/cascade-state.json"
+old="${REPO}/.sounding/insights/2026-01-01-retro-\"R1.md"
+echo report > "${old}"
+touch -t 202601010000 "${old}"
 stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'"
 tick
-check "bad evidence: a row is still written" 1 "$(wc -l < "${ACTIONS}" 2>/dev/null | tr -d ' ')"
-check "bad evidence: the row is valid JSON" acted "$(last outcome)"
-check "bad evidence: kept as text, not dropped" string "$(last 'evidence | type')"
+check "odd report name: a row is still written" 1 "$(wc -l < "${ACTIONS}" 2>/dev/null | tr -d ' ')"
+check "odd report name: the row is valid JSON" acted "$(last outcome)"
+check "odd report name: evidence names the report" '2026-01-01-retro-"R1.md' "$(last evidence.newest_report)"
+rm -rf "${TMP}"
+
+# The retro left the board job on 2026-12-24: a board tick must never start one.
+setup
+stub_claude "${TMP}/bin/claude" "echo proposals > '${OUTPUT}'"
+env -i HOME="${TMP}/home" PATH="${TMP}/bin:/usr/bin:/bin" \
+    TELEMETRY_CRON_REPO_DIR="${REPO}" bash "${SCRIPT}" board 2>/dev/null
+check "board tick: no retro spawn" 0 "$(calls)"
+rm -rf "${TMP}"
+
+# Each of facts, board and retro ends by refreshing loop-status.json, and a failure
+# there must not fail the job.
+setup
+echo report > "${REPO}/.sounding/insights/${TODAY}-retro-R1.md"
+printf '#!/bin/sh\necho "$*" >> "%s"\ncase "$*" in *loop-status*) exit 9 ;; esac\nexit 0\n' \
+    "${CALLS}" > "${TMP}/bin/uv"
+tick; code=$?
+check "retro tick refreshes loop status" 1 "$(grep -c -- '--loop-status' "${CALLS}")"
+check "a failed loop-status refresh does not fail the job" 0 "${code}"
+rm -rf "${TMP}"
+
+# The facts job graduates ledger rows after --facts, never after a failed --facts, and
+# a failed graduation does not fail the job.
+# Insights already ran today, so the tick's exit code is the steps' own.
+facts() {
+    mkdir -p "${REPO}/.sounding/telemetry/stamps"
+    touch "${REPO}/.sounding/telemetry/stamps/insights-spawn-${TODAY}"
+    env -i HOME="${TMP}/home" PATH="${TMP}/bin:/usr/bin:/bin" \
+        TELEMETRY_CRON_REPO_DIR="${REPO}" bash "${SCRIPT}" facts 2>/dev/null
+}
+setup
+printf '#!/bin/sh\necho "$*" >> "%s"\ncase "$*" in *--graduate*) exit 9 ;; esac\nexit 0\n' \
+    "${CALLS}" > "${TMP}/bin/uv"
+facts; code=$?
+check "facts tick graduates ledger rows" 1 "$(grep -c -- '--graduate' "${CALLS}")"
+check "graduation runs after --facts" "run telemetry --facts" \
+    "$(grep -n -- '--facts\|--graduate' "${CALLS}" | head -1 | cut -d: -f2-)"
+check "a failed graduation does not fail the job" 0 "${code}"
+rm -rf "${TMP}"
+
+setup
+printf '#!/bin/sh\necho "$*" >> "%s"\ncase "$*" in *--facts*) exit 7 ;; esac\nexit 0\n' \
+    "${CALLS}" > "${TMP}/bin/uv"
+facts; code=$?
+check "failed --facts: no graduation" 0 "$(grep -c -- '--graduate' "${CALLS}")"
+check "failed --facts still fails the job" 7 "${code}"
 rm -rf "${TMP}"
 
 # The weekly sweep used to write its once-a-day stamp before running, so a failed sweep

@@ -74,6 +74,12 @@ def main() -> None:
         _run_board()
     elif "--list-repos" in sys.argv:
         _list_repos()
+    elif "--loop-status" in sys.argv:
+        sys.argv.remove("--loop-status")
+        _run_loop_status()
+    elif "--graduate" in sys.argv:
+        sys.argv.remove("--graduate")
+        _run_graduate()
     elif "--sweep" in sys.argv:
         sys.argv.remove("--sweep")
         from telemetry.sweep import main as sweep_main
@@ -81,10 +87,83 @@ def main() -> None:
         sweep_main()
     else:
         print(
-            "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos] [options]",
+            "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
+            " | --loop-status | --graduate] [options]",
             file=sys.stderr,
         )
         raise SystemExit(2)
+
+
+def _run_loop_status() -> None:
+    """Write `.sounding/telemetry/loop-status.json`: each loop stage's last run, next
+    due date and undecided proposals. Cheap and offline, so the board job runs it on
+    every tick."""
+    import argparse
+
+    from telemetry import loop_status
+
+    repo_root = Path(__file__).resolve().parents[2]
+    p = argparse.ArgumentParser(description="Write the metacognition-loop status file")
+    p.add_argument("--sounding-root", default=str(repo_root / ".sounding"))
+    p.add_argument(
+        "--store",
+        default=str(Path("~/workspace/librarian/data/sessions.db").expanduser()),
+        help="Session fact store, read for its mtime only (default: librarian's, per D1)",
+    )
+    args = p.parse_args()
+    path = loop_status.write(Path(args.sounding_root).expanduser(), Path(args.store).expanduser())
+    status = json.loads(path.read_text(encoding="utf-8"))
+    overdue = [name for name, stage in status["stages"].items() if stage.get("overdue")]
+    print(
+        f"Loop status -> {path} "
+        f"(undecided proposals: {status['proposals']['undecided']}, "
+        f"overdue: {', '.join(overdue) or 'none'})"
+    )
+
+
+def _run_graduate() -> None:
+    """Move every active ledger row whose verdict has held to the ledger log.
+
+    The one unattended change the loop makes (see `telemetry/graduation.py`). It reads
+    the verdicts `--facts` stored and scores nothing itself.
+    """
+    import argparse
+    from datetime import datetime
+
+    from telemetry import graduation
+    from telemetry.factstore import read_verdicts
+
+    sounding = Path(__file__).resolve().parents[2] / ".sounding"
+    p = argparse.ArgumentParser(description="Graduate ledger rows whose verdict has held")
+    p.add_argument("--ledger", default=str(sounding / "tooling-ledger.md"))
+    p.add_argument("--ledger-log", default=str(sounding / "tooling-ledger-log.md"))
+    p.add_argument("--actions-log", default=str(sounding / "telemetry" / "actions.jsonl"))
+    p.add_argument(
+        "--store",
+        default=str(Path("~/workspace/librarian/data/sessions.db").expanduser()),
+        help="Fact store holding experiment_verdicts (default: librarian's, per D1)",
+    )
+    p.add_argument("--dry-run", action="store_true", help="Report the decisions, move nothing")
+    args = p.parse_args()
+
+    store = Path(args.store).expanduser()
+    if not store.exists():
+        print(f"Graduation: skipped — fact store not found at {store}")
+        return
+    decisions = graduation.graduate(
+        Path(args.ledger).expanduser(),
+        Path(args.ledger_log).expanduser(),
+        Path(args.actions_log).expanduser(),
+        read_verdicts(store),
+        today=datetime.now().astimezone().date(),
+        dry_run=args.dry_run,
+    )
+    moved = [d for d in decisions if d.graduate]
+    verb = "would graduate" if args.dry_run else "graduated"
+    print(f"Graduation: {verb} {len(moved)} of {len(decisions)} active rows")
+    for d in decisions:
+        mark = verb if d.graduate else "kept"
+        print(f"  {mark}: {d.row.date} {d.row.metric[:70]} — {d.reason}")
 
 
 def _list_repos() -> None:
@@ -782,6 +861,7 @@ def _build_signal_sources(
     workspace: Path,
     hook_log: Path,
     hook_pass_log: Path,
+    actions_log: Path | None = None,
 ) -> SignalSources:
     """Assemble every source a signal resolver may read.
 
@@ -802,7 +882,9 @@ def _build_signal_sources(
         hook_log=_read_jsonl(hook_log),
         hook_pass_log=_read_jsonl(hook_pass_log),
         branches=read_branches(store),
+        actions=_read_jsonl(actions_log) if actions_log else [],
         workspace=workspace,
+        home=Path.home(),
     )
 
 
@@ -1031,6 +1113,7 @@ def _score_verdicts(args: argparse.Namespace, store: Path) -> None:
         Path(args.workspace).expanduser(),
         Path(args.hook_log).expanduser(),
         Path(args.hook_pass_log).expanduser(),
+        Path(args.actions_log).expanduser(),
     )
     verdict_rows = []
     for exp in experiments:

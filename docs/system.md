@@ -44,16 +44,24 @@ into permanent config; improved config shapes the next session.
 |-------|-----------|------|--------|
 | `/meta-insights` | `growth.md` ≥ 3 new entries, or insights-log > 3 days old | Reads `sessions.db` + hook logs; derives patterns → `insights-log.md`; renders the dashboard | No |
 | `/meta-feedback` | Findings exist in insights-log | Verifies claims against the raw corpus. Confirmed → retro, phantom → metric fix | **Yes** |
-| `/meta-retro` | Feedback routed findings, or cascade threshold reached | Proposes config diffs → `tooling-ledger.md`. Files issues back to the board. **Propose-only** | No |
+| `/meta-retro` | Feedback routed findings, or no retro report in 7 days | Proposes config diffs → `tooling-ledger.md`. Files issues back to the board. **Propose-only** | No |
 | → config | Ramsey reviews each diff | Graduates to hooks / skills / rules | **Yes** |
 | `/track` | Any session | Turns a retro recommendation into a falsifiable ledger row with a typed metric and due date | — |
 
 **Automation triggers (GUA-150):** The two "No" rows fire without human invocation.
 `/meta-insights` is spawned headlessly by `scripts/telemetry-cron.sh` when either condition
-is met (growth ≥ 3 entries OR insights stale > 3 days), using a once-per-day stamp and lockfile
+is met (growth ≥ 3 entries that are new since the last insights run, OR insights stale > 3 days), using a once-per-day stamp and lockfile
 to prevent double-firing — the same pattern as the retro spawn that preceded it.
-`/meta-retro` is spawned by the same cron when the cascade threshold is reached.
-The SessionStart hook emits a 3-line status (cascade state + board staleness + growth count)
+`/meta-retro` is spawned by the same script from its own daily job (`telemetry-cron.sh retro`,
+`scripts/com.wiseer.guacamayo.retro.plist`) when no retro report is newer than 7 days.
+After `--facts`, the facts job runs `uv run telemetry --graduate`: an active ledger row whose typed
+verdict has read `confirmed` on registered signals for 4 days (two insights runs) moves to
+`tooling-ledger-log.md` as `verified`, under an `## Auto-graduated — <date>` header, with a
+`graduate_ledger_row` row in `actions.jsonl`. It is the only change the loop applies unattended;
+every other finding stays a proposal.
+Each job ends by writing `.sounding/telemetry/loop-status.json` (`uv run telemetry --loop-status`):
+every stage's last run, next due date and an `overdue` flag, plus the count of undecided retro proposals and the last auto-graduation.
+The SessionStart hook emits a 3-line status (loop state, read from `loop-status.json`: last insights, feedback and retro dates, undecided retro proposals and any OVERDUE stage; board staleness; growth count)
 so the human can see at a glance whether any stage needs attention.
 
 **`/meta-feedback` is the load-bearing gate, and it is the one most easily skipped.**
@@ -273,7 +281,7 @@ thinnest automated verification.
 │   ├── growth.md                # Accumulator: tagged one-liners, cleared by /meta-dream
 │   └── growth-log.md            # Append-only disposition ledger for cleared entries
 ├── queue.md                     # Cross-repo pointer set — tracked, so it survives a clone
-├── telemetry/                   # board.json, actions.jsonl, compact-summaries/, cascade-state.json
+├── telemetry/                   # board.json, actions.jsonl, loop-status.json, compact-summaries/
 ├── refs/                        # Mobile mirror of ~/.claude/refs/ — shadows, not canon
 ├── reflections/                 # Episodic record (subjective, stays local)
 │   ├── YYYY-MM-DD_HH-MM.md      # Per-session reflection — written by /meta-dream

@@ -1622,6 +1622,19 @@ class TestRenderAutomatedActions:
         assert "—" in html
         assert "%" not in html
 
+    def test_guard_skips_leave_the_rate(self) -> None:
+        records = [
+            {"action": "spawn_retro", "outcome": "acted", "reason": "no_report_in_7_days"},
+            {"action": "spawn_retro", "outcome": "declined", "reason": "already_ran_today"},
+            {"action": "spawn_retro", "outcome": "declined", "reason": "lockfile_held"},
+            {"action": "spawn_retro", "outcome": "declined", "reason": "claude exited non-zero"},
+        ]
+        html = render_automated_actions_region(records)
+        # 1 acted / (1 acted + 1 real failure) = 50%; the two guard skips are not decisions
+        assert "50%" in html
+        assert "Skipped by guard" in html
+        assert "<td>2</td>" in html
+
     def test_denominator_always_rendered(self) -> None:
         """Every tile states the row count — the denominator convention."""
         records = [

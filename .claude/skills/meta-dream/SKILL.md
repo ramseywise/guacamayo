@@ -156,31 +156,34 @@ If Phase 7 was skipped (fewer than 5 entries), skip this phase too — the windo
 
 ## Phase 8: Retro Check (conditional — spawn only if /meta-grow did not)
 
-Read the cascade ledger first — it is the only cross-session record of whether the retro
-has already been handled:
+First check whether a retro already landed today. The ledger log is the record that
+survives the session; /meta-grow's summary does not:
 
 ```bash
-jq '{retro_due, retro_acked}' .sounding/telemetry/cascade-state.json
+grep "^## R.*$(date +%F)" .sounding/tooling-ledger-log.md
 ```
 
-**If `retro_due == retro_acked`**, /meta-grow already spawned and acked the retro this session.
-Skip the cascade trigger and report `already handled by /meta-grow this session`. Triggers 1 and
-3 below still apply independently.
+**If a header dated today is present**, the retro has been handled. Report
+`already handled this session` and skip to Phase 9.
 
-Then check three triggers:
+Otherwise check two triggers:
 
-1. **Retro overdue**: Read `.sounding/tooling-ledger-log.md` last `## R` header date (file is NOT in append order — use `grep '^## R' tooling-ledger-log.md | sort -t'R' -k2 -n | tail -1`). If **>=7 days ago** (or file doesn't exist) → triggered, **regardless of the cascade counter**.
-2. **Cascade pending** (fallback): `retro_due > (retro_acked // 0)` → triggered. This replaces the old "did /meta-grow flag `retro-worthy: true`" check. That flag lived in /meta-grow's *prose* signal summary, which does not survive to /meta-dream — the trigger crossed a session boundary as text and was lost every time. The counter is a file; it survives.
-3. **Independent tooling-change detection**: Check `git diff` against the session's starting state for changes to files in `~/.claude/` (hooks, skills, rules, settings), `Makefile.common`, or any repo's `.claude/` config. If tooling changed, trigger retro **regardless of cascade state** — /meta-grow may have run before the tooling work happened.
+1. **Retro overdue**: `jq '.stages.retro' .sounding/telemetry/loop-status.json` (run
+   `uv run telemetry --loop-status` first if the file is absent or more than a day old). If
+   `overdue` is true → triggered. This is the scheduler's own rule, no retro report newer than
+   7 days, so a true value also means the retro job is not running: say so in the report.
+2. **Independent tooling-change detection**: Check `git diff` against the session's starting state for changes to files in `~/.claude/` (hooks, skills, rules, settings), `Makefile.common`, or any repo's `.claude/` config. If tooling changed, trigger retro **even when the last report is recent** — /meta-grow may have run before the tooling work happened.
+
+(A third trigger compared `retro_due` with `retro_acked` in `cascade-state.json`. Those
+counters have had no writer since 2026-09-01 and are no longer read.)
 
 ### If no trigger fires
-Append to the dream report: `Retro check: current (last R# YYYY-MM-DD, retro_acked: N). No tooling changes.`
+Append to the dream report: `Retro check: current (last R# YYYY-MM-DD, next due YYYY-MM-DD). No tooling changes.`
 
-### If any trigger fires — spawn retro synchronously, then verify and ack
+### If any trigger fires — spawn retro synchronously, then verify
 
 **Run it synchronously (`run_in_background: false`).** A background retro dies with the
-session and reports success from a context nobody reads; nothing then verifies it landed,
-so the counter never advances and the next session sees the same trigger. Phase 7f has
+session and reports success from a context nobody reads; nothing then verifies it landed. Phase 7f has
 already compacted, so the window can afford it.
 
 ```
@@ -197,19 +200,12 @@ The retro contract (ledger targets, R# increment, propose-only, never commit) li
 
 **Then verify it landed — the agent's success report is not evidence.**
 
-1. Check for a retro header dated today:
-   ```bash
-   grep "^## R.*$(date +%F)" .sounding/tooling-ledger-log.md
-   ```
-2. **If present** — write the ack, so the next session does not re-fire on the same work:
-   ```bash
-   STATE=.sounding/telemetry/cascade-state.json
-   RETRO_DUE=$(jq '.retro_due' "$STATE")
-   jq --argjson due "$RETRO_DUE" '.retro_acked = $due' "$STATE" > "${STATE}.tmp" && mv "${STATE}.tmp" "$STATE"
-   ```
-3. **If absent** — do NOT write the ack. Report `spawned but no R# landed — retrying` and
-   leave the counter alone so the next session tries again. An ack written on an unverified
-   spawn is how a retro silently stops running.
+```bash
+grep "^## R.*$(date +%F)" .sounding/tooling-ledger-log.md
+```
+
+If the header is absent, report `spawned but no R# landed — retrying`. There is nothing to
+ack: the next session reads the same files and sees the same trigger.
 
 Note: `/meta-grow` already spawns `/meta-insights` in the background, so insights-log.md should be fresh by the time /meta-dream runs. If the insights agent hasn't finished yet, the retro agent reads whatever data is available.
 
@@ -233,7 +229,7 @@ Dream complete.
 Reflection: [filename]
 Growth: [N entries captured] | Accumulator: [total pending]
 Synthesis: [ran — files transformed / skipped — N entries, threshold not met]
-Retro: [spawned and landed R# | spawned but no R# landed — retrying | current — no trigger (retro_acked: N) | already handled by /meta-grow this session]
+Retro: [spawned and landed R# | spawned but no R# landed — retrying | current — no trigger | already handled this session]
 Maintenance: [clean / what was tidied]
 
 What's alive for next time:

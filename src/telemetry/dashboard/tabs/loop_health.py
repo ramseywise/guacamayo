@@ -14,7 +14,6 @@ from typing import Any
 
 from telemetry.dashboard.sources import (
     _HARNESS_HOOK_THRESHOLD,
-    _RETRO_HEADER,
     Experiment,
     _gap_bucket,
     _private_repos,
@@ -29,9 +28,21 @@ from telemetry.factstore import (
     read_verdicts,
 )
 from telemetry.gitstore import read_issues
+from telemetry.loop_status import (
+    _action_rows,
+    last_feedback_date,
+    last_graduation,
+    last_insights_date,
+    last_retro_round,
+)
 
-_INSIGHTS_DATE = re.compile(r"^## \d{4}-\d{2}-\d{2}", re.MULTILINE)
-_FEEDBACK_RUN_HEADER = re.compile(r"^# Feedback Run\s*[—-]\s*(\d{4}-\d{2}-\d{2})", re.MULTILINE)
+
+def _config_detail(actions_log: Path) -> str:
+    """The Config cell's caption, with the last unattended ledger graduation if any."""
+    moved = last_graduation(_action_rows(actions_log))
+    if not moved:
+        return "open hypotheses"
+    return f"open hypotheses · {moved['rows']} auto-graduated {moved['date']}"
 
 
 def _age_label(dt: _datetime | None, *, now: _datetime) -> tuple[str, str]:
@@ -133,64 +144,21 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
             cap_rows = 0
     cap_glyph, cap_label = _age_label(cap_dt, now=now)
 
+    # Stage dates come from telemetry.loop_status, which the nudge and wake also read.
+    def _as_dt(day: str | None) -> _datetime | None:
+        return _datetime.fromisoformat(day).replace(tzinfo=UTC) if day else None
+
     # ── Insights: latest date header in insights-log.md ─────────────────────
-    ins_dt: _datetime | None = None
     ins_path = sounding_root / "insights" / "insights-log.md"
-    if ins_path.exists():
-        text = ins_path.read_text(encoding="utf-8", errors="replace")
-        dates = _INSIGHTS_DATE.findall(text)
-        if dates:
-            latest = max(d.lstrip("# ").strip() for d in dates)
-            try:
-                ins_dt = _datetime.fromisoformat(latest).replace(tzinfo=UTC)
-            except ValueError:
-                pass
-    ins_glyph, ins_label = _age_label(ins_dt, now=now)
+    ins_glyph, ins_label = _age_label(_as_dt(last_insights_date(sounding_root)), now=now)
 
     # ── Retro: last ## R<N> header in tooling-ledger-log.md ─────────────────
     retro_dt: _datetime | None = None
     retro_label_text = "never"
-    ledger_log = sounding_root / "tooling-ledger-log.md"
-    if ledger_log.exists():
-        text = ledger_log.read_text(encoding="utf-8", errors="replace")
-        headers = _RETRO_HEADER.findall(text)
-        if headers:
-            # tooling-ledger-log.md sections are NOT chronological (R0, R1, R10, R11, R9…R2).
-            # Pick the header whose date is latest; fall back to highest round number.
-            best_header = None
-            best_dt: _datetime | None = None
-            best_round = -1
-            for hdr in headers:
-                idx = text.find(hdr)
-                snippet = text[idx : idx + 120]
-                date_m = re.search(r"\d{4}-\d{2}-\d{2}", snippet)
-                round_m = re.search(r"## R(\d+)", hdr)
-                round_n = int(round_m.group(1)) if round_m else -1
-                if date_m:
-                    try:
-                        dt = _datetime.fromisoformat(date_m.group()).replace(tzinfo=UTC)
-                        if best_dt is None or dt > best_dt:
-                            best_dt = dt
-                            best_header = hdr
-                            best_round = round_n
-                    except ValueError:
-                        pass
-                if best_dt is None and round_n > best_round:
-                    best_round = round_n
-                    best_header = hdr
-            last_header = best_header  # e.g. "## R11"
-            # Find the matching occurrence to extract date
-            idx = text.find(last_header)
-            snippet = text[idx : idx + 120]
-            date_match = re.search(r"\d{4}-\d{2}-\d{2}", snippet)
-            if date_match:
-                try:
-                    retro_dt = _datetime.fromisoformat(date_match.group()).replace(tzinfo=UTC)
-                    retro_label_text = f"{last_header.strip()} · {date_match.group()}"
-                except ValueError:
-                    retro_label_text = last_header.strip()
-            else:
-                retro_label_text = last_header.strip()
+    if (applied := last_retro_round(sounding_root)) is not None:
+        round_n, round_day = applied
+        retro_dt = _as_dt(round_day or None)
+        retro_label_text = f"## R{round_n} · {round_day}" if round_day else f"## R{round_n}"
     retro_glyph, retro_age = _age_label(retro_dt, now=now)
 
     # ── Config: open hypothesis count in tooling-ledger.md ──────────────────
@@ -211,15 +179,7 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
     # Manual gate, but still observable: a gate that never fires is exactly what
     # a "healthy" pipeline would otherwise hide. Absent log renders grey "never
     # run" rather than red, so an unfired gate reads as awaiting its first run.
-    fb_dt: _datetime | None = None
-    fb_path = sounding_root / "telemetry" / "feedback-log.md"
-    if fb_path.exists():
-        dates = _FEEDBACK_RUN_HEADER.findall(fb_path.read_text(encoding="utf-8", errors="replace"))
-        if dates:
-            try:
-                fb_dt = _datetime.fromisoformat(max(dates)).replace(tzinfo=UTC)
-            except ValueError:
-                fb_dt = None
+    fb_dt = _as_dt(last_feedback_date(sounding_root))
     if fb_dt is None:
         fb_glyph, fb_label = "—", "never run"
         fb_detail, fb_style = "manual gate — not yet run", "color:var(--text-3)"
@@ -247,6 +207,7 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
 
     config_label = f"{hyp_count} pending" if hyp_count else "0 pending"
     config_style = "color:var(--warn)" if hyp_count > 5 else "color:var(--text-2)"
+    config_detail = _config_detail(actions_log)
 
     cells = "".join(
         [
@@ -260,7 +221,7 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
             ),
             _stage("Feedback", fb_glyph, fb_label, fb_detail, fb_style),
             _stage("Retro", retro_glyph, retro_age, retro_label_text, _cell_style(retro_glyph)),
-            _stage("Config", "·", config_label, "open hypotheses", config_style),
+            _stage("Config", "·", config_label, config_detail, config_style),
         ]
     )
 

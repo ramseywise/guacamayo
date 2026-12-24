@@ -81,7 +81,7 @@ must change together.
 
 ## Signal registry
 
-`src/telemetry/signals.py` declares 69 signals: 30 registered with resolvers, 2
+`src/telemetry/signals.py` declares 75 signals: 36 registered with resolvers, 2
 needs-collection, and 37 unobservable. An unobservable signal is kept on purpose. It
 records why a thing cannot be measured yet, which stops the same metric being proposed
 again at every retro.

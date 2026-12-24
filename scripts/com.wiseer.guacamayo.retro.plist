@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wiseer.guacamayo.retro</string>
+
+    <!-- Unattended retro check, daily at 09:30 (after the 09:00 facts run, so a fresh
+         insights log is there to read). telemetry-cron.sh starts /meta-retro only when
+         no retro report is newer than 7 days, so most days this exits in under a
+         second. The retro is propose-only: it writes one report under
+         .sounding/insights/ and changes nothing else.
+         Its own job since 2026-12-24: a retro runs for minutes, and inside the board
+         job it held up the board snapshot. No RunAtLoad: a reboot must not start one.
+         launchd fires a missed slot on wake. The session-start nudge prints
+         OVERDUE: retro when this job is not loaded or keeps failing. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__REPO__/scripts/telemetry-cron.sh</string>
+        <string>retro</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__REPO__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>9</integer>
+        <key>Minute</key>
+        <integer>30</integer>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>__REPO__/logs/retro-launchd.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>__REPO__/logs/retro-launchd.err</string>
+</dict>
+</plist>
+<!-- INSTALL (Ramsey's step, not done by the agent):
+     scripts/install-jobs.sh    # fills in __REPO__ and __HOME__, then loads
+
+     To run the check now:
+     launchctl start com.wiseer.guacamayo.retro
+
+     To verify: launchctl list | grep guacamayo.retro ; tail logs/telemetry-retro.log
+-->

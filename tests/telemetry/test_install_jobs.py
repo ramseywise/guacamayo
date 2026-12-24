@@ -16,6 +16,7 @@ TEMPLATES = sorted((REPO_ROOT / "scripts").glob("*.plist"))
 JOBS = [
     "com.wiseer.eval-runner.plist",
     "com.wiseer.guacamayo.board.plist",
+    "com.wiseer.guacamayo.retro.plist",
     "com.wiseer.guacamayo.sweep.plist",
     "com.wiseer.guacamayo.telemetry.plist",
 ]

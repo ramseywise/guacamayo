@@ -116,7 +116,7 @@ propose/mutate boundary moves only on logged acceptance-rate evidence.
 
 ## Telemetry Package
 
-`src/telemetry/signals.py` — signal registry (69 declared, 30 with resolvers). Signals feed
+`src/telemetry/signals.py` — signal registry (75 declared, 36 with resolvers). Signals feed
 dashboard tiles and the insights engine.
 
 `src/telemetry/dashboard/` — renders the 7-tab HTML dashboard:
@@ -130,7 +130,7 @@ dashboard tiles and the insights engine.
 
 Full tab descriptions in `README.md §The Dashboard`.
 
-`src/telemetry/__main__.py` entry points: `--facts` (sync sessions.db and re-render `docs/dashboard.html`), `--board` (update board.json + run evaluator), `--consistency`, `--sweep`, `--list-repos`.
+`src/telemetry/__main__.py` entry points: `--facts` (sync sessions.db and re-render `docs/dashboard.html`), `--board` (update board.json + run evaluator), `--consistency`, `--sweep`, `--list-repos`, `--loop-status` (write `loop-status.json`: each metacognition stage's last run and next due date), `--graduate` (move ledger rows whose verdict has read `confirmed` for 4 days to the ledger log; `--dry-run` reports only).
 
 ---
 

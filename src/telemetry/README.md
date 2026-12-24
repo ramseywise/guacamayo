@@ -62,7 +62,7 @@ content well before its mtime suggests. Safe to delete; nothing should read it.
 
 ## Signal registry — `signals.py`
 
-69 declared signals: **30 registered** with resolvers, **2 needs-collection** (awaiting an
+75 declared signals: **36 registered** with resolvers, **2 needs-collection** (awaiting an
 instrumentation change), **37 unobservable** with current data.
 
 An unobservable signal is deliberately kept rather than deleted. It names a thing worth

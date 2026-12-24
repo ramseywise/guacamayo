@@ -101,6 +101,7 @@ _ACTION_PLANE: dict[str, str] = {
     "promote_pattern": PLANE_METACOGNITION,
     "revert_experiment": PLANE_METACOGNITION,
     "ledger_row": PLANE_METACOGNITION,
+    "graduate_ledger_row": PLANE_METACOGNITION,
     "schedule_job": PLANE_CONTROL,
     "disable_job": PLANE_CONTROL,
     "alert_threshold": PLANE_CONTROL,

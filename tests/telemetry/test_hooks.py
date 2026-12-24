@@ -80,3 +80,49 @@ def test_wake_nudge_uses_the_documented_session_start_shape() -> None:
     output = json.loads(result.stdout)["hookSpecificOutput"]
     assert output["hookEventName"] == "SessionStart"
     assert "/meta-wake" in output["additionalContext"]
+
+
+def _nudge_context(repo: Path) -> str:
+    result = _run(
+        HOOKS / "session-wake-nudge.sh",
+        {"hook_event_name": "SessionStart"},
+        WAKE_NUDGE_REPO_DIR=str(repo),
+    )
+    assert result.returncode == 0
+    return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def _loop_line(context: str) -> str:
+    return next(line for line in context.splitlines() if line.startswith("loop:"))
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the nudge reads the status file with jq")
+def test_wake_nudge_prints_the_loop_status_file(tmp_path: Path) -> None:
+    from telemetry import loop_status
+
+    sounding = tmp_path / ".sounding"
+    (sounding / "insights").mkdir(parents=True)
+    (sounding / "insights" / "insights-log.md").write_text("## 2026-12-20, run\n")
+    (sounding / "insights" / "2026-12-20-retro-auto.md").write_text("### F1: a\n### F2: b\n")
+    (sounding / "tooling-ledger-log.md").write_text("## R16 — 2026-12-24\n")
+    loop_status.write(sounding)
+
+    context = _nudge_context(tmp_path)
+    line = _loop_line(context)
+    assert "insights 2026-12-20" in line
+    assert "feedback never" in line
+    assert "retro R16 2026-12-24" in line
+    assert "undecided retro proposals: 2" in line
+    assert "compacts=" not in context
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the nudge reads the status file with jq")
+def test_wake_nudge_names_an_overdue_stage(tmp_path: Path) -> None:
+    status = tmp_path / ".sounding" / "telemetry" / "loop-status.json"
+    status.parent.mkdir(parents=True)
+    status.write_text(json.dumps({"stages": {"retro": {"overdue": True}}, "proposals": {}}))
+    assert "OVERDUE: retro" in _loop_line(_nudge_context(tmp_path))
+
+
+def test_wake_nudge_says_so_when_the_status_file_is_missing(tmp_path: Path) -> None:
+    assert "status file missing" in _loop_line(_nudge_context(tmp_path))
