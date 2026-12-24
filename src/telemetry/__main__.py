@@ -83,10 +83,21 @@ def main() -> None:
         from telemetry.sweep import main as sweep_main
 
         sweep_main()
+    elif "--parity" in sys.argv:
+        sys.argv.remove("--parity")
+        from telemetry.parity import parity_main
+
+        parity_main()
+    elif "--review-units" in sys.argv:
+        sys.argv.remove("--review-units")
+        from telemetry.parity import units_main
+
+        units_main()
     else:
         print(
             "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
-            " | --loop-status | --graduate | --recheck | --judge-proposals] [options]",
+            " | --loop-status | --graduate | --recheck | --judge-proposals | --parity"
+            " | --review-units] [options]",
             file=sys.stderr,
         )
         raise SystemExit(2)

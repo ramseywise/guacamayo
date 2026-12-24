@@ -30,9 +30,10 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 | `/meta-dream` | Session end | Write reflection + growth entries + final dashboard update + conditionally: synthesize seeds (if 5+ entries), **foreground-spawn `/meta-retro`** (if retro-worthy or overdue), tidy indexes. **Sole transformer** of identity files |
 | `/meta-insights` | Auto-spawned by grow/retro | Reads `sessions.db` + hook logs; writes `insights-log.md`. Detects friction patterns, token economics, context health signals |
 | `/meta-retro` | Auto after feedback, or overdue | **Repo-local.** Reads insights-log + tooling ledger; proposes config diffs (hooks, skills, rules). Propose-only — silence is not approval |
-| `/meta-feedback` | **Manual — human gate** | **Repo-local.** Verifies insight claims against raw corpus; routes confirmed findings → retro, phantom findings → metric fix; writes `.sounding/telemetry/feedback-log.md` |
+| `/meta-feedback` | Auto after insights (retro job), or by hand | **Repo-local.** Verifies insight claims against raw corpus; routes confirmed findings → retro, phantom findings → metric fix; writes `.sounding/telemetry/feedback-log.md`. Its verdicts are advice |
 | `/track` | Any session | Adds a typed hypothesis row to `tooling-ledger.md` with a verification metric (`absence:`, `count-drop:`, `presence:`, `ratio:`) |
 | `/portfolio-sweep` | Weekly (launchd) or on demand | Runs `uv run telemetry --sweep` over every repo in `repos.toml` — git/PR state + review of what changed on each default branch — and summarises `.sounding/sweeps/<date>.md`. Report only |
+| `/portfolio-review` | On demand (after large changes, or quarterly) | Reviews what is *there*, not what changed: `uv run telemetry --parity` (21 engineering and harness practices per repo), a folder-by-folder walkthrough over `uv run telemetry --review-units`, and the `wander` agent's questions, then one proposed backlog per repo in `.sounding/reviews/<date>/`. Propose-only: it asks before any issue is created |
 
 > **Note** (GUA-150, 2026-08-20; loop status added 2026-12-24, #187): `uv run telemetry
 > --loop-status` writes `.sounding/telemetry/loop-status.json`: each loop stage's last run,
@@ -48,6 +49,13 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 > changed, and records `failed` rows in `actions.jsonl`, which the Loop Health tab shows. The
 > retro runs when no retro report is newer than 7 days;
 > it is propose-only: it writes `.sounding/insights/<date>-retro-auto.md` and nothing else.
+> **Feedback runs unattended between insights and retro** (2026-12-24): the retro job starts
+> `/meta-feedback` first when the insights log has a section newer than the last feedback run.
+> It adds one `# Feedback Run — <date> (unattended)` section to `feedback-log.md` and writes
+> nothing else; the retro prompt tells the retro to cite that run's verdict on each finding and
+> to propose no enforcement for a `PHANTOM` or `INVERTED` claim. The verdicts are advice, a
+> failed run (`spawn_feedback` `failed` in `actions.jsonl`) does not stop the retro, and
+> `loop-status.json` marks feedback overdue the day after an unchecked insights section.
 > **The loop applies one change unattended** (2026-12-24, #187): after `--facts`, the facts job
 > runs `uv run telemetry --graduate` (`src/telemetry/graduation.py`), which moves an active
 > ledger row to `tooling-ledger-log.md` as `verified` once its typed verdict has read
@@ -238,6 +246,13 @@ lands in `.sounding/sweeps/` (git-ignored — it covers private repos): `<date>.
 `<date>.state.json`, `findings.json` ledger (open / acknowledged via `[x]` / resolved).
 The review cursor advances only past a clean run. The review uses the agent SDK on the plan;
 the cron mode unsets `ANTHROPIC_API_KEY`.
+
+**Portfolio review** (`src/telemetry/parity.py`, `/portfolio-review`, on demand): `telemetry --parity`
+prints a practice matrix over each repo's tracked files (existence checks by regex, so a gap is
+a prompt to open the file), and `telemetry --review-units --out <dir>` splits each repo into
+folder-shaped units for one reviewing agent each. Output goes to `.sounding/reviews/<date>/`
+(git-ignored, same private-repo rule as the sweep). It does not run the 12-dimension driver;
+that stays on the diff.
 
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.

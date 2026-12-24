@@ -8,12 +8,18 @@ the registry is the same failure as a repo that was never on a list.
 
 from __future__ import annotations
 
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-REGISTRY_PATH = Path(__file__).resolve().parents[2] / "repos.toml"
+# `TELEMETRY_REPOS_TOML` points every reader at another registry. `scripts/make_demo.py` sets
+# it so the sample dashboard lists its made-up repos and reads nothing from the real ones.
+REGISTRY_ENV = "TELEMETRY_REPOS_TOML"
+REGISTRY_PATH = Path(
+    os.environ.get(REGISTRY_ENV) or Path(__file__).resolve().parents[2] / "repos.toml"
+)
 
 ROLES = frozenset({"platform", "product", "retiring"})
 VISIBILITIES = frozenset({"public", "private"})

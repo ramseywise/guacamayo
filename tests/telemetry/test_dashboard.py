@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from telemetry.catalogue import Entry
 from telemetry.dashboard import (
     _CONTEXT_BUCKETS,
     COMPACT_METRICS,
@@ -1785,6 +1786,9 @@ def test_trend_7d_flattens_faceted_metrics_chronologically(tmp_path: Path) -> No
 # --- GUA-137 Step 2: the component attached to three surfaces --------------
 
 
+_WORKFLOW_EXECUTE = (Entry("workflow-execute", "skill", "guacamayo", False),)
+
+
 def _multi_day_skill_store(tmp_path: Path) -> Path:
     store = tmp_path / "facts.db"
     upsert(
@@ -1804,7 +1808,9 @@ def _multi_day_skill_store(tmp_path: Path) -> Path:
 
 def test_skill_economics_renders_a_sparkline_per_skill(tmp_path: Path) -> None:
     """Surface 1: skills carry the shared component."""
-    html_out = render_skill_economics_card(_multi_day_skill_store(tmp_path))
+    html_out = render_skill_economics_card(
+        _multi_day_skill_store(tmp_path), entries=_WORKFLOW_EXECUTE
+    )
 
     assert "<th>7d</th>" in html_out, "the trend column header should exist"
     assert 'class="sparkline"' in html_out
@@ -1824,7 +1830,7 @@ def test_skill_economics_single_day_renders_no_sparkline(tmp_path: Path) -> None
         ],
         store,
     )
-    html_out = render_skill_economics_card(store)
+    html_out = render_skill_economics_card(store, entries=_WORKFLOW_EXECUTE)
 
     assert 'class="sparkline"' not in html_out
     assert "no trend (n=1)" in html_out

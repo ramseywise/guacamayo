@@ -13,6 +13,7 @@ Run it with::
     uv run python -m review.evals run --arm panel
     uv run python -m review.evals run --arm baseline --repeats 3 --max-usd 5
     uv run python -m review.evals report
+    uv run python -m review.evals check      # are the committed results still current?
 
 Runs are appended to one JSONL file and skipped when already there, so an interrupted run
 resumes. A run stops starting new cases once it has spent ``--max-usd``. Scoring happens at report time from the stored findings: changing a label or the
@@ -28,9 +29,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime
+import hashlib
 import json
 import re
 import shutil
+import statistics
 import sys
 import tempfile
 import time
@@ -47,14 +50,30 @@ from review.driver import (
     run_review,
     sdk_scan,
 )
-from review.prompts import _DRIVER_MODE_SUFFIX, _scan_task_prompt
-from review.schemas.models import REPORTER_ID_PREFIX, Reporter
+from review.prompts import (
+    _DRIVER_MODE_SUFFIX,
+    FINDINGS_SCHEMA,
+    _scan_task_prompt,
+    load_agent_prompt,
+)
+from review.schemas.models import DIMENSIONS, REPORTER_ID_PREFIX, Reporter
 from review.validation import validate_finding
 from telemetry.judge import THRESHOLD, Judge, JudgeError, Question, default_judge, judge
 
 EVAL_DIR = Path(__file__).resolve().parents[2] / "evals" / "review"
 CASES_DIR = EVAL_DIR / "cases"
 RESULTS_PATH = EVAL_DIR / "results.jsonl"
+README_PATH = EVAL_DIR / "README.md"
+# The runs the README's results table is built from. `check` fails when a prompt has changed
+# since these were measured, or when the table no longer matches them.
+CURRENT_RESULTS = (
+    EVAL_DIR / "results-2026-12-24.jsonl",
+    EVAL_DIR / "results-2026-12-24-judged.jsonl",
+)
+TABLE_START = "<!-- results:start (written by `review.evals report --write-readme`) -->"
+TABLE_END = "<!-- results:end -->"
+# Cases without a `batch` in case.toml are the first 30, written before any run.
+FIRST_BATCH = "2026-12-17"
 
 # Reviewers cite the line that fails or the line that should change; those are rarely more
 # than a few lines apart.
@@ -112,6 +131,7 @@ class Case:
     root: Path
     files: list[str]
     labels: list[Label] = field(default_factory=list)
+    batch: str = FIRST_BATCH
 
     @property
     def defects(self) -> set[int]:
@@ -150,7 +170,7 @@ def load_case(case_dir: Path) -> Case:
         raise ValueError(f"{case_dir.name}: unknown kind {spec['kind']!r}")
     if (spec["kind"] == "defect") != bool(labels):
         raise ValueError(f"{case_dir.name}: kind {spec['kind']!r} does not fit its labels")
-    return Case(case_dir.name, spec["kind"], root, files, labels)
+    return Case(case_dir.name, spec["kind"], root, files, labels, spec.get("batch", FIRST_BATCH))
 
 
 def load_cases(cases_dir: Path = CASES_DIR) -> list[Case]:
@@ -255,6 +275,24 @@ def _run_baseline(config: DriverConfig) -> dict:
 _ARMS = {"panel": _run_panel, "baseline": _run_baseline}
 
 
+def prompt_version(arm: str) -> str:
+    """Short hash of every prompt and the output schema an arm uses.
+
+    The panel's hash covers all dimensions, whichever ones a case activates, so one edited
+    checklist changes it. Stored on each row; `check` compares it with the prompts on disk.
+    """
+    digest = hashlib.sha256(json.dumps(FINDINGS_SCHEMA, sort_keys=True).encode())
+    if arm == "baseline":
+        digest.update(BASELINE_PROMPT.encode())
+    else:
+        config = DriverConfig(repo=EVAL_DIR, files=[])
+        for dimension in sorted(d.name for d in DIMENSIONS):
+            digest.update(
+                load_agent_prompt(dimension, config.agents_dir, config.skills_dir).encode()
+            )
+    return digest.hexdigest()[:12]
+
+
 def run_one(case: Case, arm: str, repeat: int, model: str) -> dict:
     """Run one arm on one case, in a temp copy that gives away neither the case id nor labels."""
     with tempfile.TemporaryDirectory(prefix="review-") as tmp:
@@ -270,6 +308,7 @@ def run_one(case: Case, arm: str, repeat: int, model: str) -> dict:
             "arm": arm,
             "repeat": repeat,
             "model": model,
+            "prompt_version": prompt_version(arm),
             "started": started.isoformat(timespec="seconds"),
             "seconds": round(elapsed, 1),
             "cost_usd": sum(u.cost_usd or 0.0 for u in config.usage),
@@ -542,6 +581,48 @@ def union_rows(rows: list[dict]) -> list[dict]:
     ]
 
 
+def _span(values: list[int]) -> str:
+    """Lowest to highest across runs, with the mean when they differ."""
+    if min(values) == max(values):
+        return str(values[0])
+    return f"{min(values)} to {max(values)} (mean {statistics.fmean(values):.1f})"
+
+
+def variance(cases: dict[str, Case], rows: list[dict]) -> dict | None:
+    """How much one arm's score moves between repeats, or None with fewer than two.
+
+    Only repeats that cover every case the arm ran count: a repeat of two cases says nothing
+    about the spread of a whole run.
+    """
+    by_repeat: dict[int, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_repeat[row["repeat"]].append(row)
+    full = max(len({r["case"] for r in group}) for group in by_repeat.values())
+    runs = [group for group in by_repeat.values() if len({r["case"] for r in group}) == full]
+    if len(runs) < 2:
+        return None
+    scores = [summarise(cases, group) for group in runs]
+    times_caught: dict[tuple[str, int], int] = defaultdict(int)
+    for group in runs:
+        for row in group:
+            case = cases[row["case"]]
+            hits = caught(case, [f for f in row["findings"] if impact(f) in ACTIONABLE])
+            for defect in case.defects:
+                times_caught[(case.id, defect)] += defect in hits
+    return {
+        "runs": len(runs),
+        "cases": full,
+        "defects": scores[0]["defects"],
+        "caught": [s["caught_actionable"] for s in scores],
+        "false_alarms": [s["clean_actionable"] for s in scores],
+        "clean_flagged": [s["clean_flagged"] for s in scores],
+        "clean_runs": scores[0]["clean_runs"],
+        "always": sum(n == len(runs) for n in times_caught.values()),
+        "sometimes": sorted(k[0] for k, n in times_caught.items() if 0 < n < len(runs)),
+        "never": sorted(k[0] for k, n in times_caught.items() if n == 0),
+    }
+
+
 def by_dimension(cases: dict[str, Case], rows: list[dict]) -> dict[str, dict]:
     """What each dimension found by itself, from findings before dedup.
 
@@ -606,6 +687,52 @@ def render_report(cases: list[Case], rows: list[dict]) -> str:
             merged = summarise(index, union_rows(mine))
             out.append(_arm_row(f"{arm} ({model}, {repeats} runs combined)", merged))
 
+    spreads = [
+        (arm, variance(index, [r for r in rows if (r["arm"], r["model"]) == (arm, model)]))
+        for arm, model in arms
+    ]
+    if any(v for _, v in spreads):
+        out += [
+            "",
+            (
+                "| Arm | Full runs | Caught as blocker/important, per run | Clean cases flagged, "
+                "per run | False alarms, per run | Caught in every run | In some runs | In none |"
+            ),
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for arm, v in spreads:
+            if not v:
+                continue
+            some = f"{len(v['sometimes'])} ({', '.join(v['sometimes'])})" if v["sometimes"] else "0"
+            none = f"{len(v['never'])} ({', '.join(v['never'])})" if v["never"] else "0"
+            out.append(
+                f"| {arm} | {v['runs']} x {v['cases']} cases | {_span(v['caught'])} of "
+                f"{v['defects']} | {_span(v['clean_flagged'])} of {v['clean_runs']} "
+                f"| {_span(v['false_alarms'])} | {v['always']} | {some} | {none} |"
+            )
+
+    batches = sorted({c.batch for c in cases})
+    if len(batches) > 1:
+        out += [
+            "",
+            "| Cases added | Arm | Caught as blocker/important | Clean cases flagged | False alarms |",
+            "|---|---|---|---|---|",
+        ]
+        for batch in batches:
+            for arm, model in arms:
+                mine = [
+                    r
+                    for r in rows
+                    if (r["arm"], r["model"]) == (arm, model) and index[r["case"]].batch == batch
+                ]
+                if not mine:
+                    continue
+                s = summarise(index, mine)
+                out.append(
+                    f"| {batch} | {arm} | {_pct(s['caught_actionable'], s['defects'])} "
+                    f"| {_pct(s['clean_flagged'], s['clean_runs'])} | {s['clean_actionable']} |"
+                )
+
     panel = [r for r in rows if r["arm"] == "panel"]
     if panel:
         out += [
@@ -640,6 +767,57 @@ def render_report(cases: list[Case], rows: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
+def readme_table(text: str) -> str | None:
+    """The generated results block of the README, or None when the markers are missing."""
+    if TABLE_START not in text or TABLE_END not in text:
+        return None
+    return text.split(TABLE_START, 1)[1].split(TABLE_END, 1)[0].strip()
+
+
+def write_readme_table(report: str, path: Path = README_PATH) -> None:
+    text = path.read_text()
+    if readme_table(text) is None:
+        raise ValueError(f"{path} has no results markers")
+    head, rest = text.split(TABLE_START, 1)
+    path.write_text(
+        f"{head}{TABLE_START}\n{report.strip()}\n{TABLE_END}{rest.split(TABLE_END, 1)[1]}"
+    )
+
+
+def check(
+    cases: list[Case],
+    results: tuple[Path, ...] = CURRENT_RESULTS,
+    readme: Path = README_PATH,
+) -> list[str]:
+    """Reasons the committed results can no longer be trusted; empty when they can.
+
+    A reviewer prompt may change only together with a new run: the hash stored on each row
+    must be the hash of the prompts on disk, and the README's table must be what `report`
+    prints from those rows.
+    """
+    rows = [row for path in results for row in read_rows(path)]
+    if not rows:
+        return [f"no rows in {', '.join(p.name for p in results)}"]
+    problems: list[str] = []
+    for arm in sorted({r["arm"].removesuffix(JUDGE_ARM_SUFFIX) for r in rows}):
+        current = prompt_version(arm)
+        stored = {
+            r.get("prompt_version") for r in rows if r["arm"].removesuffix(JUDGE_ARM_SUFFIX) == arm
+        }
+        if stored != {current}:
+            was = ", ".join(sorted(str(v) for v in stored))
+            problems.append(
+                f"{arm}: results were measured with prompts {was}; the prompts on disk are "
+                f"{current}. Run the eval again and commit the rows."
+            )
+    if readme_table(readme.read_text()) != render_report(cases, rows).strip():
+        problems.append(
+            f"{readme.name}: the results table does not match the committed rows. "
+            "Run `review.evals report --write-readme`."
+        )
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="review.evals", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -652,6 +830,12 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--case", action="append", help="only this case id; repeatable")
     rep_p = sub.add_parser("report", help="score stored runs (no model calls)")
     rep_p.add_argument("--with", dest="extra", type=Path, action="append", default=[])
+    rep_p.add_argument(
+        "--write-readme",
+        action="store_true",
+        help="put the tables for the current results in the README",
+    )
+    sub.add_parser("check", help="fail when the committed results are out of date (no calls)")
     judge_p = sub.add_parser("judge", help="judge stored findings (calls the judge only)")
     judge_p.add_argument("--out", type=Path, required=True)
     judge_p.add_argument("--workers", type=int, default=4)
@@ -664,7 +848,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cases = load_cases()
+    if args.command == "check":
+        problems = check(cases)
+        for problem in problems:
+            print(f"[eval] {problem}", file=sys.stderr)
+        return 1 if problems else 0
     if args.command == "report":
+        if args.write_readme:
+            rows = [row for path in CURRENT_RESULTS for row in read_rows(path)]
+            write_readme_table(render_report(cases, rows))
+            return 0
         rows = [row for path in (args.results, *args.extra) for row in read_rows(path)]
         print(render_report(cases, rows))
         return 0

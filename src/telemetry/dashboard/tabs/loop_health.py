@@ -109,12 +109,13 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
 
     * Capture  — ``sessions.db`` mtime  (librarian-owned; guacamayo reads it)
     * Insights — ``insights-log.md`` max date header
-    * Feedback — ``feedback-log.md`` last ``# Feedback Run`` header (grey when never run)
+    * Feedback — ``feedback-log.md`` last ``# Feedback Run`` header (grey when never run;
+      a fresh run is yellow while the insights log is newer than it)
     * Retro    — ``tooling-ledger-log.md`` last ``## R<N>`` header
     * Config   — ``tooling-ledger.md`` open hypothesis count
 
-    Color coding: green (<24 h), yellow (1–7 d), red (>7 d or absent). Insights and Retro
-    are also red when their last unattended run failed, whatever the age of their output:
+    Color coding: green (<24 h), yellow (1–7 d), red (>7 d or absent). Insights, Feedback
+    and Retro are also red when their last unattended run failed, whatever the age of their output:
     a fresh file written by hand must not hide a dead scheduler.
     Each cell also renders the row count used so the frame is always visible.
 
@@ -176,16 +177,23 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
         hyp_count = max(0, len(rows_found) - 1)
 
     # ── Feedback: last # Feedback Run header in feedback-log.md ─────────────
-    # Manual gate, but still observable: a gate that never fires is exactly what
-    # a "healthy" pipeline would otherwise hide. Absent log renders grey "never
-    # run" rather than red, so an unfired gate reads as awaiting its first run.
-    fb_dt = _as_dt(last_feedback_date(sounding_root))
+    # Feedback follows insights (the retro job runs it when the insights log is newer).
+    # It ages like the other stages, and a fresh run that does not cover the newest
+    # insights section is amber, not green. Absent log renders grey "never run" rather
+    # than red, so an unfired stage reads as awaiting its first run.
+    feedback_day = last_feedback_date(sounding_root)
+    insights_day = last_insights_date(sounding_root)
+    fb_dt = _as_dt(feedback_day)
     if fb_dt is None:
         fb_glyph, fb_label = "—", "never run"
-        fb_detail, fb_style = "manual gate — not yet run", "color:var(--text-3)"
+        fb_detail, fb_style = "not yet run", "color:var(--text-3)"
     else:
         fb_glyph, fb_label = _age_label(fb_dt, now=now)
-        fb_detail, fb_style = "manual gate", _cell_style(fb_glyph)
+        fb_detail = "covers the newest insights run"
+        if insights_day and insights_day > str(feedback_day):
+            fb_detail = f"insights {insights_day} not yet checked"
+            fb_glyph = "⚠" if fb_glyph == "✓" else fb_glyph
+        fb_style = _cell_style(fb_glyph)
 
     def _stage(name: str, glyph: str, label: str, detail: str, style: str) -> str:
         return (
@@ -204,6 +212,9 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
         ins_glyph, ins_detail = "✗", f"last auto-run failed: {reason}"
     if reason := _last_spawn_failure(actions_log, "spawn_retro"):
         retro_glyph, retro_label_text = "✗", f"last auto-run failed: {reason}"
+    if reason := _last_spawn_failure(actions_log, "spawn_feedback"):
+        fb_glyph, fb_detail = "✗", f"last auto-run failed: {reason}"
+        fb_style = _cell_style(fb_glyph)
 
     config_label = f"{hyp_count} pending" if hyp_count else "0 pending"
     config_style = "color:var(--warn)" if hyp_count > 5 else "color:var(--text-2)"
@@ -230,8 +241,8 @@ def render_pipeline_health_region(store: Path, sounding_root: Path | None = None
         '<div class="card-title">Pipeline health</div>'
         '<p class="card-note">Each stage of the metacognition pipeline — last run time '
         "and freshness. Green &lt;24 h, yellow 1–7 d, red &gt;7 d, never, or last automatic run failed. "
-        "Feedback is a permanent human gate — manual, but still aged, so a gate "
-        "that never fires cannot hide behind a healthy loop.</p>"
+        "Feedback runs unattended after each insights run; a fresh run that does not cover "
+        "the newest one is yellow. Its verdicts are advice: a person decides each proposal.</p>"
         f'<div class="ph-grid" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px">'
         f"{cells}</div>"
         '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'
@@ -739,6 +750,17 @@ def _effect_cell(rec: dict[str, Any]) -> str:
     return html.escape(_truncate(str(effect), 60))
 
 
+# The page lists the newest decisions only. The log passed 5,000 rows in December 2026 and
+# made the tab 240,000px tall; the counts in the note still cover every row.
+DECISION_LOG_ROWS = 50
+
+
+def _shown_note(shown: int, total: int) -> str:
+    if shown == total:
+        return ""
+    return f"The table shows the newest {shown} of {total:,}; the counts cover all of them. "
+
+
 def render_decision_log_region(records: list[dict[str, Any]] | None) -> str:
     """DECISION-LOG region: one row per decision, grouped by plane."""
     if not records:
@@ -774,9 +796,16 @@ def render_decision_log_region(records: list[dict[str, Any]] | None) -> str:
             str(r.get("ts") or ""),
         ),
     )
+    for rec in decisions:
+        plane_counts[str(rec.get("plane") or "work")] += 1
+    shown = {
+        id(rec)
+        for rec in sorted(decisions, key=lambda r: str(r.get("ts") or ""))[-DECISION_LOG_ROWS:]
+    }
     for rec in ordered:
+        if id(rec) not in shown:
+            continue
         plane = str(rec.get("plane") or "work")
-        plane_counts[plane] += 1
         outcome = str(rec.get("outcome") or "unknown")
         pill = _OUTCOME_PILL.get(outcome, "pend")
         reason = _truncate(str(rec.get("reason") or ""), 90)
@@ -801,6 +830,7 @@ def render_decision_log_region(records: list[dict[str, Any]] | None) -> str:
         '<div class="card-title">What the loops decided &mdash; and what got measured</div>'
         f'<p class="card-note">One row per decision in '
         f"<code>actions.jsonl</code>, grouped by plane ({plane_note}). "
+        f"{_shown_note(len(shown), len(decisions))}"
         f'"Effect measured" distinguishes a decision that was re-read from one that '
         f"was never looked at again.</p>"
         '<div class="overflow-x"><table class="dl">'

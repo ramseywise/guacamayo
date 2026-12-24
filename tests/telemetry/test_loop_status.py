@@ -139,6 +139,39 @@ def test_insights_is_overdue_past_day_four(sounding: Path, last: str, overdue: b
     assert insights["age_days"] == (NOW.date() - datetime.fromisoformat(last).date()).days
 
 
+@pytest.mark.parametrize(
+    ("insights", "feedback", "next_due", "overdue"),
+    [
+        ("2026-12-20", "2026-12-20", None, False),  # the run covers the newest claims
+        ("2026-12-20", "2026-12-22", None, False),
+        ("2026-12-24", "2026-12-20", "2026-12-25", False),  # due, the job has a day
+        ("2026-12-22", "2026-12-20", "2026-12-23", True),
+        ("2026-12-22", None, "2026-12-23", True),  # never run, claims waiting
+        (None, None, None, False),  # no claims to check
+    ],
+)
+def test_feedback_is_due_only_while_insights_is_newer(
+    sounding: Path, insights: str | None, feedback: str | None, next_due: str | None, overdue: bool
+) -> None:
+    if insights:
+        (sounding / "insights" / "insights-log.md").write_text(f"## {insights}\n")
+    if feedback:
+        (sounding / "telemetry" / "feedback-log.md").write_text(
+            f"# Feedback Run — {feedback} (unattended)\n"
+        )
+    stage = loop_status.collect(sounding, now=NOW)["stages"]["feedback"]
+    assert (stage["last"], stage["next_due"], stage["overdue"]) == (feedback, next_due, overdue)
+
+
+def test_a_failed_feedback_spawn_reaches_the_attention_list(sounding: Path) -> None:
+    _actions(
+        sounding, {"action": "spawn_feedback", "outcome": "failed", "reason": "claude exited 1"}
+    )
+    status = loop_status.collect(sounding, now=NOW)
+    assert status["stages"]["feedback"]["last_spawn"]["outcome"] == "failed"
+    assert "feedback: last unattended run failed (claude exited 1)" in status["attention"]
+
+
 def test_last_spawn_skips_declines_and_keeps_the_failure_reason(sounding: Path) -> None:
     _actions(
         sounding,
@@ -178,4 +211,4 @@ def test_write_creates_the_file_and_its_folder(tmp_path: Path) -> None:
         "attention",
     }
     assert set(status["stages"]) == {"capture", "insights", "feedback", "retro"}
-    assert status["stages"]["feedback"]["manual"] is True
+    assert status["stages"]["feedback"]["overdue"] is False

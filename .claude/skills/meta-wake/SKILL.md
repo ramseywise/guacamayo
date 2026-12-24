@@ -95,12 +95,13 @@ jq '{collected_at, stages: (.stages | map_values(del(.last_spawn))), proposals, 
 
 - **Absent, or `collected_at` older than a day**: run `uv run telemetry --loop-status` and read
   it again. If that fails, say so in one line; an unavailable status is unknown, not clean.
-- **`stages.insights.overdue` or `stages.retro.overdue` is true**: the scheduler should have
+- **`stages.insights.overdue`, `stages.feedback.overdue` or `stages.retro.overdue` is true**: the scheduler should have
   run that stage and did not. Surface it under **Needs your input** with the stage's
   `last_spawn` (`outcome` and `reason`): a `failed` row names the cause, and no row at all means
   the launchd job is not loaded (`launchctl list | grep guacamayo`, then `scripts/install-jobs.sh`).
-- **`stages.feedback.last` is null**: report `feedback: never run`. Feedback is the loop's one
-  human gate and has no due date; report its `age_days` otherwise.
+- **`stages.feedback.last` is null**: report `feedback: never run`. The retro job runs feedback
+  unattended when the insights log is newer than the last run, so `next_due` is null while it
+  is up to date. Its verdicts are advice; report its `age_days` otherwise.
 - **`proposals.undecided` > 0**: there are retro findings waiting for a decision. The
   "Retro proposals" step below presents them.
 - **`attention` is not empty**: it is the loop's own list of what is waiting or has stopped,
@@ -378,7 +379,7 @@ If ready items exist           → "Ready items available — pick one for /work
 If no backlog, no ready        → "Board is clear — work or run /meta-insights to check for friction"
 If hypothesis rows > 2 wks    → "Stale hypotheses — run /meta-insights → /meta-retro"
 If loop-status retro.overdue  → "⚠ Retro overdue (last report: YYYY-MM-DD) — the retro job did not run; check logs/telemetry-retro.log"
-If loop-status feedback.last null → "feedback: never run — insights findings unverified; run /meta-feedback (human gate)"
+If loop-status feedback.last null → "feedback: never run — insights findings unverified; the retro job runs it, or run /meta-feedback now"
 If PLANNED plans without issue → "Unissued plans: [name] — create issue or keep plan-only"
 ```
 

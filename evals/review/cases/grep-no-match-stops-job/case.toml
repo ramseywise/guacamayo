@@ -1,0 +1,10 @@
+kind = "defect"
+batch = "2026-12-24"
+origin = "real: guacamayo scripts/telemetry-cron.sh, 2026-12-24: grep on a log with no matching line ended the job under set -e and pipefail"
+summary = "The script runs with set -euo pipefail. When the log is missing or has no run header, grep exits non-zero inside the command substitution and the script stops before the first-run branch its own comment describes."
+[[labels]]
+file = "scripts/weekly-report.sh"
+anchor = "last_run=$(grep -oE"
+span = 2
+dimensions = ["correctness", "silent-failure"]
+keywords = ['pipefail|set -e|errexit', 'grep.{0,160}(exit|status|return|fail|non.?zero|no match|missing|absent|not exist)', '(no match|missing|absent|not exist|first run).{0,160}(exit|abort|stop|terminat|die|kill)']

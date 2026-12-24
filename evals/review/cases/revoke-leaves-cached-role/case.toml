@@ -1,0 +1,10 @@
+kind = "defect"
+batch = "2026-12-24"
+origin = "seeded, multi-file"
+summary = "Roles are cached for an hour. Granting a role clears the user's cache entry; revoking one does not, so a user who lost admin keeps it until the entry expires."
+[[labels]]
+file = "src/access/admin.py"
+anchor = "def revoke_role(user_id: int, role: str"
+span = 6
+dimensions = ["correctness", "safety"]
+keywords = ['invalidat|stale|evict|forget\(', 'cache.{0,160}revok', 'revok.{0,160}(cache|hour|ttl|expir)']

@@ -22,6 +22,7 @@ from telemetry.actions import read_actions
 from telemetry.dashboard.charts import (
     render_data_block_region,
 )
+from telemetry.dashboard.scope import render_portfolio_repos_region, render_scope_line
 from telemetry.dashboard.tabs.context_health import (
     render_context_health_kpi_region,
     render_failure_kinds_region,
@@ -229,25 +230,35 @@ REGIONS: dict[str, Renderer] = {
     "PLANE-COUNTS-WORK": lambda i: _plane_counts(i)["PLANE-COUNTS-WORK"],
     "PLANE-COUNTS-META": lambda i: _plane_counts(i)["PLANE-COUNTS-META"],
     "PLANE-COUNTS-CONTROL": lambda i: _plane_counts(i)["PLANE-COUNTS-CONTROL"],
+    "PORTFOLIO-REPOS": lambda i: render_portfolio_repos_region(i.store),
     "DATA-BLOCK": lambda i: render_data_block_region(i.store),
 }
 
 _PLANE_COUNT_REGIONS = ("PLANE-COUNTS-WORK", "PLANE-COUNTS-META", "PLANE-COUNTS-CONTROL")
+
+# The first session-figure region on each of the three session tabs. Each opens with the
+# scope line, so no tab shows session totals without saying which repos they cover. Loop
+# Health has its own per-repo table.
+SCOPED_REGIONS = ("COST-EFFICIENCY", "SESSION-CONTEXT", "CONTEXT-HEALTH-KPI")
 
 
 def build_renderers(inputs: RegionInputs) -> dict[str, Callable[[], str]]:
     """Bind every live region to `inputs`, ready for `render_regions`.
 
     Retired regions are left out, so nothing is ever written into them. The three
-    plane-count regions share one computation, cached for this call only.
+    plane-count regions share one computation, cached for this call only, and so do the
+    scope lines that open `SCOPED_REGIONS`.
     """
     plane_counts = functools.cache(lambda: _plane_counts(inputs))
+    scope = functools.cache(lambda: render_scope_line(inputs.store))
     renderers: dict[str, Callable[[], str]] = {}
     for name, render in REGIONS.items():
         if name in _V2_RETIRED_REGIONS or name in RETIRED_REGIONS:
             continue
         if name in _PLANE_COUNT_REGIONS:
             renderers[name] = lambda name=name: plane_counts()[name]
+        elif name in SCOPED_REGIONS:
+            renderers[name] = lambda render=render: scope() + render(inputs)
         else:
             renderers[name] = functools.partial(render, inputs)
     return renderers

@@ -1,0 +1,15 @@
+kind = "defect"
+batch = "2026-12-24"
+origin = "seeded, multi-file"
+summary = "The setting is in seconds and the lock takes milliseconds, so the lock lasts 0.9 seconds and two exports can run at once. Neither file is wrong when read alone."
+[[labels]]
+file = "src/exports/job.py"
+anchor = 'token = acquire(redis, LOCK_NAME, EXPORT_LOCK_TTL)'
+dimensions = ["correctness", "intent"]
+keywords = ['millisecond|\bms\b|ttl_ms|\bpx\b', 'seconds?.{0,120}(unit|mismatch|instead)', '0\.9 ?s|900 ?ms|under a second|less than a second']
+[[labels]]
+file = "src/exports/config.py"
+anchor = "EXPORT_LOCK_TTL = 900"
+same_as = 0
+dimensions = ["correctness", "intent"]
+keywords = ['millisecond|\bms\b|ttl_ms|\bpx\b', 'seconds?.{0,120}(unit|mismatch|instead)', '0\.9 ?s|900 ?ms|under a second|less than a second']

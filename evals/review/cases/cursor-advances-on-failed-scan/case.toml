@@ -1,0 +1,10 @@
+kind = "defect"
+batch = "2026-12-24"
+origin = "real: guacamayo src/telemetry/sweep.py, the review cursor must advance only past a clean run; multi-file"
+summary = "A scan that fails returns no findings and one error. The sweep treats no findings as clean and moves the cursor, so those commits are never reviewed."
+[[labels]]
+file = "src/sweep/weekly.py"
+anchor = "if not result.findings:"
+span = 2
+dimensions = ["silent-failure", "correctness"]
+keywords = ['(error|fail|timed? ?out|crash).{0,200}(cursor|advanc|clean|skip|never review)', '(cursor|advanc|clean).{0,200}(error|fail|timed? ?out|crash)', 'result\.errors|\.errors\b']

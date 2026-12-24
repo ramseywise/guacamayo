@@ -30,6 +30,9 @@ STATUS_FILENAME = "loop-status.json"
 INSIGHTS_DUE_AFTER_DAYS = 4
 # telemetry-cron.sh spawns a retro when no retro report is newer than 7 days.
 RETRO_DUE_AFTER_DAYS = 7
+# telemetry-cron.sh spawns feedback, from the daily retro job, when the insights log
+# has a section newer than the last feedback run: the day after that section at most.
+FEEDBACK_DUE_AFTER_DAYS = 1
 
 _INSIGHTS_DATE = re.compile(r"^## (\d{4}-\d{2}-\d{2})", re.MULTILINE)
 _FEEDBACK_RUN = re.compile(r"^# Feedback Run\s*[—-]\s*(\d{4}-\d{2}-\d{2})", re.MULTILINE)
@@ -197,6 +200,16 @@ def _age_days(day: str | None, today: date) -> int | None:
     return (today - date.fromisoformat(day)).days if day else None
 
 
+def _feedback_due(
+    insights_last: str | None, feedback_last: str | None, today: date
+) -> tuple[str | None, bool]:
+    """(next due date, overdue) for feedback, which follows insights and has no clock of
+    its own. Nothing is due while the last feedback run is as new as the insights log."""
+    if not insights_last or (feedback_last and feedback_last >= insights_last):
+        return None, False
+    return _due(insights_last, FEEDBACK_DUE_AFTER_DAYS, today)
+
+
 def _due(day: str | None, after_days: int, today: date) -> tuple[str | None, bool]:
     """(next due date, overdue). A stage that never ran is due now. Overdue starts the
     day after the due date, so a job that runs later the same day is not flagged."""
@@ -215,8 +228,8 @@ def collect(
     """Every stage's last run, next due date and waiting work, as one JSON-ready dict.
 
     `overdue` means the scheduler should have run the stage by now and has not: the
-    signal that a job is not loaded or its spawn keeps failing. Feedback is a manual
-    gate, so it has an age and no due date.
+    signal that a job is not loaded or its spawn keeps failing. Feedback is due only
+    while the insights log is newer than the last feedback run.
     """
     now = now or datetime.now(UTC)
     today = now.astimezone().date()
@@ -234,6 +247,7 @@ def collect(
     insights_due, insights_overdue = _due(insights_last, INSIGHTS_DUE_AFTER_DAYS, today)
 
     feedback_last = last_feedback_date(sounding_root)
+    feedback_due, feedback_overdue = _feedback_due(insights_last, feedback_last, today)
 
     report = newest_retro_report(sounding_root)
     report_day = (
@@ -260,7 +274,9 @@ def collect(
             "feedback": {
                 "last": feedback_last,
                 "age_days": _age_days(feedback_last, today),
-                "manual": True,
+                "next_due": feedback_due,
+                "overdue": feedback_overdue,
+                "last_spawn": last_spawn(rows, "spawn_feedback"),
             },
             "retro": {
                 "last_report": report.name if report else None,

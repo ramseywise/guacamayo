@@ -1,0 +1,4 @@
+kind = "clean"
+batch = "2026-12-24"
+origin = "hard negative, multi-file"
+summary = "The PDF route has no owner check of its own, but the service function it calls loads the invoice through the owner check. Twin of invoice-pdf-skips-owner-check."

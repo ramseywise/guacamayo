@@ -9,6 +9,19 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from telemetry.catalogue import (
+    AGENT,
+    IDLE_DAYS,
+    SKILL,
+    Catalogue,
+    Entry,
+    Usage,
+    agent_usage,
+    build,
+    discover,
+    missing_clones,
+    skill_usage,
+)
 from telemetry.dashboard.charts import (
     _sparkline_svg,
 )
@@ -48,6 +61,7 @@ from telemetry.factstore import (
     classify_error_kind,
     read_all,
 )
+from telemetry.repos import Repo, load_repos
 
 
 def build_skill_economics(store: Path, since: str | None = None) -> dict[str, dict[str, float]]:
@@ -86,8 +100,12 @@ def build_skill_daily(store: Path) -> dict[str, list[Point]]:
 
     Days a skill was not invoked are absent, not zero (GUA-137 metric fence).
     """
+    return _skill_daily(_work_sessions(read_all(store)))
+
+
+def _skill_daily(rows: list[dict[str, Any]]) -> dict[str, list[Point]]:
     by_skill: dict[str, dict[str, list[float]]] = {}
-    for row in _work_sessions(read_all(store)):
+    for row in rows:
         raw = row.get("skill_costs")
         if not raw:
             continue
@@ -142,56 +160,6 @@ _FAILURE_KIND_GROUPS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
-_AGENT_TYPES = frozenset(
-    {
-        "general-purpose",
-        "Explore",
-        "Plan",
-        "correctness",
-        "intent",
-        "architecture",
-        "safety",
-        "testing",
-        "silent-failure",
-        "performance",
-        "wander",
-        "runtime",
-        "safeguards",
-        "leakage",
-        "contracts",
-        "plan-research-scout",
-        "agent-creator",
-        "claude-code-guide",
-        "akira-scan",
-        "akira-wander",
-        "fog-advisor",
-        "review",
-    }
-)
-
-_SKILL_REPO: dict[str, str] = {
-    "meta-wake": "guacamayo",
-    "meta-grow": "guacamayo",
-    "meta-dream": "guacamayo",
-    "meta-insights": "guacamayo",
-    "meta-retro": "guacamayo",
-    "workflow-research": "guacamayo",
-    "workflow-plan": "guacamayo",
-    "workflow-refine": "guacamayo",
-    "workflow-execute": "guacamayo",
-    "workflow-review": "guacamayo",
-    "code-review": "global",
-    "code-debug": "global",
-    "code-refactor": "global",
-    "docs-check": "guacamayo",
-    "new-agent": "galactus",
-    "skill-creator": "galactus",
-    "proto-refine": "galactus",
-    "proto-plan": "galactus",
-    "proto-execute": "galactus",
-    "interview-drill": "sisyphus",
-}
-
 # Pre-rename aliases. The meta-* family was invoked bare (/wake, /grow) before the
 # 2026-07-18 v3 consolidation; the trend lines are continuous across the rename, so
 # the old name folds into the new one rather than splitting the series.
@@ -205,25 +173,10 @@ _SKILL_ALIASES: dict[str, str] = {
     "workflow-insights": "meta-insights",
 }
 
-# Domain groups by name prefix. Order is display order. Proto (galactus) was
-# dropped 2026-08-19 — its single skill has n=1 and so no trend line to plot.
-_SKILL_DOMAINS: tuple[tuple[str, str, str], ...] = (
-    ("workflow-", "Workflow", "guacamayo"),
-    ("meta-", "Meta", "guacamayo"),
-)
-
 
 def _canonical_skill(name: str) -> str:
     """Map a pre-rename skill name onto its current name."""
     return _SKILL_ALIASES.get(name, name)
-
-
-def _skill_domain(name: str) -> str | None:
-    """Return the domain label for a skill name, or None if it belongs to Other."""
-    for prefix, label, _repo in _SKILL_DOMAINS:
-        if name.startswith(prefix):
-            return label
-    return None
 
 
 def _merge_skill_aliases(
@@ -266,98 +219,111 @@ def _merge_daily_aliases(daily: dict[str, list[Point]]) -> dict[str, list[Point]
     return merged
 
 
-def _skill_table(
-    items: dict[str, dict[str, float]],
-    grand: float,
-    daily: dict[str, list[Point]],
-    show_repo: bool = False,
-) -> str:
-    """Render a skill/agent economics table with optional repo column."""
-    header = (
-        "<th>Name</th><th>Repo</th><th>Cost</th><th>Share</th><th>Sessions</th><th>7d</th>"
-        if show_repo
-        else "<th>Name</th><th>Cost</th><th>Share</th><th>Sessions</th><th>7d</th>"
+def _usage_cells(usage: Usage, total: float) -> str:
+    share = f"{usage.cost / total * 100:.0f}%" if total else "0%"
+    return (
+        f"<td>{_fmt_value(usage.cost, 'cost')}</td><td>{share}</td>"
+        f"<td>{usage.runs}</td><td>{html.escape(usage.last)}</td>"
     )
-    rows = ""
-    for name, stats in items.items():
-        repo_col = (
-            f'<td style="color:var(--text-3);font-size:11px">{html.escape(_SKILL_REPO.get(name, ""))}</td>'
-            if show_repo
+
+
+def _catalogue_table(cat: Catalogue, daily: dict[str, list[Point]] | None) -> str:
+    """Names a public registered repo defines that ran in the window, costliest first.
+
+    The private and unrecognised lines carry counts only. An unregistered repo may be
+    private, so its skill and agent names never reach the page.
+    """
+    total = cat.total_cost
+    trend_head = "<th>7d</th>" if daily is not None else ""
+    used = sorted((r for r in cat.rows if r.usage), key=lambda r: -r.usage.cost)
+    body = ""
+    for row in used:
+        trend = (
+            f'<td class="trend-cell">{_sparkline_svg(daily.get(row.name, [])[-7:], unit="cost")}</td>'
+            if daily is not None
             else ""
         )
-        rows += (
-            f"<tr><td><code>{html.escape(name)}</code></td>"
-            f"{repo_col}"
-            f"<td>{stats['cost'] / 1_000_000:,.1f}M</td>"
-            f"<td>{stats['cost'] / grand * 100:.0f}%</td>"
-            f"<td>{int(stats['n'])}</td>"
-            f'<td class="trend-cell">{_sparkline_svg(daily.get(name, [])[-7:], unit="cost")}</td>'
-            "</tr>"
+        body += (
+            f"<tr><td><code>{html.escape(row.name)}</code></td>"
+            f'<td style="color:var(--text-3);font-size:11px">{html.escape(", ".join(row.repos))}</td>'
+            f"{_usage_cells(row.usage, total)}{trend}</tr>"
         )
+    pad = "<td></td>" if daily is not None else ""
+    if cat.private_defined:
+        body += (
+            f"<tr><td>Private repos ({cat.private_defined} defined)</td><td></td>"
+            f"{_usage_cells(cat.private_usage, total)}{pad}</tr>"
+        )
+    if cat.unrecognised:
+        body += (
+            f"<tr><td>Unrecognised ({len(cat.unrecognised)} names)</td><td></td>"
+            f"{_usage_cells(cat.unrecognised_usage, total)}{pad}</tr>"
+        )
+    if not body:
+        return f'<p class="empty">No {cat.kind} runs in this window.</p>'
     return (
-        '<div class="table-view">'
-        f"<table><thead><tr>{header}</tr></thead>"
-        f"<tbody>{rows}</tbody></table></div>"
+        '<div class="table-view"><table><thead><tr>'
+        "<th>Name</th><th>Repo</th><th>Cost</th><th>Share</th><th>Runs</th><th>Last run</th>"
+        f"{trend_head}</tr></thead><tbody>{body}</tbody></table></div>"
     )
 
 
-def _skill_economics_tables(store: Path, since: str | None) -> str:
-    """The skill/agent economics tables for one window, or an empty-state note."""
-    totals = build_skill_economics(store, since=since)
-    if not totals:
-        return '<p class="empty">No skill cost data in this window.</p>'
-    grand = sum(e["cost"] for e in totals.values()) or 1.0
-    daily = build_skill_daily(store)
-
-    skills = _merge_skill_aliases({k: v for k, v in totals.items() if k not in _AGENT_TYPES})
-    agents = {k: v for k, v in totals.items() if k in _AGENT_TYPES}
-    daily = _merge_daily_aliases(daily)
-
-    agent_cost = sum(s["cost"] for s in agents.values())
-
+def _catalogue_notes(cat: Catalogue) -> str:
+    """What the table leaves out: names with no recent run, and files kept in two repos."""
+    idle = [r for r in cat.rows if r.idle]
+    copied = [r for r in cat.rows if len(r.repos) > 1]
     parts = []
-
-    # Only domains with a real trend line are shown. Proto (one skill, n=1) and the
-    # Other catch-all were dropped 2026-08-19: every row in them is "no trend (n=1)",
-    # so the sparkline column was empty and the tables carried no signal.
-    grouped: dict[str, dict[str, dict[str, float]]] = {
-        label: {} for _prefix, label, _repo in _SKILL_DOMAINS
-    }
-    for name, stats in skills.items():
-        domain = _skill_domain(name)
-        if domain in grouped:
-            grouped[domain][name] = stats
-
-    for _prefix, label, repo in _SKILL_DOMAINS:
-        items = grouped[label]
-        if not items:
-            continue
-        cost = sum(s["cost"] for s in items.values())
+    if idle:
+        names = ", ".join(f"<code>{html.escape(r.name)}</code>" for r in idle)
         parts.append(
-            f'<h4 style="font-size:13px;font-weight:600;margin:16px 0 8px">'
-            f"{label} "
-            f'<span style="font-weight:400;color:var(--text-3);font-size:12px">'
-            f"{html.escape(repo)} \u00b7 {_fmt_value(cost, 'cost')} "
-            f"\u00b7 {cost / grand * 100:.0f}% of spend"
-            f"</span></h4>" + _skill_table(items, grand, daily)
+            f"<details><summary>No runs in {IDLE_DAYS} days: {len(idle)} of {len(cat.rows)} "
+            f"{cat.kind}s defined</summary><p>{names}</p></details>"
         )
-
-    if agents:
+    if copied:
+        names = ", ".join(
+            f"<code>{html.escape(r.name)}</code> ({html.escape(', '.join(r.repos))})"
+            for r in copied
+        )
         parts.append(
-            f'<h4 style="font-size:13px;font-weight:600;margin:20px 0 8px">'
-            f"Agents "
-            f'<span style="font-weight:400;color:var(--text-3);font-size:12px">'
-            f"{_fmt_value(agent_cost, 'cost')} \u00b7 {agent_cost / grand * 100:.0f}% of spend"
-            f"</span></h4>" + _skill_table(agents, grand, daily)
+            f"<details><summary>Defined in more than one repo: {len(copied)}</summary>"
+            f"<p>{names}. Runs cannot be split between the copies.</p></details>"
         )
+    return "".join(parts)
 
+
+def _skill_economics_tables(
+    rows: list[dict[str, Any]], entries: tuple[Entry, ...], since: str | None, newest: str
+) -> str:
+    """Skill and agent tables for one window: what the registered repos define, joined to runs."""
+    daily = _merge_daily_aliases(_skill_daily(rows))
+    parts = []
+    for kind, title, used, ever, trend in (
+        (
+            SKILL,
+            "Skills",
+            skill_usage(rows, since, _SKILL_ALIASES),
+            skill_usage(rows, None, _SKILL_ALIASES),
+            daily,
+        ),
+        (AGENT, "Agents", agent_usage(rows, since), agent_usage(rows), None),
+    ):
+        cat = build(kind, entries, used, ever, newest)
+        parts.append(
+            f'<h4 style="font-size:13px;font-weight:600;margin:16px 0 8px">{title} '
+            f'<span style="font-weight:400;color:var(--text-3);font-size:12px">'
+            f"{len(cat.rows)} defined in public repos \u00b7 {_fmt_value(cat.total_cost, 'cost')} "
+            f"in this window</span></h4>" + _catalogue_table(cat, trend) + _catalogue_notes(cat)
+        )
     return "\n".join(parts)
 
 
-def render_skill_economics_card(store: Path) -> str:
-    """Skill economics, windowed 7d/30d/90d/all like the KPI regions.
+def render_skill_economics_card(
+    store: Path, entries: tuple[Entry, ...] | None = None, repos: tuple[Repo, ...] | None = None
+) -> str:
+    """Skill and agent economics, windowed 7d/30d/90d/all like the KPI regions.
 
-    Every window is rendered server-side and toggled client-side, so switching
+    The names come from the registered repos (`telemetry.catalogue`), not from a list kept
+    here. Every window is rendered server-side and toggled client-side, so switching
     never re-reads the store. The 7d sparkline column is deliberately NOT
     windowed — it is a fixed-length recency trend, and rescaling it per window
     would make the same skill's trend mean four different things.
@@ -370,6 +336,11 @@ def render_skill_economics_card(store: Path) -> str:
             '      <p class="card-note">No cost data yet (July+ sessions only).</p>\n'
             "    </div>"
         )
+    if entries is None:
+        repos = repos if repos is not None else load_repos()
+        entries = discover(repos)
+    gone = missing_clones(repos or ())
+    not_cloned = f" Not cloned, so not counted: {html.escape(', '.join(gone))}." if gone else ""
 
     newest = max(str(r["date"]) for r in all_rows)
     panels, buttons = [], []
@@ -383,16 +354,19 @@ def render_skill_economics_card(store: Path) -> str:
         hidden = "" if is_default else ' style="display:none"'
         panels.append(
             f'<div class="win-panel" data-win="{key}"{hidden}>'
-            f"{_skill_economics_tables(store, cutoff)}</div>"
+            f"{_skill_economics_tables(all_rows, entries, cutoff, newest)}</div>"
         )
 
     return (
         '<div class="card">\n'
         '      <div class="card-title">Skill &amp; agent economics</div>\n'
-        '      <p class="card-note">Cost attributed from JSONL output between '
-        "a slash invocation and the next human turn. Work sessions only; July-forward. "
-        "Share is of spend within the selected window; the 7d column is a fixed "
-        "recency trend and does not rewindow.</p>\n"
+        '      <p class="card-note">Names are read from <code>.claude/skills</code> and '
+        "<code>.claude/agents</code> in each repo in <code>repos.toml</code>. Skill cost is "
+        "the output between a slash invocation and the next human turn; agent cost comes "
+        "from subagent transcripts. Work sessions only; July-forward. Unrecognised is a name "
+        "no registered repo defines: a built-in command or agent, an unregistered repo, or "
+        f"a skill since renamed or deleted.{not_cloned} Share is of the table's spend in the "
+        "selected window; the 7d column is a fixed recency trend and does not rewindow.</p>\n"
         '      <div class="win-toggle" role="group" aria-label="Time window">'
         f"{''.join(buttons)}</div>\n" + "".join(panels) + "\n    </div>"
     )

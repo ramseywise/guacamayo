@@ -12,9 +12,11 @@
 #                  .sounding/telemetry/board.json so /wake reads state instead
 #                  of re-running gh sweeps. RunAtLoad so a reboot populates it
 #                  immediately rather than leaving a 10-minute hole.
-#   retro  daily — starts /meta-retro unattended when no retro report is newer
-#                  than 7 days. Its own job since 2026-12-24: a retro runs for
-#                  minutes, and inside the board job it held up the board tick.
+#   retro  daily — starts /meta-feedback unattended when the insights log is
+#                  newer than the last feedback run, then /meta-retro when no
+#                  retro report is newer than 7 days. Its own job since
+#                  2026-12-24: a retro runs for minutes, and inside the board
+#                  job it held up the board tick.
 #   sweep  weekly — portfolio sweep: state + code review of every repo in
 #                  repos.toml, digest to .sounding/sweeps/. The review runs the
 #                  agent SDK on the plan, so ANTHROPIC_API_KEY is unset first.
@@ -360,6 +362,77 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Unattended feedback spawn (2026-12-24): the stage between insights and retro.
+#
+# /meta-feedback checks each claim in the insights log against the raw transcripts
+# and writes a verdict per claim. Until now only a person ran it, so the unattended
+# retro read claims nobody had checked: on 2026-11-20 and 2026-12-24 about half the
+# claims it was given were mis-framed.
+#
+# Due when the insights log has a dated section newer than the last feedback run.
+# That is the only rule. It runs in the retro job, before the retro spawn, so a retro
+# that starts in the same tick reads today's verdicts. It is skipped while an
+# insights spawn holds its lock: the log is still being written.
+#
+# The verdicts are advice, like the judge's labels. The run writes the feedback log
+# and nothing else, and a failed run never stops the retro: the retro prompt tells it
+# to say when the record is older than the claims.
+#
+# To disable: comment out the FEEDBACK_SPAWN_ENABLED line below.
+FEEDBACK_SPAWN_ENABLED=1
+FEEDBACK_LOCK="${TELEMETRY_DIR}/feedback-spawn.lock"
+FEEDBACK_STAMP="${TELEMETRY_DIR}/stamps/feedback-spawn-$(date '+%Y-%m-%d')"
+FEEDBACK_LOG_FILE="${TELEMETRY_DIR}/feedback-log.md"
+FEEDBACK_PROMPT="/meta-feedback Unattended run: nobody can answer or approve anything. \
+Follow the section 'Unattended run' in ${REPO_DIR}/.claude/skills/meta-feedback/SKILL.md \
+(read that file if the skill did not load). Verify the claims in the newest dated section of \
+${INSIGHTS_LOG_FILE}, then add one section headed '# Feedback Run — $(date '+%Y-%m-%d') (unattended)' \
+at the top of ${FEEDBACK_LOG_FILE}. Create or edit no other file, start no agent, create no \
+issue, and do not commit."
+
+# newest_date FILE PATTERN — the latest YYYY-MM-DD among the lines matching PATTERN.
+# Prints nothing, and still returns 0, for a missing file or no match: under
+# `set -e -o pipefail` a failed grep here would end the job before the retro.
+newest_date() {
+    { grep -oE "$2" "$1" 2>/dev/null || true; } \
+        | { grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || true; } | sort | tail -1
+}
+
+if [ "${FEEDBACK_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "retro" ]; then
+    feedback_insights_date="$(newest_date "${INSIGHTS_LOG_FILE}" '^## [0-9]{4}-[0-9]{2}-[0-9]{2}')"
+    feedback_last_date="$(newest_date "${FEEDBACK_LOG_FILE}" '^# Feedback Run [^0-9]*[0-9]{4}-[0-9]{2}-[0-9]{2}')"
+    feedback_evidence="$(jq -cn --arg insights "${feedback_insights_date}" --arg feedback "${feedback_last_date}" \
+        '{insights_last: (if $insights == "" then null else $insights end),
+          feedback_last: (if $feedback == "" then null else $feedback end)}')"
+    if [ -z "${feedback_insights_date}" ]; then
+        log "feedback-spawn: not due, the insights log has no dated section"
+    # ISO dates sort as text, so a string comparison is a date comparison.
+    elif [ -n "${feedback_last_date}" ] && [ ! "${feedback_insights_date}" \> "${feedback_last_date}" ]; then
+        log "feedback-spawn: not due (insights ${feedback_insights_date}, feedback ${feedback_last_date})"
+    elif [ -d "${INSIGHTS_LOCK}" ] && ! find "${INSIGHTS_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+        log "feedback-spawn: an insights run is in progress, skipping until the next run"
+    else
+        log "feedback-spawn: due (insights ${feedback_insights_date}, feedback ${feedback_last_date:-never})"
+        if [ -d "${FEEDBACK_LOCK}" ] && find "${FEEDBACK_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+            log "feedback-spawn: reclaiming stale lockfile (>120 min)"
+            rmdir "${FEEDBACK_LOCK}" 2>/dev/null || true
+        fi
+        if ! mkdir "${FEEDBACK_LOCK}" 2>/dev/null; then
+            log "feedback-spawn: lockfile held, skipping"
+            record_spawn spawn_feedback declined lockfile_held "${feedback_evidence}"
+        else
+            mkdir -p "${TELEMETRY_DIR}/stamps"
+            # A failed feedback run must not fail the job or hold back the retro.
+            feedback_exit_before="${EXIT_CODE}"
+            spawn_skill spawn_feedback "${FEEDBACK_PROMPT}" "${FEEDBACK_LOG_FILE}" \
+                "${FEEDBACK_STAMP}" insights_newer_than_feedback "${feedback_evidence}"
+            EXIT_CODE="${feedback_exit_before}"
+            rmdir "${FEEDBACK_LOCK}"
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Unattended retro spawn (GUA-119 sub-issue C; own job and age rule only, #187)
 #
 # A retro is due when no retro report, manual or unattended, is newer than 7 days.
@@ -382,6 +455,10 @@ RETRO_STAMP="${RETRO_STAMP_DIR}/retro-spawn-$(date '+%Y-%m-%d')"
 RETRO_OUTPUT_DIR="${REPO_DIR}/.sounding/insights"
 RETRO_OUTPUT="${RETRO_OUTPUT_DIR}/$(date '+%Y-%m-%d')-retro-auto.md"
 RETRO_PROMPT="/meta-retro Unattended run: nobody can approve anything. Do steps 0-4 only. \
+Before step 1, read the newest '# Feedback Run' section of ${TELEMETRY_DIR}/feedback-log.md: \
+give each finding a 'Feedback verdict:' line with that run's verdict on its claim or 'not checked', \
+propose no enforcement for a claim it marked PHANTOM or INVERTED, and if that run is older than \
+the newest section of the insights log, say so in the report's first line. \
 Write the findings and proposed diffs to ${RETRO_OUTPUT} and create or edit no other file. \
 Do not apply diffs, do not create issues, do not change the ledger, and do not commit."
 
