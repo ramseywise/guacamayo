@@ -74,7 +74,9 @@ When a row graduates, `--graduate` also stores its evidence in
 before and after over windows of the same length, three such windows before the change, and
 the same signal on the repos the change did not reach. A row names the repos its change
 reaches with `scope: <repo>` in its Status cell; a row with no scope has no comparison group
-and the record says so. The facts job then runs `uv run telemetry --recheck --record`, which
+and the record says so. Where there is a comparison group and the signal is a rate or a
+per-session figure, the record also holds the net change: the change in the scoped repos minus
+the change in the other repos over the same two windows. The facts job then runs `uv run telemetry --recheck --record`, which
 scores each graduated row again 4 and 8 weeks after it graduated and stores the result beside
 the original verdict. `uv run telemetry --loop-evidence` writes the public table,
 [loop-evidence.md](loop-evidence.md), from that record; no job writes it.
@@ -94,7 +96,9 @@ At 0.7 or above the finding is labelled `evidence-ok`; below it, `needs-feedback
 to `/meta-feedback`. A finding that targets a hook, a settings file or an identity file is
 labelled `person-only` and never asked. Each label is a `judge_retro_proposal` row in
 `actions.jsonl`. The judge approves nothing: the label sits beside the finding when a person
-decides. It runs on Haiku through the `claude` CLI by default; `TELEMETRY_JUDGE=jev` selects Jev.
+decides. `loop-status.json` counts how often the label matched the decision, in all and for
+accepted and rejected proposals apart, beside what a judge giving every proposal the same label
+would have matched. It runs on Haiku through the `claude` CLI by default; `TELEMETRY_JUDGE=jev` selects Jev.
 The SessionStart hook emits a 3-line status (loop state, read from `loop-status.json`: last insights, feedback and retro dates, undecided retro proposals and any OVERDUE stage; board staleness; growth count)
 so the human can see at a glance whether any stage needs attention.
 

@@ -100,6 +100,9 @@ class Definition:
     """True when a past reading can be computed again from the session store alone."""
     rebuild_note: str = ""
     """Why not, or what a rebuild depends on. Required when `rebuildable` is False."""
+    count: bool = False
+    """True when the value is a total with no denominator, so it grows with the number of
+    sessions, repos or days read. Two groups of different size are not compared on it."""
     version: int = 1
     changes: tuple[str, ...] = ()
     """One line per version after the first: `v2 (2026-12-24): what changed`."""

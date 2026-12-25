@@ -36,7 +36,8 @@ running it does not disturb `check` for the other arms.
 Each arm ran all 39 cases three times. The judge row is the first panel run only, judged at 0.3.
 
 - **The panel still has not beaten the single prompt.** Per run it caught 27.7 of 28 defects against 26.7, a
-  difference of three catches in 84. It costs 10 times as much ($0.143 against $0.014 a case), takes 3.5 times
+  difference of three catches in 84 (4 defects only the panel caught, 1 only the single prompt caught, exact
+  McNemar p = 0.38: no difference shown). It costs 10 times as much ($0.143 against $0.014 a case), takes 3.5 times
   as long, and raises 46 false alarms a run on the 11 clean cases against 8.
 - **The panel is steadier.** It caught 27 of 28 defects in every run; the single prompt caught 25 in every run
   and three only sometimes. No defect was missed by either arm in all three runs. Three runs of the single
@@ -80,6 +81,18 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 | panel+judge (haiku, 1 run) | 67% to 94% | n/a | n/a | n/a | n/a |
 | panel (haiku, per run, 3 runs) | 36% to 67% | n/a | n/a | n/a | n/a |
 | baseline (haiku, per run, 3 runs) | 51% to 77% | n/a | n/a | n/a | n/a |
+
+| Arm | Caught as blocker/important (95% interval) | Clean cases flagged (95% interval) |
+|---|---|---|
+| panel+judge (haiku, 1 run) | 27/28 (96%, 82% to 99%) | 4/11 (36%, 15% to 65%) |
+| panel (haiku, per run, 3 runs) | 83/84 (99%, 94% to 100%) | 29/33 (88%, 73% to 95%) |
+| baseline (haiku, per run, 3 runs) | 80/84 (95%, 88% to 98%) | 18/33 (55%, 38% to 70%) |
+
+| Arm A | Arm B | Defects both ran | Both caught | Only A caught | Only B caught | Neither | Exact McNemar p |
+|---|---|---|---|---|---|---|---|
+| panel+judge (haiku) | panel (haiku) | 28 | 27 | 0 | 0 | 1 | 1.00 |
+| panel+judge (haiku) | baseline (haiku) | 28 | 25 | 2 | 1 | 0 | 1.00 |
+| panel (haiku) | baseline (haiku) | 84 | 79 | 4 | 1 | 0 | 0.38 |
 
 | Arm | Full runs | Caught as blocker/important, per run | Clean cases flagged, per run | False alarms, per run | Caught in every run | In some runs | In none |
 |---|---|---|---|---|---|---|---|
@@ -161,6 +174,13 @@ How to read the tables:
 - "Unmatched" is blocker or important findings on a defect case that match no label. Some are real problems
   the case did not plant; nobody has sorted them.
 - `+judge` rows are the same panel findings after a judge dropped the ones it scored under 0.3.
+- "95% interval" is the Wilson score interval of the rate before it (`src/review/stats.py`). It treats every
+  run of every case as one independent trial. Three runs of one case are not independent, so the true
+  interval is wider than the one printed; read it as the least uncertainty, not the most.
+- The paired table compares two arms on the defects both ran, one pair per defect per run. Only the pairs
+  where one arm caught the defect and the other missed it carry information. "Exact McNemar p" is the
+  two-sided chance of a split at least that uneven if the arms were equally good. With fewer than six such
+  pairs it cannot go below 0.05 whatever the arms did, so a high p here means "not shown", not "equal".
 - Recall is "Defects caught", the false-alarm rate is "Clean cases flagged", and cost is "Cost/case", each
   with the arm's run count in its name. No arm is ranked on how many findings it produces, and no table has
   that column: more findings is not a better review.
@@ -330,12 +350,21 @@ uv run python -m review.evals run --arm panel --case cron-exit-clean --max-usd 0
 uv run python -m review.evals run --arm panel-core --repeats 3 --max-usd 10 --results $R   # the four-dimension panel
 uv run python -m review.evals judge --results $R --out evals/review/results-2026-12-24-judged.jsonl --threshold 0.3
 uv run python -m review.evals report --write-readme                   # no model calls; rewrites the table above
+uv run python -m review.evals baseline                                 # no model calls; rewrites baseline.json
 uv run python -m review.evals sweep --results $R --judged evals/review/results-2026-12-24-judged.jsonl
 ```
 
 `check` fails when a reviewer prompt on disk is not the one the committed results were run with, or when the
 table above is not what those results give. So a prompt change needs a new results file: run both arms into a
 new dated file, point `CURRENT_RESULTS` in `src/review/evals.py` at it, and run `report --write-readme`.
+
+`check` also holds the results to `baseline.json`, the counts each arm scored when the baseline was last
+written. It fails when an arm's share of defects caught as blocker or important is below the baseline's 95%
+interval, when its share of clean cases flagged is above it, or when an arm is in one file and not the
+other. So a new run that scores worse cannot be committed unnoticed: fix it, or run `baseline` and commit
+the lower numbers in the same change, where the diff shows them. The margin is the baseline's own interval,
+which is wide on few trials: the judged arm has 11 clean runs, and its flagged rate passes anywhere up to
+65%. The gate catches a large drop, not a small one.
 
 `--max-usd` defaults to $1. It stops new cases from starting, so a run can go over by the cases already in
 progress. Rows are appended to the results file, and a case and run already there is skipped, so a run that was

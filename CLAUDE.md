@@ -70,7 +70,9 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 > after, pre-change trend and comparison readings in
 > `.sounding/telemetry/graduation-evidence.json` (`src/telemetry/loop_evidence.py`). The
 > comparison group is the repos outside the row's `scope: <repo>` Status token; a row without
-> one states that it has none. The facts job then runs `--recheck --record`, which stores a
+> one states that it has none. Where there is one, the record also holds the net change (#198):
+> the change in the scoped repos minus the change in the other repos over the same two
+> windows, or the reason there is none (a count signal, or a reading with no data). The facts job then runs `--recheck --record`, which stores a
 > recheck 4 and 8 weeks after graduation. `uv run telemetry --loop-evidence` writes the public
 > table `docs/loop-evidence.md` and is run by hand, since no job writes a tracked file;
 > `--loop-evidence --preview` prints the readings of the active rows and writes nothing.
@@ -84,7 +86,8 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 > `TELEMETRY_JUDGE=jev` uses Jev and needs `TYPESAFE_API_KEY`. The labels are advisory.
 > `--judge-proposals --replay` labels findings a person has already decided; `loop-status.json`
 > (`judge`) and the Loop Health tab count how often label and decision match, and say the count
-> is too few to read below 20 decisions.
+> is too few to read below 20 decisions. The count is also split by decision (accepted,
+> rejected) and shown beside what one fixed label would have matched (#198).
 > **Loop status covers every governed repo** (#187 Phase 4): `loop-status.json` also carries
 > `portfolio` (per repo in `repos.toml`: sessions in 7 days, open sweep findings and blockers,
 > open experiments; `src/telemetry/portfolio.py`), `ledger.overdue`, and `attention`, the list of

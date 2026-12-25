@@ -497,14 +497,121 @@ def test_check_fails_on_a_changed_prompt_and_on_a_stale_table(case, clean, tmp_p
     results = tmp_path / "results.jsonl"
     results.write_text("".join(json.dumps(r) + "\n" for r in rows))
     readme = _readme(tmp_path, evals.render_report(cases, rows).strip())
-    assert evals.check(cases, (results,), readme) == []
+    baseline = tmp_path / "baseline.json"
+    assert "baseline.json is missing" in evals.check(cases, (results,), readme, baseline)[0]
+    evals.write_baseline(cases, (results,), baseline)
+    assert evals.check(cases, (results,), readme, baseline) == []
 
-    assert "no rows" in evals.check(cases, (tmp_path / "absent.jsonl",), readme)[0]
+    assert "no rows" in evals.check(cases, (tmp_path / "absent.jsonl",), readme, baseline)[0]
     stale = _readme(tmp_path, "| old table |", "stale.md")
-    assert "does not match" in evals.check(cases, (results,), stale)[0]
+    assert "does not match" in evals.check(cases, (results,), stale, baseline)[0]
     monkeypatch.setattr(evals, "BASELINE_PROMPT", evals.BASELINE_PROMPT + " Be strict.")
-    problems = evals.check(cases, (results,), readme)
+    problems = evals.check(cases, (results,), readme, baseline)
     assert len(problems) == 1 and "Run the eval again" in problems[0]
+
+
+def test_the_interval_table_gives_each_rate_its_count_and_bounds(case, clean):
+    index = {c.id: c for c in (case, clean)}
+    rows = [row(case, [finding()], repeat=n) for n in range(1, 9)]
+    rows += [row(case, [], repeat=n) for n in (9, 10)]
+    rows += [row(clean, [], repeat=n) for n in range(1, 11)]
+    table = evals._interval_table(index, rows, [("panel", "haiku")])
+    # 8 of 10 caught is 49% to 94%; 0 of 10 flagged is 0% to 28% (test_stats works both).
+    assert table[-1].endswith("| 8/10 (80%, 49% to 94%) | 0/10 (0%, 0% to 28%) |")
+    assert evals._with_interval(0, 0) == "n/a"
+
+
+def test_arms_are_compared_on_the_defects_both_ran(case, clean):
+    index = {c.id: c for c in (case, clean)}
+    hit, miss = [finding()], [finding(impact="question")]
+    # Runs 1 to 4: only the panel catches. Run 5: only the baseline. Run 6: both. Run 7: neither.
+    panel = [row(case, hit if n in (1, 2, 3, 4, 6) else miss, repeat=n) for n in range(1, 8)]
+    single = [
+        row(case, hit if n in (5, 6) else miss, repeat=n, arm="baseline") for n in range(1, 8)
+    ]
+    single.append(row(case, hit, repeat=8, arm="baseline"))  # the panel has no run 8
+    got = evals.paired(index, panel, single)
+    assert got == {"pairs": 7, "both": 1, "neither": 1, "only_a": 4, "only_b": 1, "p": 0.375}
+
+    arms = [("panel", "haiku"), ("baseline", "haiku")]
+    table = evals._paired_table(index, panel + single, arms)
+    assert table[-1] == "| panel (haiku) | baseline (haiku) | 7 | 1 | 4 | 1 | 1 | 0.38 |"
+    assert evals._paired_table(index, panel, arms) == []
+    assert "Exact McNemar p" in evals.render_report([case, clean], panel + single)
+
+
+def _scores(caught=80, defects=84, flagged=18, clean_runs=33):
+    return {
+        "panel (haiku)": {
+            "caught_actionable": caught,
+            "defects": defects,
+            "clean_flagged": flagged,
+            "clean_runs": clean_runs,
+        }
+    }
+
+
+def test_the_gate_fails_on_a_score_outside_the_baselines_interval():
+    # 80/84 has a 95% interval of 88% to 98%; 18/33 has one of 38% to 70%.
+    was = _scores()
+    assert evals.gate(was, was) == []
+    # The lower bound is 88.4%: 75 of 84 (89.3%) is inside it, 74 of 84 (88.1%) is not.
+    assert evals.gate(was, _scores(caught=75, flagged=23)) == []
+    assert evals.gate(was, _scores(caught=84, flagged=0)) == []  # better is never a problem
+
+    low = evals.gate(was, _scores(caught=74))
+    assert len(low) == 1 and "defects caught" in low[0] and "at least 88%" in low[0]
+    high = evals.gate(was, _scores(flagged=24))  # 72.7%, above
+    assert len(high) == 1 and "clean cases flagged" in high[0] and "at most 70%" in high[0]
+
+
+def test_the_gate_names_an_arm_measured_on_one_side_only():
+    was = _scores()
+    assert "no baseline" in evals.gate({}, was)[0]
+    assert "no rows for it" in evals.gate(was, {})[0]
+    # A rate with no trials is not compared: a run of defect cases only has no clean rate.
+    assert evals.gate(was, _scores(flagged=0, clean_runs=0)) == []
+
+
+def test_check_fails_when_the_results_score_below_the_committed_baseline(case, clean, tmp_path):
+    cases = [case, clean]
+    version = evals.prompt_version("baseline")
+
+    def stored(name, caught):
+        rows = [
+            {
+                **row(case, [finding()] if n <= caught else [], repeat=n, arm="baseline"),
+                "prompt_version": version,
+            }
+            for n in range(1, 21)
+        ]
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return path, _readme(tmp_path, evals.render_report(cases, rows).strip(), f"{name}.md")
+
+    good, good_readme = stored("good.jsonl", 20)
+    baseline = tmp_path / "baseline.json"
+    evals.write_baseline(cases, (good,), baseline)
+    assert json.loads(baseline.read_text())["arms"] == {
+        "baseline (haiku)": {
+            "caught_actionable": 20,
+            "defects": 20,
+            "clean_flagged": 0,
+            "clean_runs": 0,
+        }
+    }
+    assert evals.check(cases, (good,), good_readme, baseline) == []
+
+    # 20/20 has a lower bound of 84%: 17 of 20 passes, 16 of 20 does not.
+    near, near_readme = stored("near.jsonl", 17)
+    assert evals.check(cases, (near,), near_readme, baseline) == []
+    worse, worse_readme = stored("worse.jsonl", 16)
+    problems = evals.check(cases, (worse,), worse_readme, baseline)
+    assert len(problems) == 1 and "baseline (haiku): defects caught" in problems[0]
+
+    # Accepting the lower score is rewriting the baseline in the same change.
+    evals.write_baseline(cases, (worse,), baseline)
+    assert evals.check(cases, (worse,), worse_readme, baseline) == []
 
 
 def test_the_committed_results_match_the_prompts_and_the_readme():

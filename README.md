@@ -151,7 +151,7 @@ is a report and never fails a build.
   metric named in its ledger row.
 - **The loop is not yet shown to improve anything.** A closed experiment shows a metric
   crossed its target after a change, not that the change caused it.
-  [docs/loop-evidence.md](docs/loop-evidence.md) holds the before, after, comparison and
+  [docs/loop-evidence.md](docs/loop-evidence.md) holds the before, after, comparison, net-change and
   recheck readings for each closed experiment, and says what one developer's sessions
   cannot show. No experiment has closed on its own yet, so the table is empty (#194).
 - **Skill evals check routing, not judgment.** `src/tools/jobs/eval-runner.sh` checks that an

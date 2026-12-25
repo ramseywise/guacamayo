@@ -13,6 +13,11 @@ readings that a claim of cause needs beside the verdict:
   its Status cell; the comparison group is every other repo. A row with no scope, or whose
   signal is not read from rows that carry a repo, has no comparison group, and the record
   says why. None is invented;
+- **the net change**: where there is a comparison group, the change in the scoped repos
+  minus the change in the other repos over the same two windows (a difference in
+  differences). It takes out whatever moved every repo alike, and nothing else. A signal
+  that is a plain count gets none, since groups of different size do not move by the same
+  amount;
 - **rechecks** 4 and 8 weeks after graduation, stored beside the original verdict.
 
 The record lives in `.sounding/telemetry/graduation-evidence.json`. `render_table` turns it
@@ -24,6 +29,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -55,6 +61,11 @@ NO_GROUP_PRESENT_STATE = (
 NO_GROUP_LOG = "the signal reads a log whose rows carry no repo"
 NO_GROUP_NO_SCOPE = "the row names no `scope:`, so the change is taken to reach every repo"
 NO_HISTORY = "the signal describes the present and has no earlier reading"
+NO_DIFFERENCE_COUNT = (
+    "the signal is a count, which grows with the number of sessions read, so the two groups "
+    "cannot be set against each other"
+)
+NO_DIFFERENCE_DATA = "one of the four readings has no data"
 
 
 def scope_of(row: LedgerRow) -> list[str]:
@@ -70,29 +81,41 @@ def _session_repo(row: dict[str, Any]) -> str:
     return Path(str(row.get("project") or "")).name.lower()
 
 
-def outside(sources: SignalSources, repos: list[str]) -> SignalSources:
-    """The rows of *sources* from repos other than *repos*: the comparison group.
+def _by_repo(sources: SignalSources, keep: Callable[[str], bool]) -> SignalSources:
+    """The rows of *sources* whose repo passes *keep*. The logs carry no repo on their rows
+    and are emptied."""
 
-    A session whose repo is unknown is left out, since nothing places it outside the
-    change. The logs carry no repo on their rows and are emptied.
-    """
-    inside = set(repos)
-
-    def other(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [r for r in rows if str(r.get("repo") or "").lower() not in inside | _UNKNOWN_REPOS]
+    def kept(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [r for r in rows if keep(str(r.get("repo") or "").lower())]
 
     return replace(
         sources,
-        sessions=[r for r in sources.sessions if _session_repo(r) not in inside | _UNKNOWN_REPOS],
-        git_activity=other(sources.git_activity),
-        prs=other(sources.prs),
-        issues=other(sources.issues),
-        findings=other(sources.findings),
-        branches=other(sources.branches),
+        sessions=[r for r in sources.sessions if keep(_session_repo(r))],
+        git_activity=kept(sources.git_activity),
+        prs=kept(sources.prs),
+        issues=kept(sources.issues),
+        findings=kept(sources.findings),
+        branches=kept(sources.branches),
         hook_log=[],
         hook_pass_log=[],
         actions=[],
     )
+
+
+def outside(sources: SignalSources, repos: list[str]) -> SignalSources:
+    """The rows of *sources* from repos other than *repos*: the comparison group.
+
+    A session whose repo is unknown is left out, since nothing places it outside the
+    change.
+    """
+    excluded = set(repos) | _UNKNOWN_REPOS
+    return _by_repo(sources, lambda repo: repo not in excluded)
+
+
+def inside(sources: SignalSources, repos: list[str]) -> SignalSources:
+    """The rows of *sources* from *repos*: the sessions the change reaches."""
+    scope = set(repos)
+    return _by_repo(sources, lambda repo: repo in scope)
 
 
 def _no_group_reason(sig: Signal, scope: list[str]) -> str | None:
@@ -143,12 +166,44 @@ def _signal_evidence(
     reason = _no_group_reason(sig, scope)
     if reason:
         out["comparison"] = {"value": None, "sessions": 0, "reason": reason}
+        out["difference"] = {"value": None, "reason": reason}
     else:
         group = _reading(sig.name, outside(sources, scope), start.isoformat(), today.isoformat())
         if group["value"] is None:
             group["reason"] = "the other repos have no data for this signal in the window"
         out["comparison"] = group
+        out["difference"] = _difference(sig, sources, start, today, scope)
     return out
+
+
+def _difference(
+    sig: Signal, sources: SignalSources, start: date, today: date, scope: list[str]
+) -> dict[str, Any]:
+    """The change in the scoped repos minus the change in the other repos.
+
+    Four readings of one signal: each group over the window since the change and over the
+    window of the same length before it. `value` is (scope after - scope before) -
+    (others after - others before), in the signal's own unit (points, for a percentage).
+    It is None, with the reason, when a reading has no data or the signal is a count.
+
+    The before and after readings beside it in the record cover every repo, because that
+    is what the verdict scored; these cover each group alone.
+    """
+    if sig.definition and sig.definition.count:
+        return {"value": None, "reason": NO_DIFFERENCE_COUNT}
+    span = max((today - start).days, 1)
+    earlier = (start - timedelta(days=span)).isoformat()
+    out: dict[str, Any] = {}
+    for name, group in (("scope", inside(sources, scope)), ("others", outside(sources, scope))):
+        out[name] = {
+            "before": _reading(sig.name, group, earlier, start.isoformat()),
+            "after": _reading(sig.name, group, start.isoformat(), today.isoformat()),
+        }
+    values = [out[g][w]["value"] for g in ("scope", "others") for w in ("before", "after")]
+    if any(v is None for v in values):
+        return out | {"value": None, "reason": NO_DIFFERENCE_DATA}
+    scope_before, scope_after, others_before, others_after = values
+    return out | {"value": (scope_after - scope_before) - (others_after - others_before)}
 
 
 def collect(row: LedgerRow, verdict: str, sources: SignalSources, today: date) -> dict[str, Any]:
@@ -269,6 +324,11 @@ _LIMITS = """\
 - **No comparison for most rows.** A rule in the global instructions reaches every repo,
   and a signal read from a log or from files has no other group to be read on. Those rows
   say so. For them the only evidence is before against after, and the trend before.
+- **The net change is arithmetic, not a test.** It is the change in the scoped repos minus
+  the change in the other repos. It reads as the effect of the change only if the two
+  groups would have moved alike without it, which nothing here checks, and it has no
+  interval: with one developer and a handful of repos there is no honest one to give.
+  The sessions behind each of its four readings are beside it.
 - **Readings marked † depend on files or logs as they are today**, not as they were in
   the window, so the before reading is an estimate.
 - **The windows are chosen after the fact.** The after window ends on the day the row
@@ -308,6 +368,26 @@ def _comparison(sig: dict[str, Any], percent: bool) -> str:
     if group.get("value") is None:
         return f"None: {group.get('reason', 'not recorded')}."
     return f"{_number(group, percent)} in other repos"
+
+
+def _signed(value: float, percent: bool) -> str:
+    return f"{value:+.3g}{' points' if percent else ''}"
+
+
+def _net_change(sig: dict[str, Any], percent: bool) -> str:
+    diff = sig.get("difference")
+    if diff is None:
+        return "None: recorded before this column existed."
+    if diff.get("value") is None:
+        return f"None: {diff.get('reason', 'not recorded')}."
+    changes = []
+    for name, label in (("scope", "scoped repos"), ("others", "other repos")):
+        before, after = diff[name]["before"], diff[name]["after"]
+        changes.append(
+            f"{label} {_signed(after['value'] - before['value'], percent)} "
+            f"({before['sessions']} then {after['sessions']} sessions)"
+        )
+    return f"**{_signed(diff['value'], percent)}**: {changes[0]}, {changes[1]}"
 
 
 def _recheck(entry: dict[str, Any], weeks: int, percent_by_signal: dict[str, bool]) -> str:
@@ -356,6 +436,7 @@ def _table_row(entry: dict[str, Any], private: set[str]) -> str:
         per_signal(before),
         per_signal(lambda s, pct: _number(s.get("after"), pct)),
         per_signal(_comparison),
+        per_signal(_net_change),
         per_signal(_trend),
         _cell(_recheck(entry, RECHECK_WEEKS[0], percent)),
         _cell(_recheck(entry, RECHECK_WEEKS[1], percent)),
@@ -455,16 +536,19 @@ def render_table(
             "## Active rows (preview)" if preview else "## Graduated rows",
             "",
             (
-                "| Row | Change applied | Verdict | Before | After | Comparison | Trend before the "
-                f"change (oldest first) | Recheck, {RECHECK_WEEKS[0]} weeks | Recheck, "
+                "| Row | Change applied | Verdict | Before | After | Comparison | Net change | Trend "
+                f"before the change (oldest first) | Recheck, {RECHECK_WEEKS[0]} weeks | Recheck, "
                 f"{RECHECK_WEEKS[1]} weeks |"
             ),
-            "|---|---|---|---|---|---|---|---|---|",
+            "|---|---|---|---|---|---|---|---|---|---|",
             *(_table_row(r, private) for r in rows),
             "",
             (
                 "Before and after are the same signal over windows of the same length either side "
-                "of the row's date. The trend is three such windows before the change. A recheck "
+                "of the row's date, on every repo. Net change is the change in the scoped repos minus the "
+                "change in the other repos over those two windows, each group read alone; a "
+                "negative figure means the scoped repos fell further. "
+                "The trend is three such windows before the change. A recheck "
                 "verdict scores the metric on everything since the row's date; the reading beside "
                 "it covers only the time since graduation."
             ),

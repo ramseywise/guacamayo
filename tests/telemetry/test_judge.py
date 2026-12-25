@@ -351,6 +351,11 @@ def test_replay_judges_only_what_a_person_decided_and_counts_the_matches(tmp_pat
         "compared": 1,
         "agreed": 0,
         "disagreed": ["2026-12-24-retro-auto.md F1: judge needs-feedback, person accepted"],
+        "by_decision": {
+            "accepted": {"compared": 1, "agreed": 0},
+            "rejected": {"compared": 0, "agreed": 0},
+        },
+        "constant": 1,
         "minimum": retro_judge.MIN_AGREEMENT_SAMPLE,
         "enough": False,
     }
@@ -372,3 +377,27 @@ def test_agreement_with_no_judged_decision_compares_nothing() -> None:
     rows = [json.loads(_decision("F1", "accepted"))]
 
     assert retro_judge.agreement(rows)["compared"] == 0
+
+
+def test_a_judge_that_never_doubts_scores_no_better_than_one_fixed_label() -> None:
+    report = "2026-12-24-retro-auto.md"
+    outcomes = {"F1": "accepted", "F2": "accepted", "F3": "accepted", "F4": "accepted"}
+    outcomes["F5"] = "rejected"
+    rows = [json.loads(_decision(finding, outcome)) for finding, outcome in outcomes.items()]
+    rows += [
+        {
+            "action": retro_judge.ACTION,
+            "outcome": "acted",
+            "target": {"report": report, "finding": finding, "label": "evidence-ok"},
+        }
+        for finding in outcomes
+    ]
+
+    result = retro_judge.agreement(rows)
+
+    # 4 of 5 looks good and is exactly what saying evidence-ok every time gets.
+    assert (result["compared"], result["agreed"], result["constant"]) == (5, 4, 4)
+    assert result["by_decision"] == {
+        "accepted": {"compared": 4, "agreed": 4},
+        "rejected": {"compared": 1, "agreed": 0},
+    }
