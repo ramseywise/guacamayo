@@ -153,22 +153,33 @@ def agreement(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     A `person-only` finding was never asked, so it is not compared. `enough` is false
     until `MIN_AGREEMENT_SAMPLE` decisions have been compared.
+
+    One rate over both decisions hides a judge that never doubts: if most proposals are
+    accepted, a judge that says `evidence-ok` every time scores well and is useless on the
+    rejected ones. So `by_decision` counts accepted and rejected apart, and `constant` is
+    what a judge giving every proposal the same label would have matched (the size of the
+    larger class), the score `agreed` has to beat to mean anything.
     """
     compared = agreed = 0
     disagreed: list[str] = []
+    by_decision = {outcome: {"compared": 0, "agreed": 0} for outcome in _LABEL_FOR_OUTCOME}
     for (report, finding), outcome in sorted(decisions(rows).items()):
         label = labels(report, rows).get(finding, {}).get("label")
         if label not in (LABEL_EVIDENCE_OK, LABEL_NEEDS_FEEDBACK):
             continue
         compared += 1
+        by_decision[outcome]["compared"] += 1
         if label == _LABEL_FOR_OUTCOME[outcome]:
             agreed += 1
+            by_decision[outcome]["agreed"] += 1
         else:
             disagreed.append(f"{report} {finding}: judge {label}, person {outcome}")
     return {
         "compared": compared,
         "agreed": agreed,
         "disagreed": disagreed,
+        "by_decision": by_decision,
+        "constant": max(counts["compared"] for counts in by_decision.values()),
         "minimum": MIN_AGREEMENT_SAMPLE,
         "enough": compared >= MIN_AGREEMENT_SAMPLE,
     }

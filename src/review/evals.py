@@ -16,7 +16,8 @@ Run it with::
     uv run python -m review.evals run --arm panel
     uv run python -m review.evals run --arm baseline --repeats 3 --max-usd 5
     uv run python -m review.evals report
-    uv run python -m review.evals check      # are the committed results still current?
+    uv run python -m review.evals check      # are the committed results current, and no worse?
+    uv run python -m review.evals baseline   # accept the current scores as the ones to hold
 
 Runs are appended to one JSONL file and skipped when already there, so an interrupted run
 resumes. A run stops starting new cases once it has spent ``--max-usd``. Scoring happens at report time from the stored findings: changing a label or the
@@ -33,6 +34,7 @@ import argparse
 import asyncio
 import datetime
 import hashlib
+import itertools
 import json
 import re
 import shutil
@@ -60,6 +62,7 @@ from review.prompts import (
     load_agent_prompt,
 )
 from review.schemas.models import DIMENSIONS, REPORTER_ID_PREFIX, Reporter
+from review.stats import mcnemar_exact, wilson
 from review.validation import validate_finding
 from telemetry.judge import THRESHOLD, Judge, JudgeError, Question, default_judge, judge
 
@@ -73,6 +76,11 @@ CURRENT_RESULTS = (
     EVAL_DIR / "results-2026-12-24.jsonl",
     EVAL_DIR / "results-2026-12-24-judged.jsonl",
 )
+# The scores the committed results must not fall below (#198). Written by a person with
+# `review.evals baseline`; `check` compares the current results with it and never writes it.
+BASELINE_PATH = EVAL_DIR / "baseline.json"
+# The margin is the baseline's own 95% interval, so it is wide where the baseline rests on
+# few trials: on 2026-12-24 single runs of the baseline arm flagged 4 to 8 of 11 clean cases.
 TABLE_START = "<!-- results:start (written by `review.evals report --write-readme`) -->"
 TABLE_END = "<!-- results:end -->"
 # Cases without a `batch` in case.toml are the first 30, written before any run.
@@ -835,6 +843,93 @@ def _quality_table(
     return out
 
 
+def _with_interval(part: int, whole: int) -> str:
+    """A count, its rate and the Wilson 95% interval of the rate."""
+    bounds = wilson(part, whole)
+    if bounds is None:
+        return "n/a"
+    low, high = (round(100 * b) for b in bounds)
+    return f"{part}/{whole} ({100 * part / whole:.0f}%, {low}% to {high}%)"
+
+
+def _interval_table(
+    index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]
+) -> list[str]:
+    """The two rates each arm is compared on, with a 95% interval.
+
+    Every run of every case is one trial. Repeats of a case are not independent, so with
+    more than one run the true interval is wider than the one shown.
+    """
+    out = [
+        "",
+        "| Arm | Caught as blocker/important (95% interval) | Clean cases flagged (95% interval) |",
+        "|---|---|---|",
+    ]
+    for arm, model in arms:
+        mine = _of_arm(rows, arm, model)
+        s = summarise(index, mine)
+        out.append(
+            f"| {_arm_name(arm, model, len({r['repeat'] for r in mine}))} "
+            f"| {_with_interval(s['caught_actionable'], s['defects'])} "
+            f"| {_with_interval(s['clean_flagged'], s['clean_runs'])} |"
+        )
+    return out
+
+
+def _actionable_catches(index: dict[str, Case], rows: list[dict]) -> dict[tuple, bool]:
+    """(case, repeat, defect) to whether that run caught the defect as blocker/important."""
+    out: dict[tuple, bool] = {}
+    for row in rows:
+        case = index[row["case"]]
+        hits = caught(case, [f for f in row["findings"] if impact(f) in ACTIONABLE])
+        for defect in case.defects:
+            out[(case.id, row["repeat"], defect)] = defect in hits
+    return out
+
+
+def paired(index: dict[str, Case], rows_a: list[dict], rows_b: list[dict]) -> dict:
+    """Two arms on the defects both ran: who caught what the other missed, and the exact
+    McNemar p-value for that split.
+
+    A pair is one labelled defect in one run of one case, present in both arms. Defects
+    both arms caught or both missed say nothing about the difference and are only counted.
+    """
+    a, b = _actionable_catches(index, rows_a), _actionable_catches(index, rows_b)
+    shared = sorted(a.keys() & b.keys())
+    only_a = sum(a[k] and not b[k] for k in shared)
+    only_b = sum(b[k] and not a[k] for k in shared)
+    return {
+        "pairs": len(shared),
+        "both": sum(a[k] and b[k] for k in shared),
+        "neither": sum(not a[k] and not b[k] for k in shared),
+        "only_a": only_a,
+        "only_b": only_b,
+        "p": mcnemar_exact(only_a, only_b),
+    }
+
+
+def _paired_table(
+    index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]
+) -> list[str]:
+    out = [
+        "",
+        (
+            "| Arm A | Arm B | Defects both ran | Both caught | Only A caught | Only B caught "
+            "| Neither | Exact McNemar p |"
+        ),
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for (arm_a, model_a), (arm_b, model_b) in itertools.combinations(arms, 2):
+        r = paired(index, _of_arm(rows, arm_a, model_a), _of_arm(rows, arm_b, model_b))
+        if not r["pairs"]:
+            continue
+        out.append(
+            f"| {arm_a} ({model_a}) | {arm_b} ({model_b}) | {r['pairs']} | {r['both']} "
+            f"| {r['only_a']} | {r['only_b']} | {r['neither']} | {r['p']:.2f} |"
+        )
+    return out if len(out) > 3 else []
+
+
 def _variance_table(
     index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]
 ) -> list[str]:
@@ -930,6 +1025,8 @@ def render_report(cases: list[Case], rows: list[dict]) -> str:
     out = (
         _arms_table(index, rows, arms)
         + _quality_table(index, rows, arms)
+        + _interval_table(index, rows, arms)
+        + _paired_table(index, rows, arms)
         + _variance_table(index, rows, arms)
         + _batch_table(cases, index, rows, arms)
         + _dimension_table(index, rows)
@@ -955,16 +1052,78 @@ def write_readme_table(report: str, path: Path = README_PATH) -> None:
     )
 
 
+def scores(cases: list[Case], rows: list[dict]) -> dict[str, dict[str, int]]:
+    """Per arm and model, the counts behind the two gated rates."""
+    index = {c.id: c for c in cases}
+    rows = [r for r in rows if r["case"] in index]
+    out: dict[str, dict[str, int]] = {}
+    for arm, model in sorted({(r["arm"], r["model"]) for r in rows}):
+        s = summarise(index, _of_arm(rows, arm, model))
+        out[f"{arm} ({model})"] = {
+            key: s[key] for key in ("caught_actionable", "defects", "clean_flagged", "clean_runs")
+        }
+    return out
+
+
+def write_baseline(
+    cases: list[Case],
+    results: tuple[Path, ...] = CURRENT_RESULTS,
+    path: Path = BASELINE_PATH,
+) -> dict:
+    """Record the current results as the scores later results are held to."""
+    rows = [row for source in results for row in read_rows(source)]
+    data = {"measured_from": [p.name for p in results], "arms": scores(cases, rows)}
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    return data
+
+
+def gate(baseline: dict[str, dict[str, int]], current: dict[str, dict[str, int]]) -> list[str]:
+    """Where *current* scores are worse than *baseline* by more than its noise.
+
+    Worse is a share of defects caught as blocker/important below the baseline's Wilson 95%
+    interval, or a share of clean cases flagged above it. An arm on one side only is a
+    problem too: a baseline nobody measures against, or a result nothing holds to account.
+    A rate with no trials on either side is not compared.
+    """
+    problems = []
+    for arm in sorted(baseline.keys() - current.keys()):
+        problems.append(f"{arm}: in the baseline, but the results have no rows for it.")
+    for arm in sorted(current.keys() - baseline.keys()):
+        problems.append(f"{arm}: no baseline. Run `review.evals baseline` and commit it.")
+    for arm in sorted(baseline.keys() & current.keys()):
+        was, now = baseline[arm], current[arm]
+        for part, whole, name, higher_is_worse in (
+            ("caught_actionable", "defects", "defects caught as blocker/important", False),
+            ("clean_flagged", "clean_runs", "clean cases flagged", True),
+        ):
+            bounds = wilson(was[part], was[whole])
+            if bounds is None or not now[whole]:
+                continue
+            rate = now[part] / now[whole]
+            if rate > bounds[1] if higher_is_worse else rate < bounds[0]:
+                limit = bounds[1] if higher_is_worse else bounds[0]
+                problems.append(
+                    f"{arm}: {name} is {_pct(now[part], now[whole])}, outside the baseline's "
+                    f"{_pct(was[part], was[whole])} ({'at most' if higher_is_worse else 'at least'} "
+                    f"{100 * limit:.0f}% at 95%). Fix the regression, or accept it with "
+                    "`review.evals baseline`."
+                )
+    return problems
+
+
 def check(
     cases: list[Case],
     results: tuple[Path, ...] = CURRENT_RESULTS,
     readme: Path = README_PATH,
+    baseline: Path = BASELINE_PATH,
 ) -> list[str]:
     """Reasons the committed results can no longer be trusted; empty when they can.
 
     A reviewer prompt may change only together with a new run: the hash stored on each row
     must be the hash of the prompts on disk, and the README's table must be what `report`
-    prints from those rows.
+    prints from those rows. A new run may not score worse than the committed baseline by
+    more than the baseline's own interval, unless the baseline is rewritten in the same
+    change (`gate`).
     """
     rows = [row for path in results for row in read_rows(path)]
     if not rows:
@@ -986,7 +1145,26 @@ def check(
             f"{readme.name}: the results table does not match the committed rows. "
             "Run `review.evals report --write-readme`."
         )
+    if not baseline.exists():
+        problems.append(f"{baseline.name} is missing. Run `review.evals baseline`.")
+    else:
+        problems += gate(json.loads(baseline.read_text())["arms"], scores(cases, rows))
     return problems
+
+
+def _check_or_baseline(command: str, cases: list[Case]) -> int:
+    """The two commands that read the committed results and call no model."""
+    if command == "check":
+        problems = check(cases)
+        for problem in problems:
+            print(f"[eval] {problem}", file=sys.stderr)
+        return 1 if problems else 0
+    for arm, counts in write_baseline(cases)["arms"].items():
+        print(
+            f"[eval] {arm}: caught {_pct(counts['caught_actionable'], counts['defects'])}, "
+            f"clean flagged {_pct(counts['clean_flagged'], counts['clean_runs'])}"
+        )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1006,7 +1184,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="put the tables for the current results in the README",
     )
-    sub.add_parser("check", help="fail when the committed results are out of date (no calls)")
+    sub.add_parser(
+        "check", help="fail when the committed results are out of date or score worse (no calls)"
+    )
+    sub.add_parser("baseline", help="record the current results as the baseline (no calls)")
     judge_p = sub.add_parser("judge", help="judge stored findings (calls the judge only)")
     judge_p.add_argument("--out", type=Path, required=True)
     judge_p.add_argument("--workers", type=int, default=4)
@@ -1019,11 +1200,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cases = load_cases()
-    if args.command == "check":
-        problems = check(cases)
-        for problem in problems:
-            print(f"[eval] {problem}", file=sys.stderr)
-        return 1 if problems else 0
+    if args.command in ("check", "baseline"):
+        return _check_or_baseline(args.command, cases)
     if args.command == "report":
         if args.write_readme:
             rows = [row for path in CURRENT_RESULTS for row in read_rows(path)]

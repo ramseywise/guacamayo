@@ -278,6 +278,24 @@ def render_attention_strip(status: dict[str, Any] | None) -> str:
     )
 
 
+def _judge_by_decision(judged: dict[str, Any]) -> str:
+    """The match count per decision, and what one fixed label would have matched.
+
+    Empty for a status file written before the counts were kept, or with nothing compared.
+    """
+    classes = judged.get("by_decision")
+    if not classes or not judged["compared"]:
+        return ""
+    parts = [
+        f"{classes[outcome]['agreed']} of {classes[outcome]['compared']} {outcome}"
+        for outcome in ("accepted", "rejected")
+    ]
+    return (
+        f" By decision: {parts[0]}, {parts[1]}. A judge that gave every proposal the same "
+        f"label would match {judged['constant']} of {judged['compared']}."
+    )
+
+
 def render_judge_card(status: dict[str, Any] | None) -> str:
     """How often the judge's label on a retro proposal matched what a person then decided."""
     judged = (status or {}).get("judge")
@@ -297,7 +315,7 @@ def render_judge_card(status: dict[str, Any] | None) -> str:
     misses = f'<ul style="margin:8px 0 0 18px;font-size:13px">{items}</ul>' if items else ""
     return (
         '<div class="card"><div class="card-title">Judge agreement</div>'
-        f'<p class="card-note">{headline}.{note}</p>{misses}'
+        f'<p class="card-note">{headline}.{note}{_judge_by_decision(judged)}</p>{misses}'
         '<p style="font-size:11px;color:var(--text-3);margin-top:8px;font-style:italic">'
         "evidence-ok counts as a match with accepted, needs-feedback with rejected. "
         "The labels are advisory; <code>telemetry --judge-proposals --replay</code> labels "

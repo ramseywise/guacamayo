@@ -37,6 +37,14 @@ def test_a_version_above_one_says_what_changed(signal: Any) -> None:
     assert len(signal.definition.changes) == signal.definition.version - 1
 
 
+@pytest.mark.parametrize("signal", REGISTERED, ids=lambda s: s.name)
+def test_a_signal_is_marked_as_a_count_exactly_when_its_denominator_says_so(signal: Any) -> None:
+    """`count` keeps loop evidence from setting two groups of different size against each
+    other on a total. The denominator text is what a reader sees, so the two must agree."""
+    says_count = signal.definition.denominator.startswith(("None: a count", "None: an absolute"))
+    assert signal.definition.count is says_count
+
+
 def test_no_definition_is_left_without_its_signal() -> None:
     assert set(DEFINITIONS) == {s.name for s in REGISTERED}
 

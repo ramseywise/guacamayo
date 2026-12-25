@@ -289,6 +289,26 @@ def test_the_judge_card_says_when_the_count_is_too_small_and_lists_each_miss() -
     assert "r.md F2: judge needs-feedback, person accepted" in out
 
 
+def test_the_judge_card_splits_the_matches_by_decision() -> None:
+    judged = {
+        "compared": 20,
+        "agreed": 16,
+        "disagreed": [],
+        "by_decision": {
+            "accepted": {"compared": 16, "agreed": 16},
+            "rejected": {"compared": 4, "agreed": 0},
+        },
+        "constant": 16,
+        "minimum": 20,
+        "enough": True,
+    }
+
+    out = portfolio.render_judge_card({"judge": judged})
+
+    assert "By decision: 16 of 16 accepted, 0 of 4 rejected." in out
+    assert "the same label would match 16 of 20" in out
+
+
 def test_the_judge_card_reads_plainly_once_there_are_enough_decisions() -> None:
     judged = {"compared": 20, "agreed": 18, "disagreed": [], "minimum": 20, "enough": True}
 
@@ -296,5 +316,6 @@ def test_the_judge_card_reads_plainly_once_there_are_enough_decisions() -> None:
 
     assert "18 of 20" in out
     assert "Too few" not in out
+    assert "By decision" not in out  # a status file from before the counts were kept
     assert portfolio.render_judge_card(None) == ""
     assert portfolio.render_judge_card({}) == ""

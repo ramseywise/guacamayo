@@ -25,13 +25,13 @@ def _session(day: date, value: float, project: str = "kiez") -> dict[str, Any]:
     return {"date": day.isoformat(), "project": project, "bash_antipatterns": value}
 
 
-def _sources() -> SignalSources:
+def _sources(others_after: float = 30) -> SignalSources:
     """kiez drops from 40 to 10 at the change; guacamayo stays at 30; one unknown session."""
     sessions = []
     for offset in range(-29, 11):
         day = START + timedelta(days=offset)
         sessions.append(_session(day, 10 if day > START else 40, "/Users/x/workspace/kiez"))
-        sessions.append(_session(day, 30, "guacamayo"))
+        sessions.append(_session(day, others_after if day > START else 30, "guacamayo"))
     sessions.append(_session(TODAY, 500, "unknown"))
     return SignalSources(sessions=sessions)
 
@@ -96,6 +96,61 @@ def test_a_log_signal_has_no_comparison_even_with_a_scope() -> None:
     (sig,) = loop_evidence.collect(row, "verified", _sources(), TODAY)["signals"]
 
     assert sig["comparison"]["reason"] == loop_evidence.NO_GROUP_LOG
+
+
+def test_the_net_change_is_the_scoped_change_minus_the_change_elsewhere() -> None:
+    (sig,) = loop_evidence.collect(_row(), "verified", _sources(), TODAY)["signals"]
+    diff = sig["difference"]
+
+    # kiez alone: 40 before, 10 after. guacamayo alone: 30 and 30. (10 - 40) - (30 - 30).
+    assert (diff["scope"]["before"]["value"], diff["scope"]["after"]["value"]) == (40.0, 10.0)
+    assert (diff["others"]["before"]["value"], diff["others"]["after"]["value"]) == (30.0, 30.0)
+    assert [diff[g][w]["sessions"] for g in ("scope", "others") for w in ("before", "after")] == [
+        10,
+        10,
+        10,
+        10,
+    ]
+    assert diff["value"] == -30.0
+    assert diff["scope"]["before"]["to"] == diff["scope"]["after"]["from"] == "2026-12-10"
+
+
+def test_a_fall_shared_by_the_other_repos_is_taken_out_of_the_net_change() -> None:
+    # guacamayo also falls, 30 to 18, with no change applied: (10 - 40) - (18 - 30) = -18.
+    (sig,) = loop_evidence.collect(_row(), "verified", _sources(18), TODAY)["signals"]
+
+    assert sig["difference"]["value"] == -18.0
+    # The all-repo readings the verdict scored are untouched by the split.
+    assert sig["before"]["value"] == 35.0
+
+
+def test_a_row_with_no_comparison_group_has_no_net_change() -> None:
+    (sig,) = loop_evidence.collect(_row("hypothesis"), "verified", _sources(), TODAY)["signals"]
+
+    assert sig["difference"] == {"value": None, "reason": loop_evidence.NO_GROUP_NO_SCOPE}
+
+
+def test_a_group_with_no_data_before_the_change_has_no_net_change() -> None:
+    sessions = [
+        s for s in _sources().sessions if s["project"] != "guacamayo" or s["date"] > "2026-12-10"
+    ]
+    (sig,) = loop_evidence.collect(_row(), "verified", SignalSources(sessions=sessions), TODAY)[
+        "signals"
+    ]
+
+    assert sig["comparison"]["value"] == 30.0
+    assert sig["difference"]["value"] is None
+    assert sig["difference"]["reason"] == loop_evidence.NO_DIFFERENCE_DATA
+    assert sig["difference"]["others"]["before"]["sessions"] == 0
+
+
+def test_a_count_signal_has_no_net_change() -> None:
+    # A count over two repos and a count over five differ by size before any change does.
+    row = _row(metric="count-drop:file-not-found-errors below 5")
+    (sig,) = loop_evidence.collect(row, "verified", _sources(), TODAY)["signals"]
+
+    assert "reason" not in sig["comparison"] or "no data" in sig["comparison"]["reason"]
+    assert sig["difference"] == {"value": None, "reason": loop_evidence.NO_DIFFERENCE_COUNT}
 
 
 def test_an_unregistered_signal_leaves_no_reading() -> None:
@@ -202,11 +257,37 @@ def test_the_table_shows_every_reading_with_its_session_count(tmp_path: Path) ->
     assert "35 (20 sessions)" in line  # before
     assert "(21 sessions)" in line  # after
     assert "30 (10 sessions) in other repos" in line
+    assert (
+        "**-30**: scoped repos -30 (10 then 10 sessions), other repos +0 (10 then 10 sessions)"
+        in line
+    )
+    assert line.count("|") == page.splitlines()[page.splitlines().index(line) - 1].count("|")
     assert "35 → 35 → 35 (20, 20, 20 sessions)" in line
     assert "90 (1 sessions) since graduation" in line
     assert "due 2027-02-14" in line  # the 8-week recheck
     assert "1 graduated rows: 1 verified" in page
     assert "Fewer than 5 rows" in page
+
+
+def test_the_net_change_cell_states_why_it_is_empty_and_marks_percentage_points() -> None:
+    assert "recorded before this column existed" in loop_evidence._net_change({}, False)
+    none = {"difference": {"value": None, "reason": loop_evidence.NO_DIFFERENCE_COUNT}}
+    assert loop_evidence._net_change(none, False).startswith("None: the signal is a count")
+
+    def reading(value: float, sessions: int) -> dict[str, Any]:
+        return {"value": value, "sessions": sessions}
+
+    sig = {
+        "difference": {
+            "value": -7.5,
+            "scope": {"before": reading(20, 12), "after": reading(10, 9)},
+            "others": {"before": reading(20, 40), "after": reading(17.5, 44)},
+        }
+    }
+    assert loop_evidence._net_change(sig, True) == (
+        "**-7.5 points**: scoped repos -10 points (12 then 9 sessions), "
+        "other repos -2.5 points (40 then 44 sessions)"
+    )
 
 
 def test_a_trend_already_moving_toward_the_target_is_flagged() -> None:

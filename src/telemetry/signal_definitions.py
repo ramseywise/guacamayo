@@ -35,6 +35,7 @@ def _file_claim(where: str, pattern: str, counted: str) -> Definition:
         sources=f"Files at {where} in the workspace, as they are today.",
         calculation=f"Number of those files whose text matches `{pattern}` (any case): {counted}.",
         denominator="None: a count of files.",
+        count=True,
         missing=(
             "None when the workspace or the repo folder is absent, or when no file matches "
             "the path. A file that cannot be read is skipped."
@@ -49,6 +50,7 @@ def _hook_block(hook: str) -> Definition:
         sources=f"`.hook-log.jsonl` rows whose `hook` is `{hook}`.",
         calculation="Number of those rows with `exit_code` 2 (a block).",
         denominator="None: a count of events.",
+        count=True,
         missing=(
             "None when the hook wrote no rows in the window, even if other hooks did: a hook "
             "that is not installed is silent in the same way as one with nothing to block."
@@ -63,6 +65,7 @@ def _unlinked_prs(population: str) -> Definition:
         sources=f"`prs` rows with `merged` = 1{population}; the `body` column.",
         calculation="Number of those PRs whose body has no `Closes #N` or `Fixes #N` (any case).",
         denominator="None: a count of PRs.",
+        count=True,
         missing="None when the window has no such merged PR.",
         rebuildable=True,
         rebuild_note="From the `prs` table, which keeps each PR's body as last collected.",
@@ -135,6 +138,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources=f"{_SESSIONS}; the `tool_errors` column (JSON, error kind to count).",
         calculation="Sum of the counts under every error kind containing `file_not_found`.",
         denominator="None: an absolute count, so it grows with the window.",
+        count=True,
         missing=(
             "None when no session in the window has a readable `tool_errors` value. A "
             "session with none recorded adds nothing."
@@ -165,6 +169,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources="Rows of `.sounding/telemetry/.hook-pass-log.jsonl`; the `hook` field.",
         calculation="Number of distinct hook names.",
         denominator="None: a count of hooks.",
+        count=True,
         missing="None when the log has no rows in the window. It has had none since 2026-09-01.",
         rebuildable=False,
         rebuild_note="Reads a log outside the store.",
@@ -173,6 +178,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources="Rows of `.sounding/telemetry/.hook-log.jsonl`; the `hook` field.",
         calculation="Number of distinct hook names.",
         denominator="None: a count of hooks.",
+        count=True,
         missing="None when the log has no rows in the window.",
         rebuildable=False,
         rebuild_note=_HOOK_LOG,
@@ -181,6 +187,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources="`git_activity` rows in the window; the `commits_claude_trailer` column.",
         calculation="Sum of the column: commits carrying a Claude co-author trailer.",
         denominator="None: a count of commits.",
+        count=True,
         missing="None when no row in the window has the column filled.",
         rebuildable=True,
         rebuild_note="From the `git_activity` table.",
@@ -189,6 +196,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources="`findings` rows in the window; the `title` and `category` columns.",
         calculation="Number of findings whose title or category contains `silent` or `swallow`.",
         denominator="None: a count of findings, so it grows with how much was reviewed.",
+        count=True,
         missing="None when the window has no findings at all.",
         rebuildable=True,
         rebuild_note="From the `findings` table.",
@@ -287,6 +295,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources="`guacamayo/.sounding/tooling-ledger.md`, as it is today: every table line.",
         calculation="Number of signal names that appear in the typed metric of more than one line.",
         denominator="None: a count of signal names.",
+        count=True,
         missing="None when the workspace or the ledger file is absent.",
         rebuildable=False,
         rebuild_note="Reads the ledger as it is today; the file is not under version control.",
@@ -295,6 +304,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources=f"{_SESSIONS}; the `tool_counts` column.",
         calculation="Number of heavy sessions (100 or more tool calls) with no TodoWrite call.",
         denominator="None: an absolute count, so it grows with the window.",
+        count=True,
         missing="None when the window has no heavy session.",
         rebuildable=True,
     ),
@@ -313,6 +323,7 @@ DEFINITIONS: dict[str, Definition] = {
             "seen in 5 or more execution sessions that ran no skill, overlaps merged."
         ),
         denominator="None: a count of patterns.",
+        count=True,
         missing=(
             "None when the window has no sessions, or when every session's `tool_sequence` "
             "is NULL (not yet migrated)."
@@ -330,6 +341,7 @@ DEFINITIONS: dict[str, Definition] = {
             "expected prefix, are skipped."
         ),
         denominator="None: a count of branches.",
+        count=True,
         missing="None when the `branches` table is empty.",
         rebuildable=False,
         rebuild_note="The table holds the branches of the last collection only, with no history.",
@@ -338,6 +350,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources="`branches` rows (remote branches at the last collection); the `merged` column.",
         calculation="Number of branches whose PR was merged and whose remote ref still exists.",
         denominator="None: a count of branches.",
+        count=True,
         missing="None when the `branches` table is empty.",
         rebuildable=False,
         rebuild_note="The table holds the branches of the last collection only, with no history.",
@@ -346,6 +359,7 @@ DEFINITIONS: dict[str, Definition] = {
         sources="`prs` rows with `state` = OPEN; the `title` column.",
         calculation="Number of those PRs whose title starts `PREFIX-<number> ` and a capital letter.",
         denominator="None: a count of PRs.",
+        count=True,
         missing="None when the window has no open PR.",
         rebuildable=False,
         rebuild_note="A PR's state is the state at the last collection; closed PRs drop out.",

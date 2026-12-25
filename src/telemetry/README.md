@@ -111,8 +111,8 @@ loop: a figure is a claim until you can see what it was computed over.
 | `sessions.py` | Transcript parsing → session facts; the `Transcripts` protocol and its one implementation, `ClaudeCodeTranscripts` |
 | `ingest.py` | Adapters from a transcript source and from session notes to store rows (`from_jsonl`, `from_notes`) |
 | `signals.py` | Signal registry: declarations and states. `signal_types.py` holds the types, `signal_resolvers.py` the resolvers, `signal_definitions.py` each signal's definition and calculation version, `signal_docs.py` the renderer of `docs/signals.md` |
-| `loop_evidence.py` | For each graduated ledger row: before and after readings, the trend before the change, a comparison reading on repos outside the row's `scope:`, and rechecks at 4 and 8 weeks. Renders `docs/loop-evidence.md` |
-| `judge.py`, `retro_judge.py` | The typed judge and its first caller: labels on retro proposals, replay and agreement with a person's decisions |
+| `loop_evidence.py` | For each graduated ledger row: before and after readings, the trend before the change, a comparison reading on repos outside the row's `scope:`, the net change (scoped repos minus other repos), and rechecks at 4 and 8 weeks. Renders `docs/loop-evidence.md` |
+| `judge.py`, `retro_judge.py` | The typed judge and its first caller: labels on retro proposals, replay and agreement with a person's decisions, in all and per decision |
 | `dashboard/` | 7-tab HTML renderer + metric fences. `tabs/*.py` hold one tab each; `series.py` the fences and metric values; `sources.py` the ledger, findings and log parsers; `charts.py` and `style.py` the shared SVG and HTML; `inject.py` the markers and the safe write; `registry.py` the one table of regions. Adding a tile touches one tab file and the registry |
 | `board.py` | GitHub issue state → `board.json` (atomic write) |
 | `evaluator.py` | Autonomous-dispatch proposals (GUA-119) → `proposed_actions[]` |

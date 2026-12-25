@@ -1,0 +1,26 @@
+{
+  "measured_from": [
+    "results-2026-12-24.jsonl",
+    "results-2026-12-24-judged.jsonl"
+  ],
+  "arms": {
+    "baseline (haiku)": {
+      "caught_actionable": 80,
+      "defects": 84,
+      "clean_flagged": 18,
+      "clean_runs": 33
+    },
+    "panel (haiku)": {
+      "caught_actionable": 83,
+      "defects": 84,
+      "clean_flagged": 29,
+      "clean_runs": 33
+    },
+    "panel+judge (haiku)": {
+      "caught_actionable": 27,
+      "defects": 28,
+      "clean_flagged": 4,
+      "clean_runs": 11
+    }
+  }
+}
