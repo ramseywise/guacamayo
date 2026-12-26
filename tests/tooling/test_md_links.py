@@ -39,5 +39,12 @@ def test_only_missing_local_targets_are_broken(tmp_path: Path) -> None:
     ]
 
 
+def test_eval_fixture_copies_are_not_checked(tmp_path: Path) -> None:
+    name = "evals/review/cases-prs/pr-1/files/README.md"
+    (tmp_path / name).parent.mkdir(parents=True)
+    (tmp_path / name).write_text("[gone](docs/loop.svg)\n", encoding="utf-8")
+    assert links.broken_links(tmp_path, {name}) == []
+
+
 def test_this_repo_has_no_broken_links() -> None:
     assert links.broken_links(REPO, links.tracked_files(REPO)) == []
