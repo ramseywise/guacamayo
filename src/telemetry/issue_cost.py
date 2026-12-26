@@ -1,10 +1,10 @@
 """What each closed issue cost, how long it was open, and whether it was reworked (#207).
 
 The join is session -> branch -> pull request -> closed issue. It is a view: it is built
-from rows in memory each time and stored nowhere, because librarian owns the store and its
-schema. It reads four columns that the store does not have yet:
+from rows in memory each time and stored nowhere. It reads four columns that `--facts` fills
+since 2026-12-26:
 
-    sessions.branch             the git branch the session worked on
+    sessions.branch             the git branch most of the session's turns ran on
     pull_requests.closes        JSON list of "repo#number", from GitHub's
                                 `closingIssuesReferences`; `[]` when the PR closes none
     issues.created_at/closed_at ISO timestamps

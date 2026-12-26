@@ -137,7 +137,7 @@ loop: a figure is a claim until you can see what it was computed over.
 | `consistency.py` | Cross-checks derived values against the store |
 | `periods.py` | Date-window helpers (era boundaries, rolling windows) |
 | `gitstore.py` | Git history facts |
-| `issue_cost.py` | The view that joins sessions to closed issues through branch and closing PR, four signals over it, and review findings per PR. Its docstring lists the store columns it waits for |
+| `issue_cost.py` | The view that joins sessions to closed issues through branch and closing PR, four signals over it, and review findings per PR. Its docstring lists the store columns it reads |
 | `readiness.py` | `--issue-ready <n>`: is an issue ready to start, read from the form's Files, Verify, Size and done-when fields. No model call. Exit 0 ready, 1 not ready, 2 could not read it |
 | `repos.py` | `repos.toml` loader + `publishable()`, which drops rows about private repos |
 | `datasets.py` | Dataset registry: owner, writer, classification, and what the public page takes from each source (see `docs/architecture/ownership.md`) |

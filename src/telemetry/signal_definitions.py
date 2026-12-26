@@ -24,7 +24,10 @@ _NO_AUTOMATED = (
 )
 _NO_FIXTURES = "(2026-12-26): rows that hook tests wrote are left out."
 _NO_SESSIONS = "None when the window has no sessions with the column filled."
-_NOT_CAPTURED = "The store does not hold every column this reads as of 2026-12-26; until it does, there is no data."
+_NOT_CAPTURED = (
+    "The columns were added on 2026-12-26. PRs and issues are filled again on each collection "
+    "(the newest 300 per repo); a session only while its transcript is kept, so the oldest branch is from 2026-10-02."
+)
 _ISSUE_WINDOW = (
     " In a window, an issue or a PR counts by the day it was opened, a session by the day it ran."
 )

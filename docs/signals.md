@@ -95,7 +95,7 @@ Share of closed issues that needed another PR within 14 days: one that closes th
 - **Calculation:** 100 × issues with a later human PR ÷ issues judged. A later PR is opened 1 to 14 days after the first PR that closed the issue was merged. It closes the issue again, or its title or body says follow-up, reopens, reverts or regression just before the number of the issue or of that first PR.
 - **Unit:** %
 - **Denominator:** Closed issues with a merged closing PR at least 14 days before the last row.
-- **Missing data:** None when no issue can be judged. A PR opened on the merge day is not counted, because the dates do not say which came first. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data.
+- **Missing data:** None when no issue can be judged. A PR opened on the merge day is not counted, because the dates do not say which came first. The columns were added on 2026-12-26. PRs and issues are filled again on each collection (the newest 300 per repo); a session only while its transcript is kept, so the oldest branch is from 2026-10-02.
 - **Rebuildable from the store:** Yes. From the two tables, once `closes` is filled.
 
 ### `co-authored-by-in-drafted-commits`
@@ -132,7 +132,7 @@ Mean session cost of a closed issue, joined through the PR that closes it.
 - **Calculation:** Sum of `cost_units` of the sessions joined to closed issues ÷ those issues. A session joins the PR whose branch it worked on and that was still open that day. When the PR closes several issues, the session's cost is split evenly between them.
 - **Unit:** cost units
 - **Denominator:** Closed issues with at least one joined session.
-- **Missing data:** None when no closed issue has a joined session. An issue with none is left out and counted as not joined, never as zero cost. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data. Work on `main`, and sessions no person ran, are not in the cost.
+- **Missing data:** None when no closed issue has a joined session. An issue with none is left out and counted as not joined, never as zero cost. The columns were added on 2026-12-26. PRs and issues are filled again on each collection (the newest 300 per repo); a session only while its transcript is kept, so the oldest branch is from 2026-10-02. Work on `main`, and sessions no person ran, are not in the cost.
 - **Rebuildable from the store:** Yes. From the three tables, once the columns above are filled.
 
 ### `cross-repo-prefix-mismatch-branches`
@@ -265,7 +265,7 @@ Share of human-merged PRs that close an issue, by GitHub's own closing reference
 - **Calculation:** 100 × those PRs whose `closes` lists at least one issue ÷ those PRs.
 - **Unit:** %
 - **Denominator:** Human-merged PRs whose closing references were captured.
-- **Missing data:** None when no such PR has `closes` filled. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data.
+- **Missing data:** None when no such PR has `closes` filled. The columns were added on 2026-12-26. PRs and issues are filled again on each collection (the newest 300 per repo); a session only while its transcript is kept, so the oldest branch is from 2026-10-02.
 - **Rebuildable from the store:** Yes. From `closes` as last collected.
 
 ### `human-merged-prs-without-closing-links`
@@ -290,7 +290,7 @@ Median hours from opening an issue to closing it.
 - **Calculation:** Median of `closed_at` − `created_at` in hours.
 - **Unit:** hours
 - **Denominator:** Closed issues with both timestamps.
-- **Missing data:** None when no closed issue has both timestamps. The day-only `created_date` and `closed_date` are not used: an issue closed the day it opened would read 0 hours. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data.
+- **Missing data:** None when no closed issue has both timestamps. The day-only `created_date` and `closed_date` are not used: an issue closed the day it opened would read 0 hours. The columns were added on 2026-12-26. PRs and issues are filled again on each collection (the newest 300 per repo); a session only while its transcript is kept, so the oldest branch is from 2026-10-02.
 - **Rebuildable from the store:** Yes. From the `issues` table, once the timestamps are filled.
 
 ### `merged-prs-without-closing-links`
@@ -548,8 +548,8 @@ Nothing computes these yet. Each names the change that would make it computable.
 
 | Signal | What it would count | What is missing |
 |---|---|---|
-| `flat-sibling-issues-without-parent-link` | Sub-issues filed without a parent link. | issues carries no parent/sub-issue relation; capture the GraphQL parent field. |
-| `unverified-agent-counts-in-promoted-issue-bodies` | Promoted issue bodies citing unverified agent counts. | issues carries no `body` column; capture it in collect_issues(). |
+| `flat-sibling-issues-without-parent-link` | Sub-issues filed without a parent link. | The parent is stored (`issues.parent`), but nothing marks an issue as filed to be a sub-issue. Record that when it is filed, then count those with no parent. |
+| `unverified-agent-counts-in-promoted-issue-bodies` | Promoted issue bodies citing unverified agent counts. | Issue bodies are stored (`issues.body`), but nothing marks a count in one as verified. Add a marker when an issue is promoted, then count the bodies without it. |
 
 ## Not observable (37)
 

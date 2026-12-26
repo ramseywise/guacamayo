@@ -425,7 +425,8 @@ _ENTRIES: list[Signal] = [
         None,
         None,
         "Promoted issue bodies citing unverified agent counts.",
-        remedy="issues carries no `body` column; capture it in collect_issues().",
+        remedy="Issue bodies are stored (`issues.body`), but nothing marks a count in one as "
+        "verified. Add a marker when an issue is promoted, then count the bodies without it.",
     ),
     Signal(
         "flat-sibling-issues-without-parent-link",
@@ -433,7 +434,8 @@ _ENTRIES: list[Signal] = [
         None,
         None,
         "Sub-issues filed without a parent link.",
-        remedy="issues carries no parent/sub-issue relation; capture the GraphQL parent field.",
+        remedy="The parent is stored (`issues.parent`), but nothing marks an issue as filed to be "
+        "a sub-issue. Record that when it is filed, then count those with no parent.",
     ),
     Signal(
         "shipped-scheduler-dod-in-workflow-execute",

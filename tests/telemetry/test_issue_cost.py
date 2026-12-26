@@ -1,7 +1,7 @@
 """Sessions, PRs and issues joined into cost per closed issue (#207).
 
-The store does not hold `branch`, `closes` or the timestamps yet, so every case here is a
-fixture. `test_a_store_without_the_new_columns_reads_no_data` is today's store.
+`test_a_store_without_the_new_columns_reads_no_data` is a store from before 2026-12-26, when
+`branch`, `closes` and the timestamps were added.
 """
 
 from __future__ import annotations

@@ -15,9 +15,11 @@ import argparse
 import json
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
 
 from telemetry.repos import load_owner
@@ -179,10 +181,8 @@ def readiness(body: str) -> list[str]:
 
 
 def fetch_body(number: int, repo: str) -> str:
-    """The issue body from GitHub.
-
-    The store has no issue body yet. When librarian captures it, this is the one function
-    to change.
+    """The issue body from GitHub, which is asked first: the store's copy is up to a day old,
+    so an issue corrected a minute ago would still read as not ready there.
 
     Raises:
         RuntimeError: `gh` is missing or failed, or did not print JSON. An issue that could
@@ -206,6 +206,37 @@ def fetch_body(number: int, repo: str) -> str:
         raise RuntimeError("gh did not print JSON") from exc
 
 
+def stored_body(number: int, repo: str, store: Path) -> str | None:
+    """The body as last collected into the store, or None when it holds none.
+
+    Opened read-only. The store names a repo without its owner, so another owner's repo of
+    the same name is not looked up.
+    """
+    owner, _, name = repo.partition("/")
+    if owner != load_owner() or not store.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"{store.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            row = conn.execute(
+                "SELECT body FROM issues WHERE repo = ? AND number = ?", (name, number)
+            ).fetchone()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
+
+
+def _read_body(number: int, repo: str, store: Path) -> str:
+    """The body from GitHub, else the stored copy, saying so on stderr."""
+    try:
+        return fetch_body(number, repo)
+    except RuntimeError as exc:
+        body = stored_body(number, repo, store)
+        if body is None:
+            raise
+        print(f"{repo}#{number}: read from the store's last copy: {exc}", file=sys.stderr)
+        return body
+
+
 def main(argv: Sequence[str]) -> int:
     """`telemetry --issue-ready`: exit 0 ready, 1 not ready, 2 the issue could not be read."""
     p = argparse.ArgumentParser(
@@ -215,12 +246,17 @@ def main(argv: Sequence[str]) -> int:
     source.add_argument("number", nargs="?", type=int, help="issue number")
     source.add_argument("--body-file", type=Path, help="read the body from a file instead")
     p.add_argument("--repo", default="guacamayo", help="repo name, or owner/name")
+    p.add_argument("--store", type=Path, default=Path("~/workspace/librarian/data/sessions.db"))
     args = p.parse_args(argv)
 
     repo = args.repo if "/" in args.repo else f"{load_owner()}/{args.repo}"
     name = str(args.body_file) if args.body_file else f"{repo}#{args.number}"
     try:
-        body = args.body_file.read_text() if args.body_file else fetch_body(args.number, repo)
+        body = (
+            args.body_file.read_text()
+            if args.body_file
+            else _read_body(args.number, repo, args.store.expanduser())
+        )
     except (RuntimeError, OSError) as exc:
         print(f"{name}: could not be read: {exc}", file=sys.stderr)
         return 2
