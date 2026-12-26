@@ -61,6 +61,7 @@ from review.static_analysis import run_static_analysis
 from review.trends import build_trend_report, render_trend_report
 from review.validation import validate_finding
 from review.verdict import derive_merge_decision
+from telemetry.automated import REVIEW_SURFACE
 from telemetry.occurrence import SOURCE_RUN, SOURCE_UNRESOLVED, resolve_occurred
 
 # ---------------------------------------------------------------------------
@@ -294,6 +295,10 @@ def parse_scan_result(result_text: str | None, subtype: str) -> list[dict] | Sca
 
 _READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
 
+DRIVER_ENTRYPOINT = REVIEW_SURFACE
+"""What each query's transcript records as its entrypoint, so telemetry can leave the
+driver's own sessions out without guessing from the path (#206)."""
+
 
 def _failure_subtype(exc: BaseException, sdk_errors: tuple[type[BaseException], ...]) -> str:
     """`sdk_error` for a failure on the SDK, CLI or provider side; `internal_error` otherwise.
@@ -358,6 +363,7 @@ async def query_findings(
         max_budget_usd=config.max_budget_usd,
         thinking={"type": "disabled"},
         cwd=str(config.repo),
+        env={"CLAUDE_CODE_ENTRYPOINT": DRIVER_ENTRYPOINT},
         max_turns=config.max_turns,
         max_buffer_size=SDK_MAX_MESSAGE_BYTES,
         output_format={"type": "json_schema", "schema": FINDINGS_SCHEMA},

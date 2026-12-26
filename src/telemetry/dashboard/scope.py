@@ -8,12 +8,14 @@ Other included, so a reader can see that the tab's figures are not one repo's.
 from __future__ import annotations
 
 import html
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+from telemetry.automated import KINDS, automated_kind
 from telemetry.catalogue import OTHER, primary_repo, sessions_by_repo, skill_runs
 from telemetry.dashboard.series import (
     GROUP_NO_EDITS,
@@ -49,6 +51,15 @@ SCOPE_TAILS: dict[str, str] = {
 }
 
 
+def _excluded(captured: list[dict[str, Any]]) -> str:
+    """The sentence that says how many captured sessions no figure counts, by kind."""
+    kinds = Counter(automated_kind(row) for row in captured)
+    total = sum(kinds[kind] for kind in KINDS)
+    split = ", ".join(f"{kinds[kind]:,} {kind}" for kind in KINDS if kinds[kind])
+    detail = f" ({split})" if split else ""
+    return f"Excluded from every figure: {total:,} sessions no person ran{detail}."
+
+
 def render_scope_line(
     store: Path,
     repos: tuple[Repo, ...] | None = None,
@@ -59,8 +70,10 @@ def render_scope_line(
 
     Work sessions are listed per registered repo and Other, all time and last 30 days. The
     store's other two session groups are counted beside them, because no tile includes them.
+    Automated sessions, which `read_all` leaves out, are counted last by kind.
     """
-    everything = read_all(store)
+    captured = read_all(store, include_automated=True)
+    everything = [row for row in captured if automated_kind(row) is None]
     rows = _work_sessions(everything)
     if not rows:
         return ""
@@ -89,7 +102,7 @@ def render_scope_line(
         f"{sum(recent.values()):,} in the last {RECENT_DAYS} days (in brackets). "
         f"{' \u00b7 '.join(parts)}. Sessions not counted in any tile: "
         f"{groups[GROUP_NO_EDITS]:,} with no edits ({ran_skill:,} of them ran a skill, {ran_stage:,} a scope, plan, build or review skill), "
-        f"{groups[GROUP_TOOLING]:,} with config-only edits.{refreshed} "
+        f"{groups[GROUP_TOOLING]:,} with config-only edits. {_excluded(captured)}{refreshed} "
         f"{html.escape(tail)}</p>"
     )
 

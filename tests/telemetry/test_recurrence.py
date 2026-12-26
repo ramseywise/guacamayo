@@ -944,13 +944,16 @@ def test_live_corpus_f6_signatures_clear_threshold() -> None:
     The retro's target (L59) is under 5, and it is not met: what is left in the two
     largest groups is one-off defects and wander questions, and no signature was
     stretched to absorb them.
+
+    Rows added since are left out: the corpus is a live local file, and the counts are
+    about the rows that existed when they were read.
     """
     rows = _live_rows() + [
         json.loads(line)
         for line in _SWEEP_CORPUS.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    groups = compute_recurrence(rows)
+    groups = compute_recurrence([r for r in rows if str(r["date"])[:10] <= "2026-12-24"])
     by_key = {g.pattern_key: g for g in groups}
     floors = {
         "rule-not-enforced": 11,

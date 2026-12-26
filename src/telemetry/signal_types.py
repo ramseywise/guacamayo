@@ -28,6 +28,29 @@ KIND_FINDINGS = "findings"
 KIND_REPOFILE = "repofile"
 KIND_ACTIONS = "actions"
 
+PERCENT = "%"
+PER_100_SESSIONS = "per 100 sessions"
+PER_100_TOOL_CALLS = "per 100 tool calls"
+
+MIN_WINDOW_DAYS = 7
+"""Distinct session days a window needs before a reading is labelled "since X" (#206).
+
+A reading of 0.13 came from 36 sessions on one day and was printed as "since" a date nine
+days earlier. Below a week, the label names the days there are.
+"""
+
+
+def with_unit(value: object, unit: str) -> str:
+    """*value* with its unit: `12%`, `12 per 100 sessions`, or `12` when it has none."""
+    return f"{value}{unit}" if unit in ("", PERCENT) else f"{value} {unit}"
+
+
+def short_window(days: int, first: str | None) -> str | None:
+    """`3 days from <first>` when the window has under a week of data, else None."""
+    if not first or not 0 < days < MIN_WINDOW_DAYS:
+        return None
+    return f"{days} day{'s' if days != 1 else ''} from {first}"
+
 
 @dataclass
 class SignalSources:
@@ -78,6 +101,15 @@ class SignalSources:
             actions=after(self.actions, "ts"),
         )
 
+    def session_days(self) -> list[str]:
+        """The distinct days that have a session, oldest first."""
+        return sorted({str(r["date"])[:10] for r in self.sessions if r.get("date")})
+
+    def window_label(self, start: str) -> str:
+        """How to name this window, cut by `since(start)`: by its days when they are few."""
+        days = self.session_days()
+        return short_window(len(days), days[0] if days else None) or f"since {start}"
+
 
 @dataclass(frozen=True)
 class Definition:
@@ -103,6 +135,9 @@ class Definition:
     count: bool = False
     """True when the value is a total with no denominator, so it grows with the number of
     sessions, repos or days read. Two groups of different size are not compared on it."""
+    unit: str = ""
+    """`PERCENT` for a share, `per 100 ...` for a rate, empty for a plain number. A rate can
+    pass 100, so it is never printed with a percent sign."""
     version: int = 1
     changes: tuple[str, ...] = ()
     """One line per version after the first: `v2 (2026-12-24): what changed`."""
@@ -126,6 +161,9 @@ class Signal:
     remedy: str = ""
     snapshot: bool = False
     """True when the value describes the present, so a start date does not apply."""
+    coverage: Callable[[SignalSources], str] | None = None
+    """How much of its input the value covers, printed with each reading. For a signal that
+    joins rows, where the ones it could not join would otherwise go unseen (#207)."""
     definition: Definition | None = None
     """Attached from `signal_definitions.DEFINITIONS`; required for a REGISTERED signal."""
 

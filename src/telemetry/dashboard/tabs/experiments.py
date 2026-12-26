@@ -33,6 +33,7 @@ from telemetry.dashboard.style import (
     _truncate,
 )
 from telemetry.signals import same_calculation
+from telemetry.verdicts import relabel_units
 
 _STATUS_ORDER = {
     "confirmed": 0,
@@ -296,7 +297,7 @@ def _render_experiments(experiments: list[Experiment] | None, store: Path | None
             else html.escape(due or "—")
         )
         row = latest.get(e.name)
-        evidence = str(row.get("evidence") or "") if row else ""
+        evidence = relabel_units(str(row.get("evidence") or "")) if row else ""
         title_attr = (
             f' title="{html.escape(_truncate(evidence, 200), quote=True)}"' if evidence else ""
         )
@@ -428,7 +429,7 @@ def _render_verdict_trajectories(verdict_rows: list[dict[str, Any]] | None) -> s
                 f'<span class="verdict-step '
                 f'{_TRAJECTORY_BADGE_CLASS.get(r["verdict"], "exp-other")}" '
                 f'title="{html.escape(r.get("run_at", ""))}: '
-                f'{html.escape(_truncate(r.get("evidence", ""), _TRAJECTORY_EVIDENCE_CHARS))}">'
+                f'{html.escape(_truncate(relabel_units(str(r.get("evidence") or "")), _TRAJECTORY_EVIDENCE_CHARS))}">'
                 f"{html.escape(r['verdict'])}</span>"
             )
         if len(ordered) > len(shown):

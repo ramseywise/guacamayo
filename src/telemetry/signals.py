@@ -29,7 +29,7 @@ NEEDS_COLLECTION / UNOBSERVABLE states) and ``_UNOBSERVABLE`` (names that have
 no conceivable event stream). Together they cover every slug an author might
 write. Run ``python -m telemetry.signals`` for the live count; as of 2026-12-17:
 32 ``_ENTRIES`` (30 REGISTERED) + 37 ``_UNOBSERVABLE`` names = 69 declared; as of
-2026-12-24: 38 ``_ENTRIES`` (36 REGISTERED) + 37 = 75.
+2026-12-26: 42 ``_ENTRIES`` (40 REGISTERED) + 37 = 79.
 
 Source bundle
 -------------
@@ -45,6 +45,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import replace
 
+from telemetry import issue_cost
 from telemetry.signal_definitions import DEFINITIONS
 from telemetry.signal_resolvers import (
     FileClaim,
@@ -363,6 +364,39 @@ _ENTRIES: list[Signal] = [
         "Prefer this over the all-authors count, which dependency bots dominate.",
     ),
     Signal(
+        "human-merged-prs-with-closing-link-pct",
+        REGISTERED,
+        KIND_GIT,
+        issue_cost._closing_link_pct,
+        "Share of human-merged PRs that close an issue, by GitHub's own closing references.",
+        coverage=issue_cost.closing_link_coverage,
+    ),
+    Signal(
+        "cost-per-closed-issue",
+        REGISTERED,
+        KIND_GIT,
+        issue_cost._cost_per_closed_issue,
+        "Mean session cost of a closed issue, joined through the PR that closes it.",
+        coverage=issue_cost.issue_coverage,
+    ),
+    Signal(
+        "issue-open-to-close-hours-p50",
+        REGISTERED,
+        KIND_GIT,
+        issue_cost._issue_open_hours_p50,
+        "Median hours from opening an issue to closing it.",
+        coverage=issue_cost.hours_coverage,
+    ),
+    Signal(
+        "closed-issues-with-follow-up-pr-14d-pct",
+        REGISTERED,
+        KIND_GIT,
+        issue_cost._follow_up_pr_pct,
+        "Share of closed issues that needed another PR within 14 days: one that closes the "
+        "issue again, or says it follows up, reopens, reverts or fixes a regression from it.",
+        coverage=issue_cost.follow_up_coverage,
+    ),
+    Signal(
         "cross-repo-prefix-mismatch-branches",
         REGISTERED,
         KIND_GIT,
@@ -492,6 +526,18 @@ def state_of(name: str) -> str:
     """Return the registry state for `name` (UNREGISTERED when absent)."""
     sig = lookup(name)
     return sig.state if sig else UNREGISTERED
+
+
+def unit_of(name: str) -> str:
+    """The unit a reading of `name` is printed with; empty for a plain number."""
+    sig = lookup(name)
+    return sig.definition.unit if sig and sig.definition else ""
+
+
+def coverage_of(name: str, sources: SignalSources) -> str:
+    """What a reading of `name` covers and leaves out; empty when the signal joins nothing."""
+    sig = lookup(name)
+    return sig.coverage(sources) if sig and sig.coverage else ""
 
 
 def is_scorable(name: str) -> bool:

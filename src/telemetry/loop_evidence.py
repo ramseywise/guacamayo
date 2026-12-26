@@ -39,7 +39,16 @@ from telemetry import signals
 from telemetry.atomic import write_text_atomic
 from telemetry.graduation import ACTION, LedgerRow
 from telemetry.repos import mentions_private
-from telemetry.signal_types import KIND_ACTIONS, KIND_HOOKLOG, KIND_REPOFILE, Signal, SignalSources
+from telemetry.signal_types import (
+    KIND_ACTIONS,
+    KIND_HOOKLOG,
+    KIND_REPOFILE,
+    PERCENT,
+    Signal,
+    SignalSources,
+    short_window,
+    with_unit,
+)
 from telemetry.verdicts import parse_metric, score_metric
 
 EVIDENCE_FILE = "graduation-evidence.json"
@@ -132,9 +141,14 @@ def _no_group_reason(sig: Signal, scope: list[str]) -> str | None:
 def _reading(name: str, sources: SignalSources, start: str, end: str) -> dict[str, Any]:
     """One signal over the rows dated after *start* and up to *end*, with its session count."""
     window = sources.since(start, end)
+    days = window.session_days()
+    coverage = signals.coverage_of(name, window)
     return {
         "value": signals.resolve(name, window),
+        **({"coverage": coverage} if coverage else {}),
         "sessions": len(window.sessions),
+        "days": len(days),
+        "first_day": days[0] if days else None,
         "from": start,
         "to": end,
     }
@@ -337,23 +351,26 @@ _LIMITS = """\
 """
 
 
-def _number(reading: dict[str, Any] | None, percent: bool, dagger: str = "") -> str:
+def _number(reading: dict[str, Any] | None, unit: str, dagger: str = "") -> str:
     if not reading:
         return "none"
     if reading.get("missed"):
         return "not run in time"
     value = reading.get("value")
     sessions = reading.get("sessions", 0)
-    shown = "no data" if value is None else f"{value:g}{'%' if percent else ''}{dagger}"
-    return f"{shown} ({sessions} sessions)"
+    shown = "no data" if value is None else with_unit(f"{value:g}", unit) + dagger
+    # Records from before 2026-12-26 hold no day count, so they get no label.
+    label = short_window(reading.get("days", 0), reading.get("first_day"))
+    notes = [f"{sessions} sessions", label, reading.get("coverage")]
+    return f"{shown} ({', '.join(note for note in notes if note)})"
 
 
-def _trend(sig: dict[str, Any], percent: bool) -> str:
+def _trend(sig: dict[str, Any], unit: str) -> str:
     trend = sig.get("trend") or []
     if not trend:
         return sig.get("no_history", "none")
     values = [r.get("value") for r in trend]
-    text = " → ".join("no data" if v is None else f"{v:g}{'%' if percent else ''}" for v in values)
+    text = " → ".join("no data" if v is None else with_unit(f"{v:g}", unit) for v in values)
     text += f" ({', '.join(str(r.get('sessions', 0)) for r in trend)} sessions)"
     known = [v for v in values if v is not None]
     if len(known) >= 2 and sig.get("comparator") in ("below", "above"):
@@ -363,18 +380,18 @@ def _trend(sig: dict[str, Any], percent: bool) -> str:
     return text
 
 
-def _comparison(sig: dict[str, Any], percent: bool) -> str:
+def _comparison(sig: dict[str, Any], unit: str) -> str:
     group = sig.get("comparison") or {}
     if group.get("value") is None:
         return f"None: {group.get('reason', 'not recorded')}."
-    return f"{_number(group, percent)} in other repos"
+    return f"{_number(group, unit)} in other repos"
 
 
-def _signed(value: float, percent: bool) -> str:
-    return f"{value:+.3g}{' points' if percent else ''}"
+def _signed(value: float, unit: str) -> str:
+    return with_unit(f"{value:+.3g}", "points" if unit == PERCENT else unit)
 
 
-def _net_change(sig: dict[str, Any], percent: bool) -> str:
+def _net_change(sig: dict[str, Any], unit: str) -> str:
     diff = sig.get("difference")
     if diff is None:
         return "None: recorded before this column existed."
@@ -384,13 +401,13 @@ def _net_change(sig: dict[str, Any], percent: bool) -> str:
     for name, label in (("scope", "scoped repos"), ("others", "other repos")):
         before, after = diff[name]["before"], diff[name]["after"]
         changes.append(
-            f"{label} {_signed(after['value'] - before['value'], percent)} "
+            f"{label} {_signed(after['value'] - before['value'], unit)} "
             f"({before['sessions']} then {after['sessions']} sessions)"
         )
-    return f"**{_signed(diff['value'], percent)}**: {changes[0]}, {changes[1]}"
+    return f"**{_signed(diff['value'], unit)}**: {changes[0]}, {changes[1]}"
 
 
-def _recheck(entry: dict[str, Any], weeks: int, percent_by_signal: dict[str, bool]) -> str:
+def _recheck(entry: dict[str, Any], weeks: int, unit_by_signal: dict[str, str]) -> str:
     check = entry.get("rechecks", {}).get(str(weeks))
     if check is None:
         due = date.fromisoformat(entry["graduated_on"]) + timedelta(weeks=weeks)
@@ -398,10 +415,9 @@ def _recheck(entry: dict[str, Any], weeks: int, percent_by_signal: dict[str, boo
     if check.get("missed"):
         return "not run in time"
     readings = "; ".join(
-        _number(r, percent_by_signal.get(r.get("signal", ""), False))
-        for r in check.get("readings", [])
+        _number(r, unit_by_signal.get(r.get("signal", ""), "")) for r in check.get("readings", [])
     )
-    text = f"{check.get('verdict')} on {check.get('on')}: {readings} since graduation"
+    text = f"{check.get('verdict')} on {check.get('on')}: {readings} after graduation"
     recorded = ",".join(f"{s['signal']}={s['version']}" for s in entry.get("signals", []))
     if not signals.same_calculation(recorded, check.get("versions")):
         text += ". Calculation changed since graduation: not comparable"
@@ -417,29 +433,32 @@ def _table_row(entry: dict[str, Any], private: set[str]) -> str:
     change = "(names a private repo; withheld)" if hidden else _cell(entry["experiment"])[:220]
     metric = "(withheld)" if hidden else f"`{_cell(entry['metric'])}`"
     sigs = entry.get("signals", [])
-    percent = {s["signal"]: bool(s.get("is_percent")) for s in sigs}
+    unit = {
+        s["signal"]: signals.unit_of(s["signal"]) or (PERCENT if s.get("is_percent") else "")
+        for s in sigs
+    }
 
     def per_signal(render: Any) -> str:
         if not sigs:
             return "no scorable signal"
-        return "<br>".join(_cell(render(s, percent[s["signal"]])) for s in sigs)
+        return "<br>".join(_cell(render(s, unit[s["signal"]])) for s in sigs)
 
-    def before(s: dict[str, Any], pct: bool) -> str:
+    def before(s: dict[str, Any], unit: str) -> str:
         if not s.get("before"):
             return str(s.get("no_history", "none"))
-        return _number(s["before"], pct, "" if s.get("rebuildable") else "†")
+        return _number(s["before"], unit, "" if s.get("rebuildable") else "†")
 
     cells = [
         f"{entry['date']}, {_cell(entry.get('area', ''))}<br>{metric}",
         change,
         f"{entry.get('verdict')} on {entry.get('graduated_on')}",
         per_signal(before),
-        per_signal(lambda s, pct: _number(s.get("after"), pct)),
+        per_signal(lambda s, u: _number(s.get("after"), u)),
         per_signal(_comparison),
         per_signal(_net_change),
         per_signal(_trend),
-        _cell(_recheck(entry, RECHECK_WEEKS[0], percent)),
-        _cell(_recheck(entry, RECHECK_WEEKS[1], percent)),
+        _cell(_recheck(entry, RECHECK_WEEKS[0], unit)),
+        _cell(_recheck(entry, RECHECK_WEEKS[1], unit)),
     ]
     return "| " + " | ".join(cells) + " |"
 

@@ -11,6 +11,7 @@ from typing import Any
 
 import structlog
 
+from telemetry.automated import is_fixture_hook_row
 from telemetry.factstore import (
     read_verdicts,
 )
@@ -346,6 +347,8 @@ def parse_hook_log(path: Path) -> list[dict]:
 
     Malformed records are skipped with a warning -- one bad write never breaks
     the dashboard render. Returns [] when the file is absent.
+
+    Rows written by hook tests are left out (`automated.is_fixture_hook_row`).
     """
     events: list[dict] = []
     if not path.exists():
@@ -369,7 +372,7 @@ def parse_hook_log(path: Path) -> list[dict]:
                 log.warning("dashboard.hook_log_parse_error", line=buf_start, path=str(path))
                 buf = ""
             continue
-        if isinstance(obj, dict):
+        if isinstance(obj, dict) and not is_fixture_hook_row(obj):
             events.append(obj)
         buf = ""
     if buf:
@@ -394,8 +397,9 @@ class HookActivity:
 def build_hook_activity(event_log: Path, pass_log: Path) -> HookActivity:
     """Aggregate block/warn/pass counts per hook from the two lib.sh logs.
 
-    Blocks are exit_code 2, warns are exit 0 with a message. Passes come from the
-    separate pass log, which only a couple of hooks write and which lib.sh caps --
+    Blocks are exit_code 2, warns are exit 0 with a message. Some hooks also log each
+    pass there, with a context that starts `pass:`; those are passes, not warns. Other
+    passes come from the separate pass log, which lib.sh caps --
     so pass counts are floor values, and hooks that never call log_pass get None
     (rendered as an em dash) rather than a misleading 0.
     """
@@ -409,6 +413,8 @@ def build_hook_activity(event_log: Path, pass_log: Path) -> HookActivity:
         entry = stats.setdefault(hook, {"blocks": 0, "warns": 0, "passes": 0})
         if ev.get("exit_code") == 2:
             entry["blocks"] += 1
+        elif str(ev.get("context") or "").startswith("pass:"):
+            entry["passes"] += 1
         else:
             entry["warns"] += 1
         if ts := ev.get("ts"):
@@ -428,7 +434,7 @@ def build_hook_activity(event_log: Path, pass_log: Path) -> HookActivity:
             "blocks": s["blocks"],
             "warns": s["warns"],
             # None (not 0) for hooks that never call log_pass -- absence of data.
-            "passes": s["passes"] if hook in PASS_LOGGING_HOOKS else None,
+            "passes": s["passes"] if s["passes"] or hook in PASS_LOGGING_HOOKS else None,
         }
         for hook, s in stats.items()
     ]

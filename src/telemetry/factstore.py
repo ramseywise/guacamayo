@@ -24,6 +24,8 @@ from typing import Any
 
 import structlog
 
+from telemetry.automated import automated_kind
+
 log = structlog.get_logger(__name__)
 
 # Cross-era columns: both adapters must fill these, and a row is rejected without
@@ -415,8 +417,13 @@ def upsert(rows: list[dict[str, Any]], store: Path) -> int:
     return len(validated)
 
 
-def read_all(store: Path) -> list[dict[str, Any]]:
-    """Read every fact row back as a list of dicts."""
+def read_all(store: Path, *, include_automated: bool = False) -> list[dict[str, Any]]:
+    """Read the fact rows back as a list of dicts, oldest first.
+
+    Sessions no person ran (review driver, sweep, eval, temp directory) are left out. This
+    is the one place that does it, so every signal and tile agrees. Pass
+    `include_automated` only to count them or to check that capture is running.
+    """
     if not store.exists():
         return []
     conn = _connect(store)
@@ -430,7 +437,8 @@ def read_all(store: Path) -> list[dict[str, Any]]:
         rec = dict(row)
         for col in ("compacted", "is_meta"):
             rec[col] = bool(rec[col])
-        out.append(rec)
+        if include_automated or automated_kind(rec) is None:
+            out.append(rec)
     return out
 
 

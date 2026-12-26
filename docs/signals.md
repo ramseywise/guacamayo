@@ -16,62 +16,87 @@ verdicts that spans the change.
 
 **Window.** A ledger row is scored on rows dated after its start date. A signal marked
 *present state* describes the files or branches as they are when it runs, so the start
-date does not apply to it.
+date does not apply to it. When the rows after the start date fall on fewer than 7 distinct
+days, the reading says "N days from" the first of them, not "since" the start date.
+
+**Excluded rows.** Sessions no person ran are left out of every signal: the review driver,
+the portfolio sweep, the review eval, and anything run in a temp directory. So are hook-log
+rows written by hook tests. The scope line on each dashboard tab says how many sessions
+that is. The rule is in `src/telemetry/automated.py`.
 
 **No data.** A signal with no input returns no value, never zero. A row whose signal
 returns no value reads `inconclusive`.
 
-75 signals are declared: 36 computed, 2 waiting on a collection change, 37 that no record could show.
+79 signals are declared: 40 computed, 2 waiting on a collection change, 37 that no record could show.
 
-## Computed signals (36)
+## Computed signals (40)
 
 ### `agent-calls-model-set`
 
 Percent of Agent tool calls with model: set (2.6% at registration, 2026-11-20). Reads agent_calls / agent_calls_model_set columns; None until --facts has re-parsed at least one session that made an Agent call.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `agent_calls` and `agent_calls_model_set` columns.
 - **Calculation:** 100 × Agent calls that passed `model:` ÷ Agent calls.
+- **Unit:** %
 - **Denominator:** Agent calls in sessions where `agent_calls` is filled.
 - **Missing data:** None when no such session made an Agent call. Sessions parsed before the columns existed carry NULL and are left out.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `agent-calls-on-session-default`
 
 Percent of Agent calls with no model on the call and none pinned in the agent file, so they ran on the session's model. Successor to agent-calls-model-set. Reads agent_spawns and today's agent files; forks are left out.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `agent_spawns` column (JSON, one entry per Agent call) and the `project` column. Also the agent files of each session's project (`.claude/agents/`) and of `~/.claude/agents/`, as they are today.
 - **Calculation:** 100 × calls with no `model:` on the call and no `model:` pinned in the agent file ÷ resolvable calls. `model: inherit` is not a pin.
+- **Unit:** %
 - **Denominator:** Resolvable Agent calls: those that pass `model:`, plus those whose session project folder still exists. Forks are left out; their model is not a choice.
 - **Missing data:** None when no call in the window can be resolved. A call with no `model:` whose project folder is gone is left out of both sides.
 - **Rebuildable from the store:** No. The agent files are read as they are today, so a pin added later counts for earlier calls.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `bash-antipatterns`
 
 Median (p50) bash antipattern count per session. This is NOT the mean — insights prose must say 'median', never 'average' (feedback-log 2026-08-20, C2).
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `bash_antipatterns` column.
 - **Calculation:** The value at position n // 2 of the sorted per-session counts: the median, taking the upper of the two middle values when n is even.
 - **Denominator:** None: a per-session statistic over sessions with the column filled.
 - **Missing data:** None when the window has no sessions with the column filled. A session with a NULL count is left out, not counted as 0.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `bash-antipatterns-mean`
 
 Mean Bash anti-patterns per session (25.7 on 2026-12-24, when the median was 0). Successor to bash-antipatterns for targets: the median no longer moves.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `bash_antipatterns` column.
 - **Calculation:** Sum of the per-session counts ÷ sessions, rounded to 1 decimal.
 - **Denominator:** Sessions with the column filled.
 - **Missing data:** None when the window has no sessions with the column filled. A session with a NULL count is left out, not counted as 0.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
+
+### `closed-issues-with-follow-up-pr-14d-pct`
+
+Share of closed issues that needed another PR within 14 days: one that closes the issue again, or says it follows up, reopens, reverts or fixes a regression from it.
+
+- **Version:** 1
+- **Kind:** git; rows after the start date
+- **Reads:** `issues` rows with `state` = CLOSED; `pull_requests` rows: `closes`, `title`, `body` and the dates. In a window, an issue or a PR counts by the day it was opened, a session by the day it ran.
+- **Calculation:** 100 × issues with a later human PR ÷ issues judged. A later PR is opened 1 to 14 days after the first PR that closed the issue was merged. It closes the issue again, or its title or body says follow-up, reopens, reverts or regression just before the number of the issue or of that first PR.
+- **Unit:** %
+- **Denominator:** Closed issues with a merged closing PR at least 14 days before the last row.
+- **Missing data:** None when no issue can be judged. A PR opened on the merge day is not counted, because the dates do not say which came first. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data.
+- **Rebuildable from the store:** Yes. From the two tables, once `closes` is filled.
 
 ### `co-authored-by-in-drafted-commits`
 
@@ -96,6 +121,19 @@ CLAUDE.md files stating the co-author rule.
 - **Denominator:** None: a count of files.
 - **Missing data:** None when the workspace or the repo folder is absent, or when no file matches the path. A file that cannot be read is skipped.
 - **Rebuildable from the store:** No. Reads files as they are when it runs. A past reading cannot be computed again unless the repo is checked out at that date.
+
+### `cost-per-closed-issue`
+
+Mean session cost of a closed issue, joined through the PR that closes it.
+
+- **Version:** 1
+- **Kind:** git; rows after the start date
+- **Reads:** `issues` rows with `state` = CLOSED; `pull_requests.closes` and `head_ref`; `sessions.branch` and `cost_units`. In a window, an issue or a PR counts by the day it was opened, a session by the day it ran.
+- **Calculation:** Sum of `cost_units` of the sessions joined to closed issues ÷ those issues. A session joins the PR whose branch it worked on and that was still open that day. When the PR closes several issues, the session's cost is split evenly between them.
+- **Unit:** cost units
+- **Denominator:** Closed issues with at least one joined session.
+- **Missing data:** None when no closed issue has a joined session. An issue with none is left out and counted as not joined, never as zero cost. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data. Work on `main`, and sessions no person ran, are not in the cost.
+- **Rebuildable from the store:** Yes. From the three tables, once the columns above are filled.
 
 ### `cross-repo-prefix-mismatch-branches`
 
@@ -137,74 +175,98 @@ Signals claimed by more than one active ledger row (0 after the audit).
 
 Percent of execution sessions that invoked at least one guardrail skill (workflow-execute/build/review, code-review/debug/refactor, any proto-*). Identity and meta skills are excluded (feedback-log 2026-08-20, C5). proto-* and workflow-build count from 2026-12-24: readings before and after are not comparable.
 
-- **Version:** 2
+- **Version:** 3
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window with `session_intent` = execution; the skills each one ran (`skill_costs`), classified by `catalogue.is_guardrail_skill`.
 - **Calculation:** 100 × sessions that ran at least one guardrail skill ÷ execution sessions.
+- **Unit:** %
 - **Denominator:** Execution sessions in the window.
 - **Missing data:** None when the window has no execution session.
 - **Rebuildable from the store:** Yes. The list of guardrail skills lives in code, so a rebuild gives the current version's reading for past sessions.
 - **Changed:** v2 (2026-12-24): `proto-*` skills and `workflow-build` count as guardrail skills. Readings before and after are not comparable.
+- **Changed:** v3 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `fable-tokens-in-non-verdict-skills`
 
 Fable's share of total cost.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `models` column (JSON, model name to cost).
 - **Calculation:** 100 × cost on models whose name contains `fable` ÷ cost on all models. The name is historical: the value is a share of all cost, not of non-verdict skills.
+- **Unit:** %
 - **Denominator:** Total cost across the `models` breakdowns in the window.
 - **Missing data:** None when no session has a `models` breakdown, or the total is 0. A session with an empty or unreadable breakdown is left out.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `file-not-found-errors`
 
 Total file_not_found tool errors (192 of 1356 at registration). Absolute over the window — prefer file-not-found-per-100-sessions for targets.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `tool_errors` column (JSON, error kind to count).
 - **Calculation:** Sum of the counts under every error kind containing `file_not_found`.
 - **Denominator:** None: an absolute count, so it grows with the window.
 - **Missing data:** None when no session in the window has a readable `tool_errors` value. A session with none recorded adds nothing.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `file-not-found-per-100-sessions`
 
 file_not_found tool errors per 100 scored sessions (63.5 at registration, 2026-11-20). Window-independent successor to file-not-found-errors.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `tool_errors` column.
 - **Calculation:** 100 × `file-not-found-errors` ÷ sessions that recorded any tool error.
+- **Unit:** per 100 sessions
 - **Denominator:** Sessions with a non-empty `tool_errors` value. Sessions with no tool error at all are not in it, so the rate is per session that had an error.
 - **Missing data:** None when no session in the window recorded a tool error.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `file-not-found-per-100-tool-calls`
 
 file_not_found tool errors per 100 tool calls. Successor to file-not-found-per-100-sessions, which rises as sessions get longer.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `tool_counts` and `tool_errors` columns (JSON).
 - **Calculation:** 100 × `file_not_found` errors ÷ tool calls, over sessions with a tool call.
+- **Unit:** per 100 tool calls
 - **Denominator:** Tool calls: the sum of every count in `tool_counts`.
 - **Missing data:** None when no session in the window has tool counts. A session with tool calls and no recorded errors counts as zero errors.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `heavy-sessions-without-todowrite`
 
 Percent of heavy sessions (100 or more tool calls) with no TodoWrite call. None while no session calls TodoWrite at all, which was every month on record at registration: do not write a row on it until the tool is back.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `tool_counts` column.
 - **Calculation:** 100 × heavy sessions with no TodoWrite call ÷ heavy sessions.
+- **Unit:** %
 - **Denominator:** Heavy sessions: 100 or more tool calls.
 - **Missing data:** None when the window has no heavy session, or when no session in it calls TodoWrite at all: the store cannot tell an unused tool from a missing one.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
+
+### `human-merged-prs-with-closing-link-pct`
+
+Share of human-merged PRs that close an issue, by GitHub's own closing references.
+
+- **Version:** 1
+- **Kind:** git; rows after the start date
+- **Reads:** `pull_requests` rows with `merged` = 1 and `is_bot` = 0; the `closes` column.
+- **Calculation:** 100 × those PRs whose `closes` lists at least one issue ÷ those PRs.
+- **Unit:** %
+- **Denominator:** Human-merged PRs whose closing references were captured.
+- **Missing data:** None when no such PR has `closes` filled. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data.
+- **Rebuildable from the store:** Yes. From `closes` as last collected.
 
 ### `human-merged-prs-without-closing-links`
 
@@ -217,6 +279,19 @@ Merged PRs by a human author whose body carries no Closes #N or Fixes #N link. P
 - **Denominator:** None: a count of PRs.
 - **Missing data:** None when the window has no such merged PR.
 - **Rebuildable from the store:** Yes. From the `prs` table, which keeps each PR's body as last collected.
+
+### `issue-open-to-close-hours-p50`
+
+Median hours from opening an issue to closing it.
+
+- **Version:** 1
+- **Kind:** git; rows after the start date
+- **Reads:** `issues` rows with `state` = CLOSED; `created_at` and `closed_at`. In a window, an issue or a PR counts by the day it was opened, a session by the day it ran.
+- **Calculation:** Median of `closed_at` − `created_at` in hours.
+- **Unit:** hours
+- **Denominator:** Closed issues with both timestamps.
+- **Missing data:** None when no closed issue has both timestamps. The day-only `created_date` and `closed_date` are not used: an issue closed the day it opened would read 0 hours. The store does not hold every column this reads as of 2026-12-26; until it does, there is no data.
+- **Rebuildable from the store:** Yes. From the `issues` table, once the timestamps are filled.
 
 ### `merged-prs-without-closing-links`
 
@@ -258,13 +333,14 @@ Declined rows in actions.jsonl per day that has any row: jobs that looked and di
 
 90th-percentile output tokens across sessions.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `output_tokens` column.
 - **Calculation:** The value at position round(0.9 × (n − 1)) of the sorted per-session totals.
 - **Denominator:** None: a per-session statistic over every session in the window.
 - **Missing data:** None when the window has no sessions. A NULL total counts as 0.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `prose-gate-instructions-in-skills`
 
@@ -318,13 +394,14 @@ Review findings naming silent/swallowed errors (88 at registration).
 
 Count of reported skill candidates, at most 10: step sequences (length 3–5) over the detection threshold (≥5 execution sessions, no skill invocation). Zero = no candidates; positive = retro finding warranted. None = pre-migration (all tool_sequence rows NULL — not a genuine zero). Reads the tool_sequence column.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `tool_sequence` column, through `skill_candidates.py`.
 - **Calculation:** Number of reported skill candidates, at most 10: step sequences of length 3 to 5 seen in 5 or more execution sessions that ran no skill, overlaps merged.
 - **Denominator:** None: a count of patterns.
 - **Missing data:** None when the window has no sessions, or when every session's `tool_sequence` is NULL (not yet migrated).
 - **Rebuildable from the store:** Yes. The detection thresholds live in code, so a rebuild uses today's.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `slug-derived-pr-titles`
 
@@ -354,13 +431,14 @@ Merged branches (PR merged) whose remote ref still exists.
 
 task_complete_check block events (exit 2).
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** hooklog; rows after the start date
 - **Reads:** `.hook-log.jsonl` rows whose `hook` is `task_complete_check`.
 - **Calculation:** Number of those rows with `exit_code` 2 (a block).
 - **Denominator:** None: a count of events.
 - **Missing data:** None when the hook wrote no rows in the window, even if other hooks did: a hook that is not installed is silent in the same way as one with nothing to block.
 - **Rebuildable from the store:** No. Reads `.sounding/telemetry/.hook-log.jsonl`, which is outside the store. A past reading can be computed again only while the log keeps those rows.
+- **Changed:** v2 (2026-12-26): rows that hook tests wrote are left out.
 
 ### `sweep-records-in-reviews-dir`
 
@@ -378,49 +456,54 @@ Review sweep records present in the reviews directory.
 
 Heavy sessions (>100 tool calls) with no TodoWrite call. Heavy is pinned here at 100 so the metric resolves; it was unobservable only because the threshold lived per-hypothesis and was never stored.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window; the `tool_counts` column.
 - **Calculation:** Number of heavy sessions (100 or more tool calls) with no TodoWrite call.
 - **Denominator:** None: an absolute count, so it grows with the window.
 - **Missing data:** None when the window has no heavy session.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `top-session-cost-concentration`
 
 Share of total cost from sessions above 150k context.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** session; rows after the start date
 - **Reads:** `sessions` rows in the window with `max_context` filled; the `cost_units` column.
 - **Calculation:** 100 × cost of sessions whose `max_context` is 150,000 or more ÷ total cost.
+- **Unit:** %
 - **Denominator:** Total `cost_units` of sessions with `max_context` filled.
 - **Missing data:** None when no session has `max_context`, or when the total cost is 0. Sessions from before the column existed are left out of both sides.
 - **Rebuildable from the store:** Yes.
+- **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
 
 ### `unique-hooks-in-hook-log`
 
 Distinct hooks writing .hook-log.jsonl via log_event (10 at registration, 2026-11-20). The live hook-breadth signal.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** hooklog; rows after the start date
 - **Reads:** Rows of `.sounding/telemetry/.hook-log.jsonl`; the `hook` field.
 - **Calculation:** Number of distinct hook names.
 - **Denominator:** None: a count of hooks.
 - **Missing data:** None when the log has no rows in the window.
 - **Rebuildable from the store:** No. Reads `.sounding/telemetry/.hook-log.jsonl`, which is outside the store. A past reading can be computed again only while the log keeps those rows.
+- **Changed:** v2 (2026-12-26): rows that hook tests wrote are left out.
 
 ### `unique-hooks-in-pass-log`
 
 Distinct hooks calling log_pass (2 at registration). DEAD LOGGER since 2026-09-01 — the pass log receives no rows; see unique-hooks-in-hook-log.
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** hooklog; rows after the start date
 - **Reads:** Rows of `.sounding/telemetry/.hook-pass-log.jsonl`; the `hook` field.
 - **Calculation:** Number of distinct hook names.
 - **Denominator:** None: a count of hooks.
 - **Missing data:** None when the log has no rows in the window. It has had none since 2026-09-01.
 - **Rebuildable from the store:** No. Reads a log outside the store.
+- **Changed:** v2 (2026-12-26): rows that hook tests wrote are left out.
 
 ### `update-ref-coverage-in-galactus-destructive_cmd_guard`
 
@@ -450,13 +533,14 @@ risky_git_guard covering update-ref.
 
 risky_git_guard block events (exit 2).
 
-- **Version:** 1
+- **Version:** 2
 - **Kind:** hooklog; rows after the start date
 - **Reads:** `.hook-log.jsonl` rows whose `hook` is `risky_git_guard`.
 - **Calculation:** Number of those rows with `exit_code` 2 (a block).
 - **Denominator:** None: a count of events.
 - **Missing data:** None when the hook wrote no rows in the window, even if other hooks did: a hook that is not installed is silent in the same way as one with nothing to block.
 - **Rebuildable from the store:** No. Reads `.sounding/telemetry/.hook-log.jsonl`, which is outside the store. A past reading can be computed again only while the log keeps those rows.
+- **Changed:** v2 (2026-12-26): rows that hook tests wrote are left out.
 
 ## Waiting on a collection change (2)
 

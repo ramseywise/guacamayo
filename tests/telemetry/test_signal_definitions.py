@@ -69,7 +69,7 @@ def test_versions_text_names_each_registered_signal_once() -> None:
     text = signals.versions_text(
         ["bash-antipatterns-mean", "execution-sessions-with-skills", "bash-antipatterns-mean"]
     )
-    assert text == "bash-antipatterns-mean=1,execution-sessions-with-skills=2"
+    assert text == "bash-antipatterns-mean=2,execution-sessions-with-skills=3"
     assert signals.versions_text(["no-such-signal"]) == ""
     assert signals.version_of("no-such-signal") is None
 
