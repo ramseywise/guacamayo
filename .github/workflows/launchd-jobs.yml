@@ -13,12 +13,18 @@ on:
       - ".github/workflows/launchd-jobs.yml"
   workflow_dispatch:
 
+# Lints files; pushes and comments nothing.
+permissions:
+  contents: read
+
 jobs:
   plutil:
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Render the job files without loading them
         run: src/tools/jobs/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
       - name: Lint every rendered job file

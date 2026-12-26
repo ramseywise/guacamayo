@@ -32,7 +32,9 @@ uv run pytest tests/          # all tests
 uv run ruff check src/ tests/
 ```
 
-`make test` and `make lint` cover the review package only.
+`make test` runs the whole suite (`uv run pytest tests/ -q`) and `make lint` runs ruff over
+`src` and `tests`, after checking the lifecycle skills exist. For the review package alone,
+use `make review-test` and `make review-lint`.
 
 The dashboard reads a session store from a
 [librarian](https://github.com/ramseywise/librarian) checkout beside this one. Without it the

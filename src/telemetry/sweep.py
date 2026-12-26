@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from telemetry.atomic import write_text_atomic
 from telemetry.repos import Repo, load_repos
+from telemetry.untrusted import for_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -482,7 +483,12 @@ def _state_rows(st: RepoState) -> list[tuple[str, str]]:
     if st.external_worktrees:
         rows.append(("external worktrees", ", ".join(f"`{w}`" for w in st.external_worktrees)))
     if st.open_prs:
-        rows.append(("open PRs", ", ".join(f"#{p['number']} {p['title']}" for p in st.open_prs)))
+        rows.append(
+            (
+                "open PRs",
+                ", ".join(f"#{p['number']} {for_digest(p['title'])}" for p in st.open_prs),
+            )
+        )
     if st.dependabot_prs:
         rows.append(("dependabot", f"{len(st.dependabot_prs)} open"))
     if st.board_actions:
@@ -500,7 +506,11 @@ def _state_rows(st: RepoState) -> list[tuple[str, str]]:
 def _finding_line(key: str, f: dict[str, Any]) -> str:
     loc = f["file"] + (f":{f['line']}" if f.get("line") else "")
     tick = "x" if f["status"] == "acknowledged" else " "
-    return f"- [{tick}] **{f['merge_impact']}** `{loc}` — {f['title']} <!-- fp:{key} -->"
+    # The title comes from a model reading someone else's code: cleaned and scanned before it
+    # is printed. The fp marker stays last and untouched: acknowledged_keys reads it.
+    return (
+        f"- [{tick}] **{f['merge_impact']}** `{loc}` — {for_digest(f['title'])} <!-- fp:{key} -->"
+    )
 
 
 def render_digest(

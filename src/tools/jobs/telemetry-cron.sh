@@ -249,9 +249,10 @@ tree_state() {
 }
 
 # run_skill PROMPT OUTPUT_FILE — sets SPAWN_ERROR; returns 0 only if this run changed
-# OUTPUT_FILE and nothing git tracks or would track. The API key is dropped so the spawn
-# runs on the plan, and the alarm bounds a hung CLI, which would otherwise block every
-# later launchd tick.
+# OUTPUT_FILE and nothing git tracks or would track. ANTHROPIC_API_KEY is dropped so the
+# spawn runs on the plan, and CLAUDECODE so a run started by hand from inside a Claude Code
+# session does not start the child as a nested session (launchd never sets it). The alarm
+# bounds a hung CLI, which would otherwise block every later launchd tick.
 run_skill() {
     local prompt="$1" output="$2" bin before tree_before tree_after changed code=0
     SPAWN_ERROR=""
@@ -261,7 +262,7 @@ run_skill() {
     fi
     before="$(cksum "${output}" 2>/dev/null || true)"
     tree_before="$(tree_state)"
-    env -u ANTHROPIC_API_KEY perl -e 'alarm shift; exec @ARGV or exit 127' "${SPAWN_TIMEOUT_SECS}" \
+    env -u ANTHROPIC_API_KEY -u CLAUDECODE perl -e 'alarm shift; exec @ARGV or exit 127' "${SPAWN_TIMEOUT_SECS}" \
         "${bin}" -p "${prompt}" --model sonnet \
         --max-turns "${SPAWN_MAX_TURNS}" --max-budget-usd "${SPAWN_MAX_BUDGET_USD}" \
         --tools "${SPAWN_TOOLS}" --strict-mcp-config \

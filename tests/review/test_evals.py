@@ -207,6 +207,48 @@ def test_sdk_exception_is_a_scan_error_with_its_cost(tmp_path, monkeypatch, sent
     assert [u.cost_usd for u in config.usage] == cost
 
 
+class FakeSDKError(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("exc", "subtype"),
+    [
+        (FakeSDKError("CLI exited 1"), "sdk_error"),
+        (ConnectionResetError("pipe closed"), "sdk_error"),
+        (KeyError("findings"), "internal_error"),
+        (TypeError("'NoneType' object is not iterable"), "internal_error"),
+    ],
+)
+@pytest.mark.parametrize("after_result", [False, True])
+def test_our_own_errors_are_not_reported_as_sdk_failures(
+    tmp_path, monkeypatch, exc, subtype, after_result
+):
+    """#201: a bug on this side raised inside the query is `internal_error`, named by type."""
+
+    async def query(prompt, options):
+        if after_result:
+            yield result_message(subtype="error_max_turns")
+        raise exc
+        yield  # pragma: no cover — makes this an async generator
+
+    fake = SimpleNamespace(
+        ClaudeAgentOptions=lambda **kw: kw,
+        ResultMessage=ResultMessage,
+        query=query,
+        ClaudeSDKError=FakeSDKError,
+    )
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", fake)
+    config = DriverConfig(repo=tmp_path, files=[])
+    got = asyncio.run(query_findings("correctness", "system", "prompt", config))
+    assert isinstance(got, ScanError)
+    if subtype == "internal_error":
+        assert got.subtype == "internal_error"
+        assert got.detail.startswith(type(exc).__name__ + ":")
+    else:
+        assert got.subtype == ("error_max_turns" if after_result else "sdk_error")
+
+
 def test_scan_prompt_includes_only_small_text_files_inside_the_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(prompts, "INLINE_CHAR_LIMIT", 200)
     repo = tmp_path / "repo"

@@ -43,8 +43,15 @@ $ make gate      # complexity baseline and Markdown links
    kept off the dashboard.
 3. `uv run telemetry --facts`, then open `data/dashboard.html`. That page is git-ignored:
    your own numbers never go into the tracked sample page.
-4. On macOS, `src/tools/jobs/install-jobs.sh` installs the four scheduled jobs for this clone.
+4. On macOS, `src/tools/jobs/install-jobs.sh` installs the five scheduled jobs for this clone.
    `--no-load` writes the job files without starting them.
+   - `com.wiseer.guacamayo.telemetry`: daily 09:00, ingests transcripts (`telemetry --facts`),
+     then the insights spawn and ledger graduation.
+   - `com.wiseer.guacamayo.retro`: daily 09:30, feedback on new insights, then a propose-only
+     retro when none is newer than 7 days.
+   - `com.wiseer.guacamayo.board`: every 10 minutes, GitHub state into `board.json`.
+   - `com.wiseer.guacamayo.sweep`: Mondays 08:00, the portfolio sweep (`telemetry --sweep`).
+   - `com.wiseer.eval-runner`: Mondays 10:00, the review eval (`eval-runner.sh`).
 
 Read [what the page takes](docs/architecture/ownership.md#what-the-page-takes) before
 showing a page built from your own sessions to anyone else.
