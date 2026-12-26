@@ -1,0 +1,959 @@
+diff --git a/telemetry/__main__.py b/telemetry/__main__.py
+index 1282a51..fad0b64 100644
+--- a/telemetry/__main__.py
++++ b/telemetry/__main__.py
+@@ -3,6 +3,7 @@
+ Usage:
+     uv run telemetry --facts               # Refresh the fact table + inject dashboard regions
+     uv run telemetry --consistency         # Emit the board-consistency report /wake renders
++    uv run telemetry --board               # Emit the board state snapshot /wake reads
+
+ Ported from ramseywise/librarian tools/cartographer/__main__.py:147-458 (`_run_facts`)
+ @ aa3166e (GUA-93), minus the derive-notes step (stays librarian) and the
+@@ -37,8 +38,11 @@ def main() -> None:
+     elif "--consistency" in sys.argv:
+         sys.argv.remove("--consistency")
+         _run_consistency()
++    elif "--board" in sys.argv:
++        sys.argv.remove("--board")
++        _run_board()
+     else:
+-        print("usage: telemetry [--facts | --consistency] [options]", file=sys.stderr)
++        print("usage: telemetry [--facts | --consistency | --board] [options]", file=sys.stderr)
+         raise SystemExit(2)
+
+
+@@ -163,6 +167,65 @@ def _fetch_open_prs(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]
+     ]
+
+
++def _fetch_prs_for_board(repo: str, owner: str = "ramseywise") -> list[dict[str, Any]]:
++    """All PRs (open + merged) for board column derivation.
++
++    Unlike `_fetch_open_prs` (which feeds `--consistency`), this fetches `--state all`
++    so the `merged` column can be derived from PRs that have already closed. `headRefName`
++    enables branch-name joins; `mergedAt` distinguishes merged from simply-closed.
++
++    Returns [] on any failure — the caller tracks `skipped_repos` per-repo.
++    Do NOT modify `_fetch_open_prs`; it is `--consistency`'s fetcher and must not change.
++    """
++    import json
++    import shutil
++    import subprocess
++
++    if not shutil.which("gh"):
++        return []
++    try:
++        out = subprocess.run(
++            [
++                "gh",
++                "pr",
++                "list",
++                "-R",
++                f"{owner}/{repo}",
++                "--state",
++                "all",
++                "--limit",
++                "100",
++                "--json",
++                "number,title,state,headRefName,body,mergedAt",
++            ],
++            capture_output=True,
++            text=True,
++            timeout=60,
++            check=False,
++        )
++    except (subprocess.SubprocessError, OSError):
++        return []
++    if out.returncode != 0 or not out.stdout.strip():
++        return []
++    try:
++        payload = json.loads(out.stdout)
++    except json.JSONDecodeError:
++        return []
++
++    return [
++        {
++            "repo": repo,
++            "number": pr.get("number", 0),
++            "title": pr.get("title", ""),
++            "state": (pr.get("state") or "").upper(),
++            "head_ref": pr.get("headRefName") or "",
++            "body": pr.get("body") or "",
++            "merged_at": pr.get("mergedAt") or None,
++        }
++        for pr in payload
++    ]
++
++
+ def _collect_branch_facts(
+     repo: str,
+     repo_root: Path,
+@@ -279,6 +342,181 @@ def _collect_branch_facts(
+     return facts
+
+
++def _run_board() -> None:
++    """Emit the board state snapshot `/wake` reads instead of re-running gh sweeps.
++
++    Derives one column per issue from issue state + PR state + branch facts. Write is
++    atomic (tmp + os.replace); no .tmp file survives a successful run.
++
++    Raises on a total gh failure — an empty board from a broken derivation is
++    byte-for-byte a board where every issue closed (the librarian#60 lesson).
++
++    The `skipped_repos` key is ALWAYS present in the output, even when empty. An absent
++    key is indistinguishable from "no repos were skipped", which makes a truncated board
++    presentable as a complete one.
++    """
++    import argparse
++    import json
++    import os
++    import shutil
++    import subprocess
++    from datetime import UTC, datetime
++    from pathlib import Path
++
++    import structlog
++
++    from telemetry import board as board_module
++    from telemetry.consistency import BranchFact
++    from telemetry.loop import collect_plan_docs
++
++    log = structlog.get_logger(__name__)
++
++    repo_root = Path(__file__).resolve().parents[1]
++    p = argparse.ArgumentParser(description="Emit the board state snapshot")
++    p.add_argument("--workspace", default="~/workspace", help="Root holding the active repo clones")
++    p.add_argument(
++        "--out",
++        default=str(repo_root / ".sounding" / "telemetry" / "board.json"),
++        help="Output path (wake reads this)",
++    )
++    p.add_argument(
++        "--repos",
++        default=",".join(ACTIVE_REPOS),
++        help="Comma-separated repos to check (default: wake's Phase 5 list)",
++    )
++    args = p.parse_args()
++
++    workspace = Path(args.workspace).expanduser()
++    repos = [r.strip() for r in args.repos.split(",") if r.strip()]
++
++    all_issues: list[dict] = []
++    skipped_repos: list[dict[str, str]] = []
++    repos_checked: list[str] = []
++
++    # Per-repo data buckets
++    prs_by_repo: dict[str, list[dict]] = {}
++    pr_fetch_ok_by_repo: dict[str, bool] = {}
++    branch_facts_by_repo: dict[str, list[BranchFact]] = {}
++
++    for repo in repos:
++        root = workspace / repo
++
++        # Branch facts
++        if root.is_dir():
++            branch_facts_by_repo[repo] = _collect_branch_facts(repo, root)
++        else:
++            branch_facts_by_repo[repo] = []
++
++        # Issues
++        issues = _fetch_issues_with_bodies(repo)
++
++        # Distinguish "no open issues" from "gh failed" by probing the repo if empty
++        fetch_failed = False
++        if not issues:
++            # Quick existence check: gh repo view returns 0 even for repos with no issues
++            if not shutil.which("gh"):
++                fetch_failed = True
++            else:
++                try:
++                    probe = subprocess.run(
++                        ["gh", "repo", "view", f"ramseywise/{repo}"],
++                        capture_output=True,
++                        text=True,
++                        timeout=15,
++                        check=False,
++                    )
++                    fetch_failed = probe.returncode != 0
++                except (subprocess.SubprocessError, OSError):
++                    fetch_failed = True
++
++        if fetch_failed:
++            skipped_repos.append({"repo": repo, "reason": "gh issue fetch failed"})
++            log.warning("board.issue_fetch_failed", repo=repo)
++            continue
++
++        # PRs for board
++        prs = _fetch_prs_for_board(repo)
++        pr_ok = True
++        if not prs:
++            # Same probe: distinguish "no PRs" from "gh pr fetch failed"
++            if not shutil.which("gh"):
++                pr_ok = False
++            else:
++                try:
++                    probe = subprocess.run(
++                        ["gh", "repo", "view", f"ramseywise/{repo}"],
++                        capture_output=True,
++                        text=True,
++                        timeout=15,
++                        check=False,
++                    )
++                    pr_ok = probe.returncode == 0
++                except (subprocess.SubprocessError, OSError):
++                    pr_ok = False
++
++        if not pr_ok:
++            skipped_repos.append({"repo": repo, "reason": "gh PR fetch failed"})
++            log.warning("board.pr_fetch_failed", repo=repo)
++            # Still include issues but mark pr_fetch_ok=False so derivation uses undetermined
++            pr_fetch_ok_by_repo[repo] = False
++        else:
++            pr_fetch_ok_by_repo[repo] = True
++
++        prs_by_repo[repo] = prs
++        all_issues.extend(issues)
++        repos_checked.append(repo)
++
++    if not all_issues:
++        exc = EmptyInputError(
++            f"no issues fetched across {len(repos)} repos — refusing to write a board "
++            "on what is almost certainly a gh failure"
++        )
++        print(f"FATAL: {exc}", file=sys.stderr)
++        raise SystemExit(1) from exc
++
++    plans = collect_plan_docs(workspace)
++    plan_issues = {(d.repo, d.issue) for d in plans if d.issue is not None}
++
++    now_ts = datetime.now(UTC).isoformat()
++
++    records: list[board_module.BoardRecord] = []
++    for issue in all_issues:
++        repo = str(issue.get("repo") or "")
++        record = board_module.derive_column(
++            issue=issue,
++            prs_for_repo=prs_by_repo.get(repo, []),
++            branch_facts_for_repo=branch_facts_by_repo.get(repo, []),
++            plan_issues=plan_issues,
++            pr_fetch_ok=pr_fetch_ok_by_repo.get(repo, True),
++            collected_at=now_ts,
++        )
++        records.append(record)
++
++    payload = board_module.to_board_json(records, skipped_repos, repos_checked)
++
++    out_path = Path(args.out).expanduser()
++    out_path.parent.mkdir(parents=True, exist_ok=True)
++    tmp_path = out_path.with_suffix(".tmp")
++    tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
++    os.replace(tmp_path, out_path)  # atomic
++
++    # Column breakdown for coverage line
++    col_counts: dict[str, int] = {}
++    for r in records:
++        col_counts[r.column] = col_counts.get(r.column, 0) + 1
++
++    col_str = " ".join(
++        f"{col}={col_counts.get(col, 0)}"
++        for col in ("closed", "merged", "in_review", "in_progress", "backlog", "undetermined")
++    )
++
++    print(
++        f"Board: {payload['total_issues']} issues across {len(repos_checked)} repos; "
++        f"{len(skipped_repos)} skipped -> {out_path}"
++    )
++    print(f"Columns: {col_str}")
++
++
+ def _run_consistency() -> None:
+     """Emit the board-consistency report `/wake` renders instead of re-deriving.
+
+diff --git a/telemetry/board.py b/telemetry/board.py
+new file mode 100644
+index 0000000..4528ba0
+--- /dev/null
++++ b/telemetry/board.py
+@@ -0,0 +1,268 @@
++"""Board state derivation for `uv run telemetry --board` (GUA-113).
++
++Pure functions over already-fetched data — `__main__` owns all I/O and passes data in.
++This mirrors `telemetry/consistency.py`: testable without subprocess mocks.
++
++The board answers "which column is each issue in right now?", derived from issue state,
++PR state, and branch facts — not from labels. Labels travel alongside as `raw_label`
++so the disagreement between what the label claims and what the artifacts show is itself
++a signal.
++
++Column ladder (first match wins):
++
++    closed       — issue state is CLOSED
++    merged       — issue OPEN, a joined PR has non-null mergedAt
++    in_review    — issue OPEN, a joined PR is OPEN (no mergedAt)
++    in_progress  — issue OPEN, a BranchFact with matching issue_num has is_ancestor=False
++    backlog      — derivation completed cleanly, none of the above
++    undetermined — derivation could not complete (e.g. PR fetch failed for this repo)
++
++A failed PR fetch is sufficient for `undetermined` on its own: `merged` and `in_review`
++are only derivable from the PR list, so an empty list from a fetch failure is
++indistinguishable from an empty list from a repo with no PRs — unless the fetch-ok
++flag is read explicitly.
++
++`is_ancestor is None` must NOT produce `in_progress` — that is the tri-state gap.
++A branch whose ancestry is unknown is not evidence of active work.
++"""
++
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Any
++
++import structlog
++
++from telemetry.consistency import _BRANCH_CONVENTION_RE, BranchFact, _referenced_issues
++
++log = structlog.get_logger(__name__)
++
++
++@dataclass(frozen=True)
++class BoardRecord:
++    """Derived column state for one issue.
++
++    `collected_at` is set by the collector per-record (ISO 8601 UTC).
++    The envelope `collected_at` in the output JSON is the minimum across all records.
++    """
++
++    repo: str
++    issue_num: int
++    title: str
++    raw_label: str  # comma-joined label names, "" if none — travels alongside column
++    column: str  # "closed" | "merged" | "in_review" | "in_progress" | "backlog" | "undetermined"
++    backlog_stage: str | None  # "scope"|"research"|"plan"|"refine"|"ready" | None (non-backlog)
++    evidence: str  # one-line justification for the derived column
++    collected_at: str  # ISO 8601 UTC, per-record
++
++
++def _join_prs(
++    repo: str,
++    issue_num: int,
++    prs_for_repo: list[dict[str, Any]],
++) -> list[dict[str, Any]]:
++    """PRs that reference this issue, joined by branch name or Closes #N in body/title."""
++    matched: list[dict[str, Any]] = []
++    for pr in prs_for_repo:
++        # Branch-name join: head_ref matches {PREFIX}-{issue_num}-
++        head_ref = str(pr.get("head_ref") or "")
++        m = _BRANCH_CONVENTION_RE.match(head_ref)
++        if m and int(m.group(2)) == issue_num:
++            matched.append(pr)
++            continue
++        # Body/title join: Closes #N or (#N)
++        if issue_num in _referenced_issues(pr):
++            matched.append(pr)
++    return matched
++
++
++def _backlog_stage(
++    repo: str,
++    issue_num: int,
++    labels: set[str],
++    plan_issues: set[tuple[str, int]],
++) -> str:
++    """Sub-stage within backlog, based on plan-doc presence and labels."""
++    in_plans = (repo, issue_num) in plan_issues
++    if in_plans and "ready" in labels:
++        return "ready"
++    if in_plans:
++        return "refine"
++    if "ready" in labels:
++        # ready label but no plan doc — mismatch worth naming
++        return "plan"
++    if "research" in labels:
++        return "research"
++    return "scope"
++
++
++def derive_column(
++    issue: dict[str, Any],
++    prs_for_repo: list[dict[str, Any]],
++    branch_facts_for_repo: list[BranchFact],
++    plan_issues: set[tuple[str, int]],
++    pr_fetch_ok: bool,
++    collected_at: str,
++) -> BoardRecord:
++    """Derive the board column for one issue.
++
++    `pr_fetch_ok=False` means the PR fetch for this repo failed — any issue that would
++    require a PR join to determine its column is `undetermined`, never `backlog`.
++
++    `branch_facts_for_repo` entries with `is_ancestor is None` must NOT produce
++    `in_progress` — that is the tri-state gap (ancestry unknown != not merged).
++    """
++    repo = str(issue.get("repo") or "unknown")
++    issue_num = int(issue.get("number") or 0)
++    title = str(issue.get("title") or "")
++    raw_label = str(issue.get("labels") or "")
++    labels = {lbl.strip() for lbl in raw_label.split(",") if lbl.strip()}
++    state = (issue.get("state") or "").upper()
++
++    # --- closed ---
++    if state == "CLOSED":
++        return BoardRecord(
++            repo=repo,
++            issue_num=issue_num,
++            title=title,
++            raw_label=raw_label,
++            column="closed",
++            backlog_stage=None,
++            evidence="issue state is CLOSED",
++            collected_at=collected_at,
++        )
++
++    # --- merged / in_review (require PR join) ---
++    if not pr_fetch_ok:
++        # Can't determine merged or in_review — undetermined
++        return BoardRecord(
++            repo=repo,
++            issue_num=issue_num,
++            title=title,
++            raw_label=raw_label,
++            column="undetermined",
++            backlog_stage=None,
++            evidence="PR fetch failed for this repo; merged/in_review cannot be derived",
++            collected_at=collected_at,
++        )
++
++    joined_prs = _join_prs(repo, issue_num, prs_for_repo)
++
++    for pr in joined_prs:
++        if pr.get("merged_at") is not None:
++            return BoardRecord(
++                repo=repo,
++                issue_num=issue_num,
++                title=title,
++                raw_label=raw_label,
++                column="merged",
++                backlog_stage=None,
++                evidence=f"joined PR #{pr.get('number')} has mergedAt={pr['merged_at']!r}",
++                collected_at=collected_at,
++            )
++
++    for pr in joined_prs:
++        pr_state = (pr.get("state") or "").upper()
++        if pr_state == "OPEN":
++            return BoardRecord(
++                repo=repo,
++                issue_num=issue_num,
++                title=title,
++                raw_label=raw_label,
++                column="in_review",
++                backlog_stage=None,
++                evidence=f"joined PR #{pr.get('number')} is OPEN",
++                collected_at=collected_at,
++            )
++
++    # --- in_progress (require is_ancestor=False explicitly) ---
++    for bf in branch_facts_for_repo:
++        if bf.issue_num == issue_num:
++            if bf.is_ancestor is None:
++                # Tri-state gap: ancestry unknown — cannot conclude in_progress
++                return BoardRecord(
++                    repo=repo,
++                    issue_num=issue_num,
++                    title=title,
++                    raw_label=raw_label,
++                    column="undetermined",
++                    backlog_stage=None,
++                    evidence=(
++                        f"branch {bf.branch!r} found but origin/main did not resolve "
++                        "(is_ancestor=None); ancestry unknown"
++                    ),
++                    collected_at=collected_at,
++                )
++            if bf.is_ancestor is False:
++                return BoardRecord(
++                    repo=repo,
++                    issue_num=issue_num,
++                    title=title,
++                    raw_label=raw_label,
++                    column="in_progress",
++                    backlog_stage=None,
++                    evidence=f"branch {bf.branch!r} exists, is_ancestor=False",
++                    collected_at=collected_at,
++                )
++            # is_ancestor=True means merged branch — no PR join caught it; keep going
++
++    # --- backlog ---
++    stage = _backlog_stage(repo, issue_num, labels, plan_issues)
++    return BoardRecord(
++        repo=repo,
++        issue_num=issue_num,
++        title=title,
++        raw_label=raw_label,
++        column="backlog",
++        backlog_stage=stage,
++        evidence=f"no PR join, no unmerged branch; backlog_stage={stage!r}",
++        collected_at=collected_at,
++    )
++
++
++def to_board_json(
++    records: list[BoardRecord],
++    skipped_repos: list[dict[str, str]],
++    repos_checked: list[str],
++) -> dict[str, Any]:
++    """The JSON payload `_run_board` writes and `/wake` reads.
++
++    `skipped_repos` is a required key — always present even when empty. An absent key
++    is indistinguishable from "no repos were skipped", which makes a truncated board
++    presentable as a complete one. That is the exact shape this issue exists to prevent.
++
++    The envelope `collected_at` is the MINIMUM of all per-record timestamps — a
++    partially-refreshed board's staleness is measured from its oldest record, which is
++    the most conservative and correct choice. If `records` is empty and the issue list
++    was non-empty, `EmptyInputError` should have been raised by the caller before here.
++    """
++    from telemetry.__main__ import EmptyInputError
++
++    if not records:
++        raise EmptyInputError(
++            "to_board_json called with empty records list — "
++            "refusing to write a board that reads as 'every issue closed'"
++        )
++
++    # Envelope collected_at = minimum of per-record timestamps
++    envelope_ts = min(r.collected_at for r in records)
++
++    return {
++        "collected_at": envelope_ts,
++        "repos_checked": sorted(repos_checked),
++        "skipped_repos": skipped_repos,  # required; empty list is still present
++        "total_issues": len(records),
++        "records": [
++            {
++                "repo": r.repo,
++                "issue_num": r.issue_num,
++                "title": r.title,
++                "raw_label": r.raw_label,
++                "column": r.column,
++                "backlog_stage": r.backlog_stage,
++                "evidence": r.evidence,
++                "collected_at": r.collected_at,
++            }
++            for r in records
++        ],
++    }
+diff --git a/tests/telemetry/test_board.py b/tests/telemetry/test_board.py
+new file mode 100644
+index 0000000..cc051aa
+--- /dev/null
++++ b/tests/telemetry/test_board.py
+@@ -0,0 +1,406 @@
++"""Tests for the board column derivation (GUA-113).
++
++Standing rule: **never ship a guard without a negative test.** Every checker is tested
++in both directions — input containing the defect must produce the expected column, and
++clean input must not produce false positives.
++
++Two required negative tests per the plan DoD:
++    - test_derive_column_undetermined_on_none_ancestor  (is_ancestor=None must not → in_progress)
++    - test_derive_column_undetermined_on_pr_fetch_failure  (pr_fetch_ok=False must not → backlog)
++"""
++
++from __future__ import annotations
++
++from typing import Any
++
++import pytest
++
++from telemetry.__main__ import EmptyInputError
++from telemetry.board import BoardRecord, derive_column, to_board_json
++from telemetry.consistency import BranchFact
++
++# ---------------------------------------------------------------------------
++# Helpers
++# ---------------------------------------------------------------------------
++
++
++def _issue(
++    number: int = 1,
++    repo: str = "guacamayo",
++    state: str = "OPEN",
++    labels: str = "",
++    title: str = "test issue",
++    body: str = "",
++    **overrides: Any,
++) -> dict[str, Any]:
++    row: dict[str, Any] = {
++        "number": number,
++        "repo": repo,
++        "state": state,
++        "labels": labels,
++        "title": title,
++        "body": body,
++    }
++    row.update(overrides)
++    return row
++
++
++def _pr(
++    number: int = 10,
++    repo: str = "guacamayo",
++    state: str = "OPEN",
++    head_ref: str = "",
++    body: str = "",
++    title: str = "",
++    merged_at: str | None = None,
++) -> dict[str, Any]:
++    return {
++        "number": number,
++        "repo": repo,
++        "state": state,
++        "head_ref": head_ref,
++        "body": body,
++        "title": title,
++        "merged_at": merged_at,
++    }
++
++
++def _branch_fact(
++    branch: str = "GUA-1-some-feature",
++    repo: str = "guacamayo",
++    issue_num: int = 1,
++    is_ancestor: bool | None = False,
++) -> BranchFact:
++    return BranchFact(repo=repo, branch=branch, issue_num=issue_num, is_ancestor=is_ancestor)
++
++
++def _derive(
++    issue: dict[str, Any],
++    prs: list[dict[str, Any]] | None = None,
++    branch_facts: list[BranchFact] | None = None,
++    plan_issues: set[tuple[str, int]] | None = None,
++    pr_fetch_ok: bool = True,
++    collected_at: str = "2026-08-15T12:00:00+00:00",
++) -> BoardRecord:
++    return derive_column(
++        issue=issue,
++        prs_for_repo=prs or [],
++        branch_facts_for_repo=branch_facts or [],
++        plan_issues=plan_issues or set(),
++        pr_fetch_ok=pr_fetch_ok,
++        collected_at=collected_at,
++    )
++
++
++# ---------------------------------------------------------------------------
++# 1. closed
++# ---------------------------------------------------------------------------
++
++
++def test_derive_column_closed() -> None:
++    """CLOSED issue → column=closed, regardless of PRs or branches."""
++    record = _derive(
++        _issue(state="CLOSED"),
++        prs=[_pr(body="Closes #1", merged_at="2026-08-01T00:00:00Z")],
++        branch_facts=[_branch_fact(is_ancestor=False)],
++    )
++    assert record.column == "closed"
++    assert record.backlog_stage is None
++
++
++# ---------------------------------------------------------------------------
++# 2. merged
++# ---------------------------------------------------------------------------
++
++
++def test_derive_column_merged_via_branch_name() -> None:
++    """OPEN issue + PR joined by branch name with mergedAt → column=merged."""
++    record = _derive(
++        _issue(number=5),
++        prs=[_pr(number=20, head_ref="GUA-5-my-feature", merged_at="2026-08-10T10:00:00Z")],
++    )
++    assert record.column == "merged"
++    assert record.backlog_stage is None
++    assert "20" in record.evidence
++
++
++def test_derive_column_merged_via_closes_body() -> None:
++    """OPEN issue + PR joined by Closes #N body with mergedAt → column=merged."""
++    record = _derive(
++        _issue(number=7),
++        prs=[_pr(number=30, body="Closes #7", merged_at="2026-08-11T00:00:00Z")],
++    )
++    assert record.column == "merged"
++
++
++# ---------------------------------------------------------------------------
++# 3. in_review
++# ---------------------------------------------------------------------------
++
++
++def test_derive_column_in_review_via_closes_body() -> None:
++    """OPEN issue + OPEN PR with Closes #N, no mergedAt → column=in_review."""
++    record = _derive(
++        _issue(number=9),
++        prs=[_pr(number=40, body="Closes #9", state="OPEN", merged_at=None)],
++    )
++    assert record.column == "in_review"
++    assert record.backlog_stage is None
++
++
++def test_derive_column_in_review_via_branch_name() -> None:
++    """OPEN issue + OPEN PR joined by branch name → column=in_review."""
++    record = _derive(
++        _issue(number=3),
++        prs=[_pr(number=15, head_ref="GUA-3-refactor", state="OPEN", merged_at=None)],
++    )
++    assert record.column == "in_review"
++
++
++# ---------------------------------------------------------------------------
++# 4. in_progress
++# ---------------------------------------------------------------------------
++
++
++def test_derive_column_in_progress() -> None:
++    """OPEN issue + BranchFact with matching issue_num and is_ancestor=False → in_progress."""
++    record = _derive(
++        _issue(number=11),
++        branch_facts=[_branch_fact(branch="GUA-11-new-feature", issue_num=11, is_ancestor=False)],
++    )
++    assert record.column == "in_progress"
++    assert record.backlog_stage is None
++    assert "is_ancestor=False" in record.evidence
++
++
++# ---------------------------------------------------------------------------
++# 5. backlog
++# ---------------------------------------------------------------------------
++
++
++def test_derive_column_backlog() -> None:
++    """OPEN issue, no PRs, no matching branch facts → column=backlog."""
++    record = _derive(_issue(number=2))
++    assert record.column == "backlog"
++    assert record.backlog_stage == "scope"  # default sub-stage
++
++
++def test_derive_column_backlog_stage_ready() -> None:
++    """OPEN issue in plan_issues with 'ready' label → backlog_stage=ready."""
++    record = _derive(
++        _issue(number=2, labels="ready"),
++        plan_issues={("guacamayo", 2)},
++    )
++    assert record.column == "backlog"
++    assert record.backlog_stage == "ready"
++
++
++def test_derive_column_backlog_stage_refine() -> None:
++    """OPEN issue in plan_issues without 'ready' → backlog_stage=refine."""
++    record = _derive(
++        _issue(number=2, labels="in-progress"),
++        plan_issues={("guacamayo", 2)},
++    )
++    assert record.column == "backlog"
++    assert record.backlog_stage == "refine"
++
++
++def test_derive_column_backlog_stage_research() -> None:
++    """OPEN issue not in plan_issues with 'research' label → backlog_stage=research."""
++    record = _derive(_issue(number=2, labels="research"))
++    assert record.column == "backlog"
++    assert record.backlog_stage == "research"
++
++
++# ---------------------------------------------------------------------------
++# 6. NEGATIVE TEST — undetermined on is_ancestor=None
++# ---------------------------------------------------------------------------
++
++
++def test_derive_column_undetermined_on_none_ancestor() -> None:
++    """NEGATIVE TEST: is_ancestor=None must NOT produce in_progress or backlog.
++
++    This is the tri-state gap: a branch whose ancestry is unknown is not evidence
++    of active work. The column must be 'undetermined', never 'in_progress' or 'backlog'.
++
++    Planting the defect: a BranchFact with is_ancestor=None for this issue.
++    A buggy derivation that treats None as False would return in_progress.
++    A buggy derivation that ignores None-ancestry branches entirely would return backlog.
++    The correct derivation returns undetermined.
++    """
++    record = _derive(
++        _issue(number=13),
++        branch_facts=[_branch_fact(branch="GUA-13-foo", issue_num=13, is_ancestor=None)],
++    )
++    assert record.column == "undetermined", (
++        f"Expected 'undetermined' but got {record.column!r}. "
++        "is_ancestor=None means origin/main did not resolve — ancestry unknown. "
++        "This must not silently absorb into in_progress or backlog."
++    )
++    assert record.column != "in_progress"
++    assert record.column != "backlog"
++    assert record.backlog_stage is None
++
++
++# ---------------------------------------------------------------------------
++# 6b. NEGATIVE TEST — undetermined on PR fetch failure
++# ---------------------------------------------------------------------------
++
++
++def test_derive_column_undetermined_on_pr_fetch_failure() -> None:
++    """NEGATIVE TEST: pr_fetch_ok=False must NOT produce backlog.
++
++    `merged` and `in_review` are only derivable from the PR list. An empty PR list
++    from a fetch failure is indistinguishable from an empty PR list from a repo with
++    no PRs — unless the pr_fetch_ok flag is read. Without this flag, a failed fetch
++    renders as 'nobody started it', which is the indistinguishability this issue exists
++    to prevent.
++
++    Planting the defect: pr_fetch_ok=False with a healthy (empty) branch facts list.
++    A buggy derivation that ignores pr_fetch_ok would skip to backlog.
++    The correct derivation returns undetermined.
++    """
++    record = _derive(
++        _issue(number=17),
++        prs=[],  # empty because fetch failed, not because no PRs
++        branch_facts=[],  # healthy empty
++        pr_fetch_ok=False,  # the flag that distinguishes failure from "no PRs"
++    )
++    assert record.column == "undetermined", (
++        f"Expected 'undetermined' but got {record.column!r}. "
++        "pr_fetch_ok=False means merged/in_review cannot be derived. "
++        "This must not silently absorb into backlog."
++    )
++    assert record.column != "backlog"
++    assert record.backlog_stage is None
++
++
++# ---------------------------------------------------------------------------
++# 7. to_board_json — skipped_repos always present
++# ---------------------------------------------------------------------------
++
++
++def test_to_board_json_skipped_repos_always_present() -> None:
++    """Even with zero skipped repos, skipped_repos key is present and is an empty list."""
++    records = [
++        BoardRecord(
++            repo="guacamayo",
++            issue_num=1,
++            title="test",
++            raw_label="",
++            column="backlog",
++            backlog_stage="scope",
++            evidence="no artifacts",
++            collected_at="2026-08-15T12:00:00+00:00",
++        )
++    ]
++    payload = to_board_json(records, skipped_repos=[], repos_checked=["guacamayo"])
++    assert "skipped_repos" in payload
++    assert payload["skipped_repos"] == []
++    assert isinstance(payload["skipped_repos"], list)
++
++
++# ---------------------------------------------------------------------------
++# 8. to_board_json — envelope collected_at is minimum
++# ---------------------------------------------------------------------------
++
++
++def test_to_board_json_envelope_collected_at_is_minimum() -> None:
++    """Envelope collected_at equals the earlier of two record timestamps."""
++    early = "2026-08-15T10:00:00+00:00"
++    late = "2026-08-15T12:00:00+00:00"
++    records = [
++        BoardRecord(
++            repo="guacamayo",
++            issue_num=1,
++            title="older",
++            raw_label="",
++            column="backlog",
++            backlog_stage="scope",
++            evidence="no artifacts",
++            collected_at=early,
++        ),
++        BoardRecord(
++            repo="guacamayo",
++            issue_num=2,
++            title="newer",
++            raw_label="",
++            column="in_progress",
++            backlog_stage=None,
++            evidence="branch exists",
++            collected_at=late,
++        ),
++    ]
++    payload = to_board_json(records, skipped_repos=[], repos_checked=["guacamayo"])
++    assert payload["collected_at"] == early, (
++        f"Expected envelope collected_at={early!r} (minimum) but got {payload['collected_at']!r}"
++    )
++
++
++# ---------------------------------------------------------------------------
++# 9. empty-fetch guard
++# ---------------------------------------------------------------------------
++
++
++def test_empty_fetch_guard() -> None:
++    """to_board_json with empty records list raises EmptyInputError."""
++    with pytest.raises(EmptyInputError):
++        to_board_json([], skipped_repos=[], repos_checked=["guacamayo"])
++
++
++# ---------------------------------------------------------------------------
++# Additional shape tests
++# ---------------------------------------------------------------------------
++
++
++def test_board_record_carries_all_fields() -> None:
++    """Each record in the JSON payload carries all required fields."""
++    records = [
++        BoardRecord(
++            repo="guacamayo",
++            issue_num=42,
++            title="Board contract",
++            raw_label="in-progress,ready",
++            column="in_progress",
++            backlog_stage=None,
++            evidence="branch GUA-42-foo, is_ancestor=False",
++            collected_at="2026-08-15T11:00:00+00:00",
++        )
++    ]
++    payload = to_board_json(records, skipped_repos=[], repos_checked=["guacamayo"])
++    rec = payload["records"][0]
++    for field in (
++        "repo",
++        "issue_num",
++        "title",
++        "raw_label",
++        "column",
++        "backlog_stage",
++        "evidence",
++        "collected_at",
++    ):
++        assert field in rec, f"Missing field {field!r} in record"
++    assert rec["repo"] == "guacamayo"
++    assert rec["issue_num"] == 42
++    assert rec["column"] == "in_progress"
++
++
++def test_merged_pr_in_pr_list_not_joined_to_other_issue() -> None:
++    """A merged PR for issue #5 must not affect derivation for issue #6."""
++    record = _derive(
++        _issue(number=6),
++        prs=[_pr(number=50, head_ref="GUA-5-other", merged_at="2026-08-10T00:00:00Z")],
++    )
++    # Issue 6 has no matching PR (PR is for issue 5), no branches → backlog
++    assert record.column == "backlog"
++
++
++def test_is_ancestor_true_branch_does_not_produce_in_progress() -> None:
++    """A merged branch (is_ancestor=True) must not produce in_progress."""
++    record = _derive(
++        _issue(number=20),
++        prs=[],
++        branch_facts=[_branch_fact(branch="GUA-20-old", issue_num=20, is_ancestor=True)],
++    )
++    # Branch is merged but no open PR — falls through to backlog (no undetermined trigger)
++    assert record.column != "in_progress"

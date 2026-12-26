@@ -1,0 +1,37 @@
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+index 1d3235a..03cc0a3 100644
+--- a/.pre-commit-config.yaml
++++ b/.pre-commit-config.yaml
+@@ -20,6 +20,13 @@ repos:
+         args: ["--fix"]
+       - id: ruff-format
+
++  - repo: https://github.com/shellcheck-py/shellcheck-py
++    rev: v0.11.0.1
++    hooks:
++      - id: shellcheck
++        name: shellcheck (shell scripts)
++        files: \.sh$
++
+   - repo: https://github.com/gitleaks/gitleaks
+     rev: v8.24.3
+     hooks:
+diff --git a/scripts/hygiene.sh b/scripts/hygiene.sh
+index 205979b..b0463e3 100755
+--- a/scripts/hygiene.sh
++++ b/scripts/hygiene.sh
+@@ -50,6 +50,7 @@ for repo in $REPOS; do
+   staged=$(git diff --cached --stat 2>/dev/null)
+   if [ -n "$staged" ]; then
+     echo "  STAGED:"
++    # shellcheck disable=SC2001  # sed prepends to each line; ${var//^/prefix} can't do this
+     echo "$staged" | sed 's/^/    /'
+   fi
+
+@@ -57,6 +58,7 @@ for repo in $REPOS; do
+   modified=$(git status --short 2>/dev/null)
+   if [ -n "$modified" ]; then
+     echo "  UNCOMMITTED:"
++    # shellcheck disable=SC2001  # sed prepends to each line; ${var//^/prefix} can't do this
+     echo "$modified" | sed 's/^/    /'
+   fi

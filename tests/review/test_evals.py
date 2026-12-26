@@ -762,7 +762,22 @@ def test_a_pr_already_cited_by_a_real_case_is_refused(tmp_path, pr, closes):
 
 
 def test_the_committed_pr_cases_load():
-    assert evals.load_pr_cases()
+    assert len(evals.load_pr_cases()) >= 20
+
+
+@pytest.mark.parametrize(
+    ("name", "skipped"),
+    [
+        ("src/a.py", False),
+        (".claude/skills/x/SKILL.md", True),
+        ("review/__pycache__/cli.cpython-312.pyc", True),
+        (".ruff_cache/0.16.0/123", True),
+        ("docs/loop.svg", True),
+        ("uv.lock", True),
+    ],
+)
+def test_a_pr_case_leaves_out_caches_and_generated_files(name, skipped):
+    assert pr_cases._skipped(name) is skipped
 
 
 def test_pr_rows_are_reported_per_outcome_and_kept_out_of_the_other_rates(tmp_path, clean):

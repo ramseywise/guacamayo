@@ -1,5 +1,5 @@
 {
-  "about": "Names found in Claude Code transcripts, read by `telemetry --shapes`. Schema names only: this file is public. `parser_reads` lists what src/telemetry/sessions.py depends on and is edited by hand; `names` grows with `--update-known`.",
+  "about": "Names found in Claude Code transcripts, read by `telemetry --shapes`. Schema names only: this file is public. `parser_reads` lists what src/telemetry/sessions.py depends on and is edited by hand; `rare` marks the ones so few transcripts hold (under 100 of about 22,800 on 2026-12-26) that their absence is reported in the digest, not as a blocker; `names` grows with `--update-known`.",
   "parser_reads": {
     "record_types": [
       "assistant",
@@ -53,6 +53,12 @@
       "tool_use.input",
       "tool_use.name",
       "tool_use.type"
+    ]
+  },
+  "rare": {
+    "record_fields": [
+      "invokedSkill",
+      "sourceToolUseID"
     ]
   },
   "names": {

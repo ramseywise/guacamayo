@@ -365,15 +365,27 @@ The one miss at every threshold is the scoring miss on `latest-run-by-file-order
 `change.diff` against its merge base. There is no planted defect. Each `case.toml` has a `label` and the
 `evidence` for it:
 
-- `accepted`: merged as it stood (4 cases: #97, #123, #148, #175, each a single-commit pull request).
-- `changed`: further work was added in the same pull request before the merge (2 cases: #54, #112).
+- `accepted`: merged as it stood (14 cases: #57, #97, #108, #110, #121, #122, #123, #129, #134, #148, #157, #166,
+  #175, #179). Each pull request has one commit of its own; #108 also has a merge from main.
+- `changed`: a later commit in the same pull request edited a file the first commit changed (7 cases: #54, #76,
+  #112, #124, #146, #153, #178). The case holds the first commit; its `evidence` names the later commit and the files.
 - `declined`: closed for what the code did (none found: the closed pull requests were a very large one and one
   whose content was already on the main branch).
 
 The labels are weak. No pull request here has a recorded review, so "accepted" means nobody asked for a change,
-not that the diff is free of defects, and "changed" is the author's own follow-up. Six cases are far short of the
-20 to 30 wanted. `load_pr_cases` refuses a pull request whose number, or an issue it closes, is cited by a `real:`
-case. `uv run python -m review.pr_cases --help` builds one.
+not that the diff is free of defects, and "changed" is the author's own follow-up, which may be new work rather
+than a fix. Of this repo's 81 pull requests, the others were left out because:
+
+- what is left after skipping `.claude/`, `.sounding/`, lock, `.jsonl`, `.html` and image files is empty
+  (identity, ledger or data-only pull requests);
+- the pull request is very large (over about 3,000 changed lines) or bundles unrelated work;
+- a file holds a home-directory path (#101, #130, #173) or the private repository's name (#192, #199, #210);
+- #61 carries its own `pyproject.toml`, which makes ruff lint and rewrite the case as a project of its own;
+- #155 closes #149, which a `real:` case cites.
+
+`load_pr_cases` refuses a pull request whose number, or an issue it closes, is cited by a `real:` case.
+`uv run python -m review.pr_cases --help` builds one. The other public repositories in `repos.toml` are a source
+for more, but a case directory is named `pr-<n>` with no repository, so that needs a naming change first.
 
 A run of these is reported as its own table: per label and arm, the number of cases and the share of runs with at
 least one blocker or important finding.

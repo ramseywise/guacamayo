@@ -72,6 +72,19 @@ def test_a_removed_usage_field_writes_a_blocker_row(tmp_path: Path) -> None:
     assert "usage_fields:cache_read_input_tokens" in rows[0]["notes"]
 
 
+def test_a_rare_read_name_gone_from_disk_is_a_digest_not_a_blocker() -> None:
+    found = shapes.Scan(transcripts=1)
+    found.names["record_types"] = {"user", "assistant"}
+    reads = {"record_types": ["user", "assistant"], "record_fields": ["invokedSkill"]}
+    known = {"parser_reads": reads, "rare": {"record_fields": ["invokedSkill"]}, "names": reads}
+
+    report = shapes.compare(found, known)
+
+    assert (report.tier, report.missing) == ("digest", [])
+    assert report.rare_missing == ["record_fields:invokedSkill"]
+    assert "rare, not found: record_fields:invokedSkill" in report.notes()
+
+
 def test_a_near_empty_scan_is_bad_and_lists_nothing_as_removed(tmp_path: Path) -> None:
     code, rows = _run(tmp_path, [{"type": "summary"}])
 
@@ -109,3 +122,5 @@ def test_the_committed_known_list_covers_what_it_says_the_parser_reads() -> None
 
     for category, names in known["parser_reads"].items():
         assert set(names) <= set(known["names"][category]), category
+    for category, names in known.get("rare", {}).items():
+        assert set(names) <= set(known["parser_reads"][category]), category

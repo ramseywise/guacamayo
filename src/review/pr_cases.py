@@ -20,7 +20,17 @@ from review import evals
 # Left out of a case: private notes, agent config that a session would pick up as its own,
 # and generated files no reviewer should be scored on.
 _SKIP_PREFIXES = (".claude/", ".sounding/")
-_SKIP_SUFFIXES = (".lock", ".jsonl", ".html")
+_SKIP_SUFFIXES = (".lock", ".jsonl", ".html", ".svg", ".png", ".pyc")
+# Tool caches some early revisions committed by mistake.
+_SKIP_DIRS = ("__pycache__", ".ruff_cache", ".pytest_cache", ".mypy_cache")
+
+
+def _skipped(name: str) -> bool:
+    return (
+        name.startswith(_SKIP_PREFIXES)
+        or name.endswith(_SKIP_SUFFIXES)
+        or any(part in _SKIP_DIRS for part in name.split("/"))
+    )
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -48,11 +58,7 @@ def build_case(
         raise ValueError(f"#{min(cited)} is already cited by a real: case")
     base = _git(repo, "merge-base", base, revision).strip()
     changed = _git(repo, "diff", "--name-only", "--no-renames", base, revision).splitlines()
-    kept = [
-        name
-        for name in changed
-        if not name.startswith(_SKIP_PREFIXES) and not name.endswith(_SKIP_SUFFIXES)
-    ]
+    kept = [name for name in changed if not _skipped(name)]
     if not kept:
         raise ValueError(f"#{pr}: nothing left to review in {base[:8]}..{revision[:8]}")
     case_dir = out_dir / f"pr-{pr}"

@@ -260,7 +260,8 @@ whether the sweep reviews it. The board (`telemetry --board`), `src/tools/hygien
 A missing clone is reported, never skipped. `uv run telemetry --shapes` (#212, `src/telemetry/shapes.py`, run by the eval job) compares
 the field names in every transcript with `evals/transcript-shapes/known.json` and records a
 `transcript-shapes` row in `.sounding/eval-results.jsonl`: `blocker` when a name the parser
-reads is gone, `digest` for a new one; `--update-known` adds names and never removes them.
+reads is gone, `digest` for a new one or for a gone name that `rare` lists (a field so few
+transcripts hold that it leaves the disk as they age out); `--update-known` adds names and never removes them.
 
 **Portfolio sweep** (`src/telemetry/sweep.py`, `telemetry --sweep`, weekly via
 `telemetry-cron.sh sweep` + `src/tools/jobs/com.wiseer.guacamayo.sweep.plist`): a read-only state
