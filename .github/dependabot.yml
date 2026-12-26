@@ -1,10 +1,31 @@
 version: 2
+# Release-age rule (#201): a version update is not proposed until the release is 7 days
+# old (cooldown), so a release that is pulled or found to be compromised within its first
+# week never reaches this repo. Exception, written down: security updates ignore the
+# cooldown. Dependabot opens them as soon as an advisory names a fixed version, because
+# waiting a week with a known hole is the worse risk.
+# Minor and patch updates are merged automatically once CI passes
+# (dependabot-auto-merge.yml); majors are labelled needs-review.
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 10
     groups:
       minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # Python: everything uv.lock pins, the dev group included (#201, #202).
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 10
+    groups:
+      python-minor-and-patch:
         update-types: ["minor", "patch"]

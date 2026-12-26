@@ -19,12 +19,13 @@ uv run telemetry --consistency  # cross-check derived values against the store
 
 ## Scheduled jobs (launchd)
 
-Four agents, installed by `src/tools/jobs/install-jobs.sh`. launchd rather than crontab because cron silently skips
+Five agents, installed by `src/tools/jobs/install-jobs.sh`. launchd rather than crontab because cron silently skips
 windows while the Mac sleeps; launchd re-fires on wake.
 
 | Job | Schedule | Runs | Writes |
 |-----|----------|------|--------|
 | `com.wiseer.guacamayo.telemetry` | daily 09:00 | `uv run telemetry --facts` | `sessions.db`, `logs/telemetry-facts.log` |
+| `com.wiseer.guacamayo.retro` | daily 09:30 | `telemetry-cron.sh retro`: `/meta-feedback` if an insights section is unchecked, then `/meta-retro` if no retro report is newer than 7 days, then `--judge-proposals` | `.sounding/insights/<date>-retro-auto.md`, `feedback-log.md`, `actions.jsonl`, `logs/retro-launchd.log` |
 | `com.wiseer.guacamayo.board` | every 10 min | `uv run telemetry --board` | `.sounding/telemetry/board.json`, `logs/board-launchd.log` |
 | `com.wiseer.guacamayo.sweep` | Mon 08:00 | `uv run telemetry --sweep` | `.sounding/sweeps/`, `logs/sweep-launchd.log` |
 | `com.wiseer.eval-runner` | Mon 10:00 | `src/tools/jobs/eval-runner.sh` | `.sounding/eval-results.jsonl`, `logs/eval-runner.log` |

@@ -112,6 +112,17 @@ check "a report under 7 days old blocks a new retro: CLI not called again" 1 "$(
 check "a report under 7 days old: no new row" 1 "$(wc -l < "${ACTIONS}" | tr -d ' ')"
 rm -rf "${TMP}"
 
+# A run started by hand from inside a Claude Code session carries CLAUDECODE; the child
+# must not see it, nor the API key, whichever way they arrived.
+setup
+stub_claude "${TMP}/bin/claude" "env > '${TMP}/child-env'; echo proposals > '${OUTPUT}'"
+tick CLAUDECODE=1 ANTHROPIC_API_KEY=from-shell
+child_has() { grep -q "^$1=" "${TMP}/child-env" 2>/dev/null && echo yes || echo no; }
+check "the spawn ran" yes "$(exists "${TMP}/child-env")"
+check "the spawn does not inherit CLAUDECODE" no "$(child_has CLAUDECODE)"
+check "the spawn does not inherit an exported API key" no "$(child_has ANTHROPIC_API_KEY)"
+rm -rf "${TMP}"
+
 # Evidence used to be pasted into the row unquoted, so one odd value left a line no
 # reader could parse. Every row must be JSON whatever the inputs were.
 setup

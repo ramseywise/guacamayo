@@ -48,9 +48,30 @@ def test_a_pin_without_a_date_fails(tmp_path: Path) -> None:
     assert "has no" in failures[0]
 
 
-def test_tag_pins_and_comments_are_not_checked(tmp_path: Path) -> None:
-    flows = _workflow(tmp_path, f"      - uses: actions/checkout@v7\n    # uses: o/r@{SHA}")
+def test_github_owned_tag_pins_and_comments_are_not_checked(tmp_path: Path) -> None:
+    lines = "      - uses: actions/checkout@v7\n      - uses: github/codeql-action/init@v4"
+    lines += f"\n    # uses: o/r@{SHA}\n      - uses: ./.github/actions/local"
+    flows = _workflow(tmp_path, lines)
     assert pins.check(flows, _after(1000)) == ([], [])
+
+
+def test_a_third_party_action_on_a_tag_fails(tmp_path: Path) -> None:
+    flows = _workflow(
+        tmp_path,
+        "      - uses: astral-sh/setup-uv@v7\n"
+        "      - uses: 'dependabot/fetch-metadata@v3'  # v3\n"
+        "    uses: o/r/.github/workflows/x.yml@main",
+    )
+    failures, _ = pins.check(flows, TAKEN)
+    assert len(failures) == 3
+    assert "ci.yml:3: astral-sh/setup-uv@v7 is a third-party action on a tag" in failures[0]
+    assert "dependabot/fetch-metadata@v3" in failures[1]
+    assert "o/r/.github/workflows/x.yml@main" in failures[2]
+
+
+def test_the_repos_own_workflows_pass() -> None:
+    failures, _ = pins.check(REPO / ".github" / "workflows", datetime.date(2026, 12, 26))
+    assert failures == []
 
 
 def test_main_exit_codes(tmp_path: Path) -> None:

@@ -295,6 +295,23 @@ def parse_scan_result(result_text: str | None, subtype: str) -> list[dict] | Sca
 _READ_ONLY_TOOLS = ("Read", "Grep", "Glob")
 
 
+def _failure_subtype(exc: BaseException, sdk_errors: tuple[type[BaseException], ...]) -> str:
+    """`sdk_error` for a failure on the SDK, CLI or provider side; `internal_error` otherwise.
+
+    The SDK raises its own error classes, and bare ``Exception`` for an error result; a dead
+    or unreachable CLI surfaces as an OSError. Anything else raised inside the query (a
+    TypeError, a KeyError) is a bug on this side, and reporting it as a provider failure
+    sent the reader to the wrong place (#201).
+    """
+    if isinstance(exc, sdk_errors + (OSError,)) or type(exc) is Exception:
+        return "sdk_error"
+    return "internal_error"
+
+
+def _failure_detail(exc: BaseException, subtype: str) -> str:
+    return str(exc) if subtype == "sdk_error" else f"{type(exc).__name__}: {exc}"
+
+
 async def query_findings(
     dimension: str,
     system_prompt: str,
@@ -318,6 +335,7 @@ async def query_findings(
     SDK reports some failures by raising after the ResultMessage; the cost is still recorded.
     """
     try:
+        import claude_agent_sdk
         from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
     except ImportError:
         return ScanError(
@@ -363,9 +381,16 @@ async def query_findings(
     except Exception as exc:  # noqa: BLE001 - the SDK raises bare Exception
         raised = exc
 
+    sdk_errors: tuple[type[BaseException], ...] = tuple(
+        cls for cls in (getattr(claude_agent_sdk, "ClaudeSDKError", None),) if cls is not None
+    )
+    failed_as = _failure_subtype(raised, sdk_errors) if raised is not None else None
+
     if result_message is None:
-        if raised is not None:
-            return ScanError(dimension=dimension, subtype="sdk_error", detail=str(raised))
+        if raised is not None and failed_as is not None:
+            return ScanError(
+                dimension=dimension, subtype=failed_as, detail=_failure_detail(raised, failed_as)
+            )
         return ScanError(
             dimension=dimension,
             subtype="repair_no_result" if repair else "no_result",
@@ -386,12 +411,12 @@ async def query_findings(
         label = f"{dimension} (repair)" if repair else dimension
         print(f"[driver] {label}: ${cost:.4f}", file=sys.stderr)
 
-    if raised is not None:
+    if raised is not None and failed_as is not None:
         subtype = getattr(result_message, "subtype", "success")
+        if subtype == "success" or failed_as == "internal_error":
+            subtype = failed_as
         return ScanError(
-            dimension=dimension,
-            subtype="sdk_error" if subtype == "success" else subtype,
-            detail=str(raised),
+            dimension=dimension, subtype=subtype, detail=_failure_detail(raised, failed_as)
         )
     parsed = parse_scan_result(
         getattr(result_message, "result", None),

@@ -8,6 +8,11 @@ on:
 # Supersede in-flight runs on the same ref — three pushes to a PR should cost one
 # lint+test set, not three. Deliberately unlike board-signal.yml, which sets
 # cancel-in-progress: false because an interrupted append corrupts its orphan branch.
+# Nothing here pushes, comments or writes a package: the token reads the repo and no more.
+# A called reusable workflow (galactus's python-ci.yml) is capped by this block too.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -30,14 +35,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0, 2026-12-26
         with:
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --group dev
       - run: uv run python src/tools/lint_gate.py
       - run: uv run python src/tools/check_md_links.py
-      - name: Commit pins in the workflows are dated and not stale
+      - name: Third-party actions are commit-pinned; commit pins are dated and not stale
         run: python3 src/tools/check_ci_pins.py
       - name: Types (mypy with the pydantic plugin; debt list in pyproject.toml)
         run: uv run mypy
@@ -46,6 +53,27 @@ jobs:
       # tracked tree, and runs the secrets scan the same way.
       - name: No local-only file is tracked
         run: src/tools/check_tracked_private.sh
+      # Known advisories in what uv.lock pins, the dev group included (#202). Report only
+      # until 2027-02-01, so a new advisory cannot fail a pull request that did not cause it:
+      # read the job summary; on that date drop continue-on-error if it has stayed quiet, or
+      # write down here why not. A finding with no fixed release goes in as --ignore-vuln
+      # with the date it was checked, as librarian's audit job does.
+      - name: Vulnerability audit of uv.lock (pip-audit, report only until 2027-02-01)
+        continue-on-error: true
+        run: |
+          uv export --frozen --all-groups --no-emit-project --format requirements-txt \
+            -o "$RUNNER_TEMP/requirements.txt"
+          code=0
+          uvx pip-audit@2.10.1 -r "$RUNNER_TEMP/requirements.txt" --disable-pip \
+            --require-hashes --progress-spinner off > "$RUNNER_TEMP/audit.txt" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/audit.txt"
+          {
+            echo "### pip-audit: uv.lock (exit ${code}; report only until 2027-02-01)"
+            echo '```'
+            cat "$RUNNER_TEMP/audit.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "${code}"
       - name: Secrets scan (gitleaks, as pinned in .pre-commit-config.yaml)
         run: uvx pre-commit run gitleaks --all-files
       - name: Shell lint (shellcheck, as pinned in .pre-commit-config.yaml)
@@ -67,7 +95,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78  # v7.6.0, 2026-12-26
         with:
           enable-cache: true
           python-version: "3.12"
@@ -87,6 +117,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Render the job files without loading them
         run: src/tools/jobs/install-jobs.sh --dest "$RUNNER_TEMP/agents" --no-load
       - name: Parse every rendered job file
