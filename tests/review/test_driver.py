@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -1369,6 +1370,17 @@ class TestEmitFindingsJsonl:
         assert result.exit_code == 0, result.output
         assert len(captured_configs) == 1
         assert captured_configs[0].session_id == sid
+
+    def test_workflow_review_command_passes_the_session_id(self) -> None:
+        """The skill's documented command uses only options the CLI has, one of them
+        --session-id: without it no finding can be joined to its session's PR."""
+        skills = Path(__file__).resolve().parents[2] / ".claude" / "skills"
+        text = (skills / "workflow-review" / "SKILL.md").read_text()
+        command = text.split("review-cli run", 1)[1].split("```", 1)[0]
+        used = set(re.findall(r"--[a-z][a-z-]*", command))
+        known = {opt for param in main.commands["run"].params for opt in param.opts}
+        assert "--session-id" in used
+        assert used <= known
 
 
 def test_default_agent_dirs_are_guacamayos_not_the_target_repos(tmp_path):
