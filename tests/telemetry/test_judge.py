@@ -150,7 +150,7 @@ REPORT = """\
 
 ### F1: A metric cannot see pinned agents
 - Tag: improve
-- Evidence: insights-log lines 54 and 72.
+- Evidence: `src/telemetry/signals.py:54` and line 72.
 - Proposed diff: rewrite the metric.
 - Target: `src/telemetry/signals.py`
 
@@ -170,6 +170,15 @@ REPORT = """\
 
 ### Not a finding
 """
+
+
+@pytest.fixture(autouse=True)
+def cited_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The files the reports here cite, and no root outside the test's own folder."""
+    (tmp_path / "src" / "telemetry").mkdir(parents=True)
+    (tmp_path / "src" / "telemetry" / "signals.py").write_text("")
+    (tmp_path / "x.py").write_text("")
+    monkeypatch.setattr(retro_judge, "_default_roots", lambda _root: [tmp_path])
 
 
 def _root(tmp_path: Path, report: str = REPORT) -> tuple[Path, Path]:
@@ -196,7 +205,10 @@ def test_findings_are_parsed_with_their_bodies() -> None:
 def test_a_supported_finding_is_evidence_ok_and_an_unsupported_one_needs_feedback(
     tmp_path: Path,
 ) -> None:
-    report = REPORT.split("### F2")[0] + "### F4: Thin\n- Evidence: a feeling.\n- Target: `x.py`\n"
+    report = (
+        REPORT.split("### F2")[0]
+        + "### F4: Thin\n- Evidence: a feeling, `x.py:1`.\n- Target: `x.py`\n"
+    )
     root, log = _root(tmp_path, report)
     backend = FakeJudge({"yes": 0.9, "no": 0.1}, {"yes": 0.8, "no": 0.2}, {"yes": 0.6, "no": 0.4})
 
@@ -264,7 +276,10 @@ def test_a_finding_a_person_already_decided_is_not_judged(tmp_path: Path) -> Non
 
 
 def test_a_judge_failure_writes_one_failed_row_and_stops(tmp_path: Path) -> None:
-    report = REPORT.split("### F2")[0] + "### F4: Next\n- Evidence: 3 runs.\n- Target: `x.py`\n"
+    report = (
+        REPORT.split("### F2")[0]
+        + "### F4: Next\n- Evidence: 3 runs, `x.py:1`.\n- Target: `x.py`\n"
+    )
     root, log = _root(tmp_path, report)
 
     with pytest.raises(JudgeError):
@@ -401,3 +416,57 @@ def test_a_judge_that_never_doubts_scores_no_better_than_one_fixed_label() -> No
         "accepted": {"compared": 4, "agreed": 4},
         "rejected": {"compared": 1, "agreed": 0},
     }
+
+
+# --- The anchor gate (#213) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("evidence", "gate", "reason"),
+    [
+        ("16,008 calls, see line 54.", "no-citation", "no path:line citation"),
+        ("`x.py:1` and `src/gone.py:4`.", "missing-path", "cited path does not exist: src/gone.py"),
+    ],
+)
+def test_a_finding_without_an_anchor_needs_feedback_and_is_never_asked(
+    tmp_path: Path, evidence: str, gate: str, reason: str
+) -> None:
+    root, log = _root(tmp_path, f"### F1: Unanchored\n- Evidence: {evidence}\n- Target: `x.py`\n")
+    backend = FakeJudge({"yes": 1.0, "no": 0.0})
+
+    (judgement,) = retro_judge.judge_report(root, log, backend)
+
+    assert (judgement.label, judgement.gate) == (retro_judge.LABEL_NEEDS_FEEDBACK, gate)
+    assert reason in judgement.reason
+    assert backend.orders == []
+    (row,) = _rows(log)
+    assert row["target"]["gate"] == gate
+
+
+@pytest.mark.parametrize("cite", ["x.py:1", "signals.py:3", "telemetry/signals.py:3-9"])
+def test_an_anchored_finding_reaches_the_judge(tmp_path: Path, cite: str) -> None:
+    """A file is cited by its full path, part of it, or its name."""
+    report = (
+        "### F1: Anchored\n\n**Evidence:**\n- Feedback C5: overstated.\n"
+        f"- `{cite}`: the value.\n\n**Target:** `x.py`\n"
+    )
+    root, log = _root(tmp_path, report)
+    backend = FakeJudge({"yes": 1.0, "no": 0.0})
+
+    (judgement,) = retro_judge.judge_report(root, log, backend)
+
+    assert (judgement.label, judgement.gate) == (retro_judge.LABEL_EVIDENCE_OK, "")
+    assert len(backend.orders) == 2
+
+
+def test_a_bold_target_field_is_still_person_only() -> None:
+    body = "**Proposed diff (hook, approval needed):**\n1. TI: `.claude/hooks/cap.py`.\n"
+    assert retro_judge.Finding("F2", "t", body).person_only()
+
+
+def test_a_gated_label_is_not_counted_as_the_judge_agreeing(tmp_path: Path) -> None:
+    root, log = _root(tmp_path, "### F1: Thin\n- Evidence: a feeling.\n- Target: `x.py`\n")
+    log.write_text(_decision("F1", "rejected"))
+    retro_judge.replay(root, log, FakeJudge({}))
+
+    assert retro_judge.agreement(_rows(log))["compared"] == 0

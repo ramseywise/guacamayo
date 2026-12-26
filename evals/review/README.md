@@ -35,10 +35,13 @@ running it does not disturb `check` for the other arms.
 
 Each arm ran all 39 cases three times. The judge row is the first panel run only, judged at 0.3.
 
-- **The panel still has not beaten the single prompt.** Per run it caught 27.7 of 28 defects against 26.7, a
-  difference of three catches in 84 (4 defects only the panel caught, 1 only the single prompt caught, exact
-  McNemar p = 0.38: no difference shown). It costs 10 times as much ($0.143 against $0.014 a case), takes 3.5 times
-  as long, and raises 46 false alarms a run on the 11 clean cases against 8.
+- **The panel still has not beaten the single prompt.** A row (one case, one run) is usable when every reviewer
+  answered; the panel lost 6 of its 117 rows to a failed dimension call and the single prompt lost none. On the 81
+  defect runs where both arms have a usable row the panel caught 80 and the single prompt 77 (4 only the panel
+  caught, 1 only the single prompt caught, exact McNemar p = 0.38: no difference shown). Over all rows it is 83 of
+  84 against 80 of 84, with the same p. It costs 10 times as much ($0.143 against $0.014 a case) and takes 3.5 times
+  as long. On clean cases it flagged 26 of 30 usable runs (87%; 29 of 33 over all rows) against 18 of 33 (55%),
+  and raised 124 false alarms in those 30 runs (138 in all 33) against 25 in 33.
 - **The panel is steadier.** It caught 27 of 28 defects in every run; the single prompt caught 25 in every run
   and three only sometimes. No defect was missed by either arm in all three runs. Three runs of the single
   prompt together catch all 28 for $0.041 a case, under a third of one panel run.
@@ -58,14 +61,18 @@ Each arm ran all 39 cases three times. The judge row is the first panel run only
   `silent-failure` raise the most false alarms (30, 27, 23). `silent-failure` caught 8 of the 18 runs of its own
   planted defects; other dimensions caught the rest. `runtime`, `leakage`, `safeguards` and `contracts` ran on
   3 cases or fewer each, which is too few to judge them.
-- **Seven panel dimension calls failed** out of 966; a failed call's cost is not recorded.
+- **Seven panel dimension calls failed** out of 966, in 6 rows. These rows were written before the eval counted
+  queries with no reported cost (`queries_unpriced`, #211) and hold no token counts. None has fewer queries than
+  reviewers and none has a zero cost, but a single query with no cost among several could not be seen. From 2026-12-26 a row records both, and the table marks an arm's cost "at least"
+  when a query was unpriced.
+- **The other bullets and the tables without "usable" in them count every row**, including those with a failed call.
 
 What this does not show: the cases that were run are small and synthetic with one defect each, so nothing here
 tests a large diff, where separate dimensions are meant to help. The eight large cases are there to test that;
 their one run so far is below. No dimension has been cut; that decision is open.
 
-`uv run python -m review.evals check` fails if a reviewer prompt changes without a new run, or if the table below
-is not what the committed results give. `tests/review/test_evals.py` runs it.
+`uv run python -m review.evals check` fails if a reviewer prompt or a case changes without a new run, or if the
+table below is not what the committed results give. `tests/review/test_evals.py` runs it.
 
 <!-- results:start (written by `review.evals report --write-readme`) -->
 | Arm | Defects caught | Caught as blocker/important | Clean cases flagged | False alarms | Unmatched | Errors | Cost/case | Time/case |
@@ -75,6 +82,12 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 | panel (haiku, 3 runs combined) | 28/28 (100%) | 28/28 (100%) | 11/11 (100%) | 138 | 355 | 7 | $0.428 | 72s |
 | baseline (haiku, per run, 3 runs) | 80/84 (95%) | 80/84 (95%) | 18/33 (55%) | 25 | 56 | 0 | $0.014 | 16s |
 | baseline (haiku, 3 runs combined) | 28/28 (100%) | 28/28 (100%) | 8/11 (73%) | 25 | 56 | 0 | $0.041 | 20s |
+
+| Arm | Usable runs | Rows lost | Caught as blocker/important, usable rows | Clean cases flagged, usable rows |
+|---|---|---|---|---|
+| panel+judge (haiku, 1 run) | usable 38/39 | 1 | 27/28 (96%) | 3/10 (30%) |
+| panel (haiku, per run, 3 runs) | usable 111/117 | 6 | 80/81 (99%) | 26/30 (87%) |
+| baseline (haiku, per run, 3 runs) | usable 117/117 | 0 | 80/84 (95%) | 18/33 (55%) |
 
 | Arm | Precision of blocker/important findings | Severity as labelled | Fix right | Fix wrong | No fix stated |
 |---|---|---|---|---|---|
@@ -91,8 +104,11 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 | Arm A | Arm B | Defects both ran | Both caught | Only A caught | Only B caught | Neither | Exact McNemar p |
 |---|---|---|---|---|---|---|---|
 | panel+judge (haiku) | panel (haiku) | 28 | 27 | 0 | 0 | 1 | 1.00 |
+| panel+judge (haiku), usable rows | panel (haiku), usable rows | 28 | 27 | 0 | 0 | 1 | 1.00 |
 | panel+judge (haiku) | baseline (haiku) | 28 | 25 | 2 | 1 | 0 | 1.00 |
+| panel+judge (haiku), usable rows | baseline (haiku), usable rows | 28 | 25 | 2 | 1 | 0 | 1.00 |
 | panel (haiku) | baseline (haiku) | 84 | 79 | 4 | 1 | 0 | 0.38 |
+| panel (haiku), usable rows | baseline (haiku), usable rows | 81 | 76 | 4 | 1 | 0 | 0.38 |
 
 | Arm | Full runs | Caught as blocker/important, per run | Clean cases flagged, per run | False alarms, per run | Caught in every run | In some runs | In none |
 |---|---|---|---|---|---|---|---|
@@ -167,6 +183,8 @@ is not what the committed results give. `tests/review/test_evals.py` runs it.
 
 How to read the tables:
 
+- "usable x/y" is the rows of an arm where every reviewer answered, out of all its rows. A failed reviewer can
+  neither catch nor raise a false alarm, so compare the arms on the usable columns when rows were lost.
 - "Caught" counts a planted defect as found when a finding names the right file and lines in words the label
   expects. "Flagged" means at least one blocker or important finding on a clean case; "false alarms" counts
   those findings.
@@ -227,7 +245,9 @@ panel's clean twins were run a little later the same day, on the same panel prom
   ("this branch has no test"). The 16 have not been read one by one, so some may describe a real weakness in a
   twin and not a false alarm.
 - **Four panel dimension calls failed on the clean twins** (three hit the 30-turn limit, one could not
-  produce valid output), so 16 undercounts what a complete panel run would raise.
+  produce valid output), so 16 undercounts what a complete panel run would raise. They fell in three of the four
+  twins: the panel has usable 5/8 rows here (1 of 4 twins, which it flagged, with 10 of the 16), the single prompt
+  usable 8/8. No defect case lost a row, so 13 of 16 against 11 of 16 is the same on usable rows.
 - **The single prompt's two false alarms on clean twins are nits** (an error message that says 500 when the
   count may be higher; an uncaught `PermissionError` on a stat call). A third finding, on whitespace in a
   branch name, was rated a suggestion and is not counted.
@@ -339,6 +359,25 @@ The one miss at every threshold is the scoring miss on `latest-run-by-file-order
   680 short calls and added roughly 80 seconds per case at 6 workers.
 - One run, one judge model. Jev and the OpenAI Decisions API were not compared: there is no key for either.
 
+## Real pull-request revisions (not run yet)
+
+`cases-prs/` holds revisions from this repo's own pull requests: the files the revision changed, plus
+`change.diff` against its merge base. There is no planted defect. Each `case.toml` has a `label` and the
+`evidence` for it:
+
+- `accepted`: merged as it stood (4 cases: #97, #123, #148, #175, each a single-commit pull request).
+- `changed`: further work was added in the same pull request before the merge (2 cases: #54, #112).
+- `declined`: closed for what the code did (none found: the closed pull requests were a very large one and one
+  whose content was already on the main branch).
+
+The labels are weak. No pull request here has a recorded review, so "accepted" means nobody asked for a change,
+not that the diff is free of defects, and "changed" is the author's own follow-up. Six cases are far short of the
+20 to 30 wanted. `load_pr_cases` refuses a pull request whose number, or an issue it closes, is cited by a `real:`
+case. `uv run python -m review.pr_cases --help` builds one.
+
+A run of these is reported as its own table: per label and arm, the number of cases and the share of runs with at
+least one blocker or important finding.
+
 ## Running it
 
 ```sh
@@ -348,11 +387,17 @@ uv run python -m review.evals run --arm baseline --repeats 3 --max-usd 4 --resul
 uv run python -m review.evals run --arm panel --repeats 3 --max-usd 22 --results $R
 uv run python -m review.evals run --arm panel --case cron-exit-clean --max-usd 0.5   # one case, to results.jsonl
 uv run python -m review.evals run --arm panel-core --repeats 3 --max-usd 10 --results $R   # the four-dimension panel
+uv run python -m review.evals run --prs --arm panel --repeats 3 --max-usd 10 --results $R        # real revisions
 uv run python -m review.evals judge --results $R --out evals/review/results-2026-12-24-judged.jsonl --threshold 0.3
 uv run python -m review.evals report --write-readme                   # no model calls; rewrites the table above
 uv run python -m review.evals baseline                                 # no model calls; rewrites baseline.json
 uv run python -m review.evals sweep --results $R --judged evals/review/results-2026-12-24-judged.jsonl
 ```
+
+Each row stores `case_version`, a hash of the case's files, its labels and the matching rule. After any of those
+change, `check` fails on the old rows and `run` runs the case again; the new row replaces the old one in every
+report. The rows of 2026-12-24 were given their `case_version` on 2026-12-26 without a new run: git history shows
+no case file changed after it was added. The older results files have none; `check` does not read them.
 
 `check` fails when a reviewer prompt on disk is not the one the committed results were run with, or when the
 table above is not what those results give. So a prompt change needs a new results file: run both arms into a

@@ -29,6 +29,7 @@ from telemetry.factstore import (
     read_all,
 )
 from telemetry.gitstore import read_git_activity, read_prs
+from telemetry.pricing import COVERAGE_NONE, COVERAGE_PARTIAL, COVERAGE_PRICED
 
 
 def _cost_efficiency_panel(rows: list[dict[str, Any]], store: Path, cutoff: str | None) -> str:
@@ -48,6 +49,13 @@ def _cost_efficiency_panel(rows: list[dict[str, Any]], store: Path, cutoff: str 
     total_cost = sum(float(r.get("cost_units") or 0) for r in rows)
     dates = {str(r["date"]) for r in rows}
     turns_total = sum(int(r.get("human_turns") or 0) for r in rows)
+    # USD (#211): priced at parse time from per-model token buckets and librarian's price
+    # table. Only fully priced sessions are summed; a session with a model the table does
+    # not list is counted as unpriced, and one parsed before 2026-12-26 has no buckets.
+    priced = [r for r in rows if r.get("cost_coverage") == COVERAGE_PRICED]
+    unpriced = sum(1 for r in rows if r.get("cost_coverage") in (COVERAGE_PARTIAL, COVERAGE_NONE))
+    unbucketed = n - len(priced) - unpriced
+    total_usd = sum(float(r.get("cost_usd") or 0) for r in priced)
 
     headline = "".join(
         [
@@ -55,6 +63,12 @@ def _cost_efficiency_panel(rows: list[dict[str, Any]], store: Path, cutoff: str 
                 "Total cost units",
                 f"{total_cost / 1e9:,.2f}B",
                 "usage_cost_units",
+                "accent-left",
+            ),
+            _kpi(
+                "USD, priced sessions",
+                f"${total_usd:,.2f}",
+                f"{len(priced):,} priced · {unpriced:,} unpriced · {unbucketed:,} in units only",
                 "accent-left",
             ),
             _kpi("Sessions", f"{n:,}", f"{len(dates)} active days", "accent-teal"),

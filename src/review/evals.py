@@ -20,8 +20,14 @@ Run it with::
     uv run python -m review.evals baseline   # accept the current scores as the ones to hold
 
 Runs are appended to one JSONL file and skipped when already there, so an interrupted run
-resumes. A run stops starting new cases once it has spent ``--max-usd``. Scoring happens at report time from the stored findings: changing a label or the
-matching rule needs no new model calls.
+resumes. A run stops starting new cases once it has spent ``--max-usd``. Scoring happens at
+report time from the stored findings. Each row also stores ``case_version``, a hash of the
+case's files, labels and the matching rule: after any of those changes the old rows are
+stale, ``check`` fails on them and ``run`` runs the case again.
+
+Cases under ``cases-prs/`` are real revisions from this repo's pull requests, labelled
+``accepted``, ``changed`` or ``declined``. They have no planted defect; the report gives the
+share of runs flagged at the block threshold for each label. Run them with ``run --prs``.
 
 What the numbers do not say: a finding on a defect case that matches no label is counted as
 "unmatched", not as false. It may be a real problem nobody labelled. False positives are
@@ -31,9 +37,11 @@ measured only on the clean cases, which were written to have nothing worth block
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import datetime
 import hashlib
+import inspect
 import itertools
 import json
 import re
@@ -41,6 +49,7 @@ import shutil
 import statistics
 import sys
 import tempfile
+import textwrap
 import time
 import tomllib
 from collections import defaultdict
@@ -51,6 +60,7 @@ from pathlib import Path
 from review.driver import (
     DriverConfig,
     ScanError,
+    ScanUsage,
     query_findings,
     run_review,
     sdk_scan,
@@ -68,6 +78,10 @@ from telemetry.judge import THRESHOLD, Judge, JudgeError, Question, default_judg
 
 EVAL_DIR = Path(__file__).resolve().parents[2] / "evals" / "review"
 CASES_DIR = EVAL_DIR / "cases"
+PR_CASES_DIR = EVAL_DIR / "cases-prs"
+PR_LABELS = ("accepted", "changed", "declined")
+# Left behind by running a fixture's own tests; not part of a case.
+_CACHE_DIRS = {"__pycache__", ".pytest_cache", ".ruff_cache"}
 RESULTS_PATH = EVAL_DIR / "results.jsonl"
 README_PATH = EVAL_DIR / "README.md"
 # The runs the README's results table is built from. `check` fails when a prompt has changed
@@ -148,15 +162,24 @@ class Label:
 @dataclass
 class Case:
     id: str
-    kind: str  # "defect" | "clean"
+    kind: str  # "defect" | "clean" | "pr"
     root: Path
     files: list[str]
     labels: list[Label] = field(default_factory=list)
     batch: str = FIRST_BATCH
+    pr_label: str | None = None  # one of PR_LABELS, for kind "pr"
 
     @property
     def defects(self) -> set[int]:
         return {label.defect for label in self.labels}
+
+
+def _case_files(root: Path) -> list[str]:
+    return sorted(
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if p.is_file() and not _CACHE_DIRS & set(p.relative_to(root).parts)
+    )
 
 
 def load_case(case_dir: Path) -> Case:
@@ -167,7 +190,7 @@ def load_case(case_dir: Path) -> Case:
     """
     spec = tomllib.loads((case_dir / "case.toml").read_text())
     root = case_dir / "files"
-    files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    files = _case_files(root)
     labels: list[Label] = []
     for index, raw in enumerate(spec.get("labels", [])):
         lines = (root / raw["file"]).read_text().splitlines()
@@ -203,6 +226,79 @@ def load_case(case_dir: Path) -> Case:
 
 def load_cases(cases_dir: Path = CASES_DIR) -> list[Case]:
     return [load_case(d) for d in sorted(cases_dir.iterdir()) if (d / "case.toml").exists()]
+
+
+def cited_numbers(cases_dir: Path = CASES_DIR) -> set[int]:
+    """Every `#N` named by a `real:` origin. Issues and pull requests share the numbering."""
+    cited: set[int] = set()
+    for spec_path in cases_dir.glob("*/case.toml"):
+        origin = str(tomllib.loads(spec_path.read_text()).get("origin", ""))
+        if origin.startswith("real:"):
+            cited.update(int(n) for n in re.findall(r"#(\d+)", origin))
+    return cited
+
+
+def load_pr_cases(pr_dir: Path = PR_CASES_DIR, cases_dir: Path = CASES_DIR) -> list[Case]:
+    """Load the real-revision cases, refusing any PR a `real:` case was built from.
+
+    A PR is refused when its number, or an issue it closes, is cited: a reviewer prompt
+    tuned on that case would be scored on the same code again.
+    """
+    cited = cited_numbers(cases_dir)
+    cases: list[Case] = []
+    for case_dir in sorted(pr_dir.glob("*")):
+        if not (case_dir / "case.toml").exists():
+            continue
+        spec = tomllib.loads((case_dir / "case.toml").read_text())
+        if spec["label"] not in PR_LABELS:
+            raise ValueError(f"{case_dir.name}: unknown label {spec['label']!r}")
+        overlap = cited & {spec["pr"], *spec.get("closes", [])}
+        if overlap:
+            numbers = ", ".join(f"#{n}" for n in sorted(overlap))
+            raise ValueError(f"{case_dir.name}: {numbers} is already cited by a real: case")
+        root = case_dir / "files"
+        cases.append(Case(case_dir.name, "pr", root, _case_files(root), pr_label=spec["label"]))
+    return cases
+
+
+def load_all_cases() -> list[Case]:
+    return load_cases() + load_pr_cases()
+
+
+_PATTERN_FIELDS = {"keywords", "fix", "wrong_fix"}
+
+
+def _matching_rule() -> str:
+    """The code that decides whether a finding matches a label, without docstrings or comments."""
+    parts = [str(LINE_TOLERANCE)]
+    for function in (_finding_text, matches):
+        node = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
+        if ast.get_docstring(node) is not None:
+            node.body = node.body[1:]
+        parts.append(ast.unparse(node))
+    return "\n".join(parts)
+
+
+def case_version(case: Case) -> str:
+    """Short hash of a case's files, its labels and the matching rule. Stored on each row."""
+    spec = {
+        "kind": case.kind,
+        "pr_label": case.pr_label,
+        "labels": [
+            {
+                name: [p.pattern for p in value] if name in _PATTERN_FIELDS else value
+                for name, value in vars(label).items()
+            }
+            for label in case.labels
+        ],
+    }
+    digest = hashlib.sha256(_matching_rule().encode())
+    digest.update(json.dumps(spec, sort_keys=True).encode())
+    for name in case.files:
+        path = case.root / name
+        content = path.read_bytes() if path.is_file() else b""
+        digest.update(f"{name}\0{hashlib.sha256(content).hexdigest()}\n".encode())
+    return digest.hexdigest()[:12]
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +476,15 @@ def prompt_version(arm: str) -> str:
     return digest.hexdigest()[:12]
 
 
+_TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+
+
+def _token_total(usage: list[ScanUsage], key: str) -> int | None:
+    """Sum of the queries that reported it, or None when none did."""
+    counts = [n for u in usage if (n := getattr(u, key)) is not None]
+    return sum(counts) if counts else None
+
+
 def run_one(case: Case, arm: str, repeat: int, model: str) -> dict:
     """Run one arm on one case, in a temp copy that gives away neither the case id nor labels."""
     with tempfile.TemporaryDirectory(prefix="review-") as tmp:
@@ -396,10 +501,13 @@ def run_one(case: Case, arm: str, repeat: int, model: str) -> dict:
             "repeat": repeat,
             "model": model,
             "prompt_version": prompt_version(arm),
+            "case_version": case_version(case),
             "started": started.isoformat(timespec="seconds"),
             "seconds": round(elapsed, 1),
             "cost_usd": sum(u.cost_usd or 0.0 for u in config.usage),
             "queries": len(config.usage),
+            "queries_unpriced": sum(u.unpriced for u in config.usage),
+            **{key: _token_total(config.usage, key) for key in _TOKEN_KEYS},
             **outcome,
         }
         # Absolute temp paths are noise in a committed file.
@@ -407,9 +515,15 @@ def run_one(case: Case, arm: str, repeat: int, model: str) -> dict:
 
 
 def read_rows(path: Path) -> list[dict]:
+    """The stored rows. A case run again replaces its earlier row for the same arm and run."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return list({(r["case"], r["arm"], r["repeat"], r["model"]): r for r in rows}.values())
+
+
+def _run_key(row: dict, arm: str) -> tuple:
+    return (row["case"], arm, row["repeat"], row["model"], row.get("case_version"))
 
 
 def run(
@@ -426,12 +540,13 @@ def run(
     No case starts once `max_usd` is spent. Cases already running finish, so the total can
     go over by up to `workers` cases.
     """
-    have = {(r["case"], r["arm"], r["repeat"], r["model"]) for r in read_rows(path)}
+    have = {_run_key(r, r["arm"]) for r in read_rows(path)}
+    versions = {case.id: case_version(case) for case in cases}
     todo = [
         (case, n)
         for n in range(1, repeats + 1)
         for case in cases
-        if (case.id, arm, n, model) not in have
+        if (case.id, arm, n, model, versions[case.id]) not in have
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
@@ -546,13 +661,16 @@ def judge_stored(
 ) -> list[dict]:
     """Judge every stored row of `source` not yet in `out`, appending each as it finishes."""
     index = {c.id: c for c in cases}
-    have = {(r["case"], r["arm"], r["repeat"], r["model"]) for r in read_rows(out)}
+    have = {_run_key(r, r["arm"]) for r in read_rows(out)}
+    versions = {c.id: case_version(c) for c in cases}
+    # A row measured on an older version of its case is not judged against the new files.
     todo = [
         r
         for r in read_rows(source)
         if r["case"] in index
         and not r["arm"].endswith(JUDGE_ARM_SUFFIX)
-        and (r["case"], r["arm"] + JUDGE_ARM_SUFFIX, r["repeat"], r["model"]) not in have
+        and r.get("case_version", versions[r["case"]]) == versions[r["case"]]
+        and _run_key(r, r["arm"] + JUDGE_ARM_SUFFIX) not in have
     ]
     backend = backend or default_judge()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -624,15 +742,24 @@ def summarise(cases: dict[str, Case], rows: list[dict]) -> dict:
     unmatched = matched = 0
     severity_labelled = severity_agreed = 0
     fixes = {"right": 0, "wrong": 0, "none": 0}
+    # The same counts over rows where every reviewer answered.
+    usable = dict.fromkeys(("runs", "defects", "caught", "clean_runs", "clean_flagged"), 0)
     for row in rows:
         case = cases[row["case"]]
+        complete = not row["errors"]
+        usable["runs"] += complete
         findings = [f for f in row["findings"] if impact(f) != "question"]
         actionable = [f for f in findings if impact(f) in ACTIONABLE]
         if case.kind == "clean":
             clean_runs += 1
             clean_flagged += bool(actionable)
             clean_actionable += len(actionable)
+            usable["clean_runs"] += complete
+            usable["clean_flagged"] += complete and bool(actionable)
             continue
+        if complete:
+            usable["defects"] += len(case.defects)
+            usable["caught"] += len(caught(case, actionable))
         total += len(case.defects)
         hit += len(caught(case, findings))
         hit_actionable += len(caught(case, actionable))
@@ -664,6 +791,13 @@ def summarise(cases: dict[str, Case], rows: list[dict]) -> dict:
         "fix_wrong": fixes["wrong"],
         "fix_none": fixes["none"],
         "errors": sum(len(r["errors"]) for r in rows),
+        "usable": usable["runs"],
+        "usable_defects": usable["defects"],
+        "usable_caught": usable["caught"],
+        "usable_clean_runs": usable["clean_runs"],
+        "usable_clean_flagged": usable["clean_flagged"],
+        # Rows from before 2026-12-26 do not say, and count as none.
+        "unpriced_queries": sum(r.get("queries_unpriced", 0) for r in rows),
         "cost_per_case": sum(r["cost_usd"] for r in rows) / n if n else 0.0,
         "seconds_per_case": sum(r["seconds"] for r in rows) / n if n else 0.0,
     }
@@ -680,6 +814,7 @@ def union_rows(rows: list[dict]) -> list[dict]:
             "findings": [f for r in group for f in r["findings"]],
             "errors": [e for r in group for e in r["errors"]],
             "cost_usd": sum(r["cost_usd"] for r in group),
+            "queries_unpriced": sum(r.get("queries_unpriced", 0) for r in group),
             "seconds": max(r["seconds"] for r in group),
         }
         for group in grouped.values()
@@ -763,12 +898,15 @@ def by_dimension(cases: dict[str, Case], rows: list[dict]) -> dict[str, dict]:
 
 
 def _arm_row(name: str, s: dict) -> str:
+    # A cost that leaves queries out is a floor, not the cost.
+    unpriced = s["unpriced_queries"]
+    flag = f" (at least; {unpriced} unpriced queries)" if unpriced else ""
     return (
         f"| {name} | {_pct(s['caught'], s['defects'])} "
         f"| {_pct(s['caught_actionable'], s['defects'])} "
         f"| {_pct(s['clean_flagged'], s['clean_runs'])} | {s['clean_actionable']} "
         f"| {s['unmatched_actionable']} | {s['errors']} "
-        f"| ${s['cost_per_case']:.3f} | {s['seconds_per_case']:.0f}s |"
+        f"| ${s['cost_per_case']:.3f}{flag} | {s['seconds_per_case']:.0f}s |"
     )
 
 
@@ -797,6 +935,55 @@ def _arms_table(index: dict[str, Case], rows: list[dict], arms: list[tuple[str, 
 def _arm_name(arm: str, model: str, repeats: int) -> str:
     per_run = "1 run" if repeats == 1 else f"per run, {repeats} runs"
     return f"{arm} ({model}, {per_run})"
+
+
+def _usable_table(
+    index: dict[str, Case], rows: list[dict], arms: list[tuple[str, str]]
+) -> list[str]:
+    """The two rates with rows that had a reviewer error left out, and how many that was."""
+    out = [
+        "",
+        (
+            "| Arm | Usable runs | Rows lost | Caught as blocker/important, usable rows "
+            "| Clean cases flagged, usable rows |"
+        ),
+        "|---|---|---|---|---|",
+    ]
+    for arm, model in arms:
+        mine = _of_arm(rows, arm, model)
+        s = summarise(index, mine)
+        out.append(
+            f"| {_arm_name(arm, model, len({r['repeat'] for r in mine}))} "
+            f"| usable {s['usable']}/{s['runs']} | {s['runs'] - s['usable']} "
+            f"| {_pct(s['usable_caught'], s['usable_defects'])} "
+            f"| {_pct(s['usable_clean_flagged'], s['usable_clean_runs'])} |"
+        )
+    return out
+
+
+def _pr_table(index: dict[str, Case], rows: list[dict]) -> list[str]:
+    """Per outcome of a real revision and arm: the share of runs that would have blocked it."""
+    if not rows:
+        return []
+    out = [
+        "",
+        (
+            "| PR outcome | Arm | Cases | Flagged at the block threshold, all runs "
+            "| Flagged, usable runs |"
+        ),
+        "|---|---|---|---|---|",
+    ]
+    for label in PR_LABELS:
+        labelled = [r for r in rows if index[r["case"]].pr_label == label]
+        for arm, model in sorted({(r["arm"], r["model"]) for r in labelled}, reverse=True):
+            mine = _of_arm(labelled, arm, model)
+            flagged = [any(impact(f) in ACTIONABLE for f in r["findings"]) for r in mine]
+            usable = [hit for hit, r in zip(flagged, mine, strict=True) if not r["errors"]]
+            out.append(
+                f"| {label} | {arm} ({model}) | {len({r['case'] for r in mine})} "
+                f"| {_pct(sum(flagged), len(flagged))} | {_pct(sum(usable), len(usable))} |"
+            )
+    return out
 
 
 def _precision(s: dict) -> str:
@@ -920,13 +1107,21 @@ def _paired_table(
         "|---|---|---|---|---|---|---|---|",
     ]
     for (arm_a, model_a), (arm_b, model_b) in itertools.combinations(arms, 2):
-        r = paired(index, _of_arm(rows, arm_a, model_a), _of_arm(rows, arm_b, model_b))
-        if not r["pairs"]:
-            continue
-        out.append(
-            f"| {arm_a} ({model_a}) | {arm_b} ({model_b}) | {r['pairs']} | {r['both']} "
-            f"| {r['only_a']} | {r['only_b']} | {r['neither']} | {r['p']:.2f} |"
-        )
+        rows_a, rows_b = _of_arm(rows, arm_a, model_a), _of_arm(rows, arm_b, model_b)
+        complete_a = [r for r in rows_a if not r["errors"]]
+        complete_b = [r for r in rows_b if not r["errors"]]
+        compared = [("", rows_a, rows_b)]
+        if len(complete_a) < len(rows_a) or len(complete_b) < len(rows_b):
+            compared.append((", usable rows", complete_a, complete_b))
+        for note, side_a, side_b in compared:
+            r = paired(index, side_a, side_b)
+            if not r["pairs"]:
+                continue
+            out.append(
+                f"| {arm_a} ({model_a}){note} | {arm_b} ({model_b}){note} | {r['pairs']} "
+                f"| {r['both']} | {r['only_a']} | {r['only_b']} | {r['neither']} "
+                f"| {r['p']:.2f} |"
+            )
     return out if len(out) > 3 else []
 
 
@@ -1021,9 +1216,14 @@ def render_report(cases: list[Case], rows: list[dict]) -> str:
     """Render the results as markdown, one table per question."""
     index = {c.id: c for c in cases}
     rows = [r for r in rows if r["case"] in index]
+    # Real revisions have no planted defect, so they stay out of every other table.
+    revisions = [r for r in rows if index[r["case"]].kind == "pr"]
+    rows = [r for r in rows if index[r["case"]].kind != "pr"]
+    cases = [c for c in cases if c.kind != "pr"]
     arms = sorted({(r["arm"], r["model"]) for r in rows}, reverse=True)
     out = (
         _arms_table(index, rows, arms)
+        + _usable_table(index, rows, arms)
         + _quality_table(index, rows, arms)
         + _interval_table(index, rows, arms)
         + _paired_table(index, rows, arms)
@@ -1031,6 +1231,7 @@ def render_report(cases: list[Case], rows: list[dict]) -> str:
         + _batch_table(cases, index, rows, arms)
         + _dimension_table(index, rows)
         + _case_table(cases, rows, arms)
+        + _pr_table(index, revisions)
     )
     return "\n".join(out) + "\n"
 
@@ -1055,7 +1256,7 @@ def write_readme_table(report: str, path: Path = README_PATH) -> None:
 def scores(cases: list[Case], rows: list[dict]) -> dict[str, dict[str, int]]:
     """Per arm and model, the counts behind the two gated rates."""
     index = {c.id: c for c in cases}
-    rows = [r for r in rows if r["case"] in index]
+    rows = [r for r in rows if r["case"] in index and index[r["case"]].kind != "pr"]
     out: dict[str, dict[str, int]] = {}
     for arm, model in sorted({(r["arm"], r["model"]) for r in rows}):
         s = summarise(index, _of_arm(rows, arm, model))
@@ -1123,7 +1324,7 @@ def check(
     must be the hash of the prompts on disk, and the README's table must be what `report`
     prints from those rows. A new run may not score worse than the committed baseline by
     more than the baseline's own interval, unless the baseline is rewritten in the same
-    change (`gate`).
+    change (`gate`). Every row must also carry the `case_version` of its case on disk.
     """
     rows = [row for path in results for row in read_rows(path)]
     if not rows:
@@ -1140,6 +1341,7 @@ def check(
                 f"{arm}: results were measured with prompts {was}; the prompts on disk are "
                 f"{current}. Run the eval again and commit the rows."
             )
+    problems += _stale_cases(cases, rows)
     if readme_table(readme.read_text()) != render_report(cases, rows).strip():
         problems.append(
             f"{readme.name}: the results table does not match the committed rows. "
@@ -1149,6 +1351,28 @@ def check(
         problems.append(f"{baseline.name} is missing. Run `review.evals baseline`.")
     else:
         problems += gate(json.loads(baseline.read_text())["arms"], scores(cases, rows))
+    return problems
+
+
+def _stale_cases(cases: list[Case], rows: list[dict]) -> list[str]:
+    """Rows measured on another version of their case, and rows that do not say which."""
+    versions = {c.id: case_version(c) for c in cases}
+    known = [r for r in rows if r["case"] in versions]
+    problems = []
+    changed = sorted(
+        {r["case"] for r in known if r.get("case_version") not in (None, versions[r["case"]])}
+    )
+    if changed:
+        problems.append(
+            f"stale rows: {', '.join(changed)} changed since it was run (files, labels or "
+            "matching rule). Run the eval again; it reruns these."
+        )
+    legacy = sorted({r["case"] for r in known if "case_version" not in r})
+    if legacy:
+        problems.append(
+            f"legacy rows: {len(legacy)} cases have rows with no case_version "
+            f"(first: {legacy[0]}), so a later edit cannot be seen. Run the eval again."
+        )
     return problems
 
 
@@ -1177,6 +1401,7 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--workers", type=int, default=2)
     run_p.add_argument("--max-usd", type=float, default=DEFAULT_MAX_USD)
     run_p.add_argument("--case", action="append", help="only this case id; repeatable")
+    run_p.add_argument("--prs", action="store_true", help="run the real-PR cases instead")
     rep_p = sub.add_parser("report", help="score stored runs (no model calls)")
     rep_p.add_argument("--with", dest="extra", type=Path, action="append", default=[])
     rep_p.add_argument(
@@ -1199,7 +1424,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--results", type=Path, default=RESULTS_PATH)
     args = parser.parse_args(argv)
 
-    cases = load_cases()
+    cases = load_all_cases()
     if args.command in ("check", "baseline"):
         return _check_or_baseline(args.command, cases)
     if args.command == "report":
@@ -1217,6 +1442,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "judge":
         judge_stored(cases, args.results, args.out, args.workers, threshold=args.threshold)
         return 0
+    cases = [c for c in cases if (c.kind == "pr") == args.prs]
     if args.case:
         unknown = set(args.case) - {c.id for c in cases}
         if unknown:

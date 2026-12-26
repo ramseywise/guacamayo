@@ -62,6 +62,11 @@ PR_COLUMNS: dict[str, type] = {
     # JSON list of "repo#number", from GitHub's `closingIssuesReferences`. "[]" means the PR
     # closes no issue; NULL means the row was collected before 2026-12-26 and nobody asked.
     "closes": str,
+    # CI result of the PR's last commit, from GitHub's `statusCheckRollup`: "pass" (every
+    # check ended success, neutral or skipped), "fail" (any check failed, errored, timed out
+    # or was cancelled), "pending", or "none" (the PR ran no checks). NULL means collected
+    # before 2026-12-26. Read by `check_grade.py` to grade a session `externally_verified`.
+    "checks": str,
 }
 
 # Issues carry the *workflow label*, which is the board's view of where a work item
@@ -232,6 +237,31 @@ def _closes(pr: dict[str, Any]) -> str | None:
     return json.dumps([ref for r in refs if (ref := issue_ref(r))])
 
 
+_CHECK_PASS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+_CHECK_FAIL = frozenset(
+    {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+)
+
+
+def _checks(pr: dict[str, Any]) -> str | None:
+    """The `checks` value of one PR; None when `gh` did not return the field.
+
+    A rollup entry is either a check run (`status` + `conclusion`) or a commit status
+    (`state`); both are read through the same two sets.
+    """
+    rollup = pr.get("statusCheckRollup")
+    if rollup is None:
+        return None
+    if not rollup:
+        return "none"
+    results = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup]
+    if any(r in _CHECK_FAIL for r in results):
+        return "fail"
+    if all(r in _CHECK_PASS for r in results):
+        return "pass"
+    return "pending"
+
+
 def collect_prs(repo_name: str, owner: str | None = None) -> list[dict[str, Any]]:
     """PR facts via `gh`. Returns [] when gh is absent or the repo has no remote."""
     if not shutil.which("gh"):
@@ -251,7 +281,7 @@ def collect_prs(repo_name: str, owner: str | None = None) -> list[dict[str, Any]
             "--json",
             (
                 "number,state,createdAt,closedAt,additions,deletions,author,title,body,"
-                "headRefName,closingIssuesReferences"
+                "headRefName,closingIssuesReferences,statusCheckRollup"
             ),
         ],
         Path.cwd(),
@@ -293,6 +323,7 @@ def collect_prs(repo_name: str, owner: str | None = None) -> list[dict[str, Any]
                 "body": (pr.get("body") or "")[:2000],
                 "head_ref": pr.get("headRefName") or "",
                 "closes": _closes(pr),
+                "checks": _checks(pr),
             }
         )
     return rows

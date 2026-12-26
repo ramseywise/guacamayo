@@ -3,13 +3,14 @@
 import asyncio
 import json
 import re
+import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
 
-from review import evals, prompts
-from review.driver import DriverConfig, ScanError, query_findings
+from review import evals, pr_cases, prompts
+from review.driver import DriverConfig, ScanError, ScanUsage, query_findings
 from review.evals import Case, Label
 from telemetry.judge import Judge, JudgeError
 
@@ -39,6 +40,7 @@ def clean(tmp_path):
 def row(case, raw, dims=("correctness", "safety"), repeat=1, arm="panel"):
     return {
         "case": case.id, "arm": arm, "repeat": repeat, "model": "haiku", "seconds": 2.0,
+        "case_version": evals.case_version(case),
         "cost_usd": 0.5, "findings": raw, "raw": raw, "dimensions": list(dims), "errors": [],
     }  # fmt: skip
 
@@ -190,7 +192,7 @@ def test_query_records_cost_and_drains_the_stream(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("sent", "subtype", "cost"),
     [
-        ([], "sdk_error", []),
+        ([], "sdk_error", [None]),
         ([{"subtype": "error_max_turns"}], "error_max_turns", [0.25]),
         ([{}], "sdk_error", [0.25]),
     ],
@@ -659,3 +661,153 @@ def test_check_fails_when_the_results_score_below_the_committed_baseline(case, c
 def test_the_committed_results_match_the_prompts_and_the_readme():
     """The gate: a reviewer prompt may not change without a new run."""
     assert evals.check(evals.load_cases()) == []
+
+
+def test_a_label_edit_after_a_run_fails_check_and_reruns_the_case(tmp_path, monkeypatch):
+    case_dir = _case_dir(tmp_path, "")
+    case = evals.load_case(case_dir)
+    calls = []
+
+    def fake_run_one(case, arm, repeat, model):
+        calls.append(evals.case_version(case))
+        return {
+            **row(case, [], repeat=repeat, arm=arm),
+            "prompt_version": evals.prompt_version(arm),
+            "case_version": evals.case_version(case),
+        }
+
+    monkeypatch.setattr(evals, "run_one", fake_run_one)
+    results = tmp_path / "r.jsonl"
+    evals.run([case], "baseline", 1, "haiku", results, workers=1)
+    evals.run([case], "baseline", 1, "haiku", results, workers=1)
+    assert len(calls) == 1
+
+    spec = case_dir / "case.toml"
+    spec.write_text(spec.read_text().replace('["correctness"]', '["correctness", "safety"]'))
+    edited = evals.load_case(case_dir)
+
+    problems = evals._stale_cases([edited], evals.read_rows(results))
+    assert len(problems) == 1 and problems[0].startswith("stale rows: ")
+
+    evals.run([edited], "baseline", 1, "haiku", results, workers=1)
+    assert len(calls) == 2 and calls[0] != calls[1]
+    assert evals._stale_cases([edited], evals.read_rows(results)) == []
+
+
+def test_case_version_follows_the_files_and_the_matching_rule(tmp_path, monkeypatch):
+    case = evals.load_case(_case_dir(tmp_path, ""))
+    before = evals.case_version(case)
+    monkeypatch.setattr(evals, "LINE_TOLERANCE", evals.LINE_TOLERANCE + 1)
+    assert evals.case_version(case) != before
+    monkeypatch.undo()
+    path = case.root / case.files[0]
+    path.write_text(path.read_text() + "\n# changed\n")
+    assert evals.case_version(case) != before
+
+
+def test_a_row_with_no_case_version_is_reported_as_legacy(case):
+    legacy = row(case, [finding()])
+    del legacy["case_version"]
+    problems = evals._stale_cases([case], [legacy])
+    assert len(problems) == 1 and problems[0].startswith("legacy rows: ")
+
+
+def test_usable_rows_are_those_with_no_reviewer_error(case, clean):
+    rows = [
+        row(case, [finding()], repeat=1),
+        row(case, [], repeat=2),
+        {**row(case, [], repeat=3), "errors": ["safety: error_max_turns"]},
+    ]
+    s = evals.summarise({c.id: c for c in (case, clean)}, rows)
+    assert (s["runs"], s["usable"]) == (3, 2)
+    assert (s["caught"], s["defects"]) == (1, 3)
+    assert (s["usable_caught"], s["usable_defects"]) == (1, 2)
+    assert "usable 2/3" in evals.render_report([case, clean], rows)
+
+
+def test_one_unreported_cost_is_counted_and_flags_the_arm(case, monkeypatch):
+    def fake_review(config):
+        config.usage.append(ScanUsage("safety", 0.5, 1, 1, input_tokens=10, output_tokens=2))
+        config.usage.append(ScanUsage("testing", None, 1, 1, unpriced=True))
+        return {"raw": [], "findings": [], "errors": []}
+
+    case.root.joinpath("src").mkdir()
+    monkeypatch.setitem(evals._ARMS, "baseline", fake_review)
+    result = evals.run_one(case, "baseline", 1, "haiku")
+
+    assert result["queries_unpriced"] == 1
+    assert result["cost_usd"] == 0.5
+    assert (result["input_tokens"], result["output_tokens"]) == (10, 2)
+    assert result["cache_read_tokens"] is None
+    assert "1 unpriced queries" in evals.render_report([case], [result])
+
+
+def _pr_case(root, name="pr-7", pr=7, closes="[]", label="accepted"):
+    case_dir = root / name
+    (case_dir / "files").mkdir(parents=True)
+    (case_dir / "files" / "a.py").write_text("x = 1\n")
+    (case_dir / "case.toml").write_text(f'label = "{label}"\npr = {pr}\ncloses = {closes}\n')
+    return case_dir
+
+
+@pytest.mark.parametrize(("pr", "closes"), [(149, "[]"), (7, "[149]")])
+def test_a_pr_already_cited_by_a_real_case_is_refused(tmp_path, pr, closes):
+    cases_dir = tmp_path / "cases"
+    (cases_dir / "one").mkdir(parents=True)
+    (cases_dir / "one" / "case.toml").write_text('origin = "real: the bug fixed in #149"\n')
+    _pr_case(tmp_path / "prs", pr=pr, closes=closes)
+
+    with pytest.raises(ValueError, match="#149"):
+        evals.load_pr_cases(tmp_path / "prs", cases_dir)
+
+
+def test_the_committed_pr_cases_load():
+    assert evals.load_pr_cases()
+
+
+def test_pr_rows_are_reported_per_outcome_and_kept_out_of_the_other_rates(tmp_path, clean):
+    _pr_case(tmp_path / "prs")
+    (tmp_path / "cases").mkdir()
+    (revision,) = evals.load_pr_cases(tmp_path / "prs", tmp_path / "cases")
+    rows = [
+        row(revision, [finding(file="a.py")], repeat=1),
+        row(revision, [], repeat=2),
+    ]
+    report = evals.render_report([clean, revision], rows + [row(clean, [])])
+
+    assert "| accepted | panel (haiku) | 1 | 1/2 (50%) | 1/2 (50%) |" in report
+    assert evals.scores([clean, revision], rows) == {}
+
+
+def test_a_pr_case_is_built_from_the_merge_base(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        done = subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout.strip()
+
+    def commit(name, text):
+        (repo / name).write_text(text)
+        git("add", name)
+        git("-c", "core.hooksPath=/dev/null", "commit", "-qm", name)
+
+    git("init", "-q", "-b", "main")
+    commit("base.py", "a = 1\n")
+    git("checkout", "-qb", "topic")
+    commit("feature.py", "b = 2\n")
+    revision = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    commit("elsewhere.py", "c = 3\n")
+
+    case_dir = pr_cases.build_case(
+        repo, 7, "main", revision, "accepted", "merged", [], tmp_path / "out"
+    )
+
+    assert sorted(p.name for p in (case_dir / "files").iterdir()) == ["change.diff", "feature.py"]
+    assert "elsewhere" not in (case_dir / "files" / "change.diff").read_text()

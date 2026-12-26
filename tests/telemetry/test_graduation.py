@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from telemetry import graduation, loop_status
+from telemetry.signals import SignalSources
 
 TODAY = date(2026, 12, 30)
 METRIC = "count-drop:bash-antipatterns-mean below 20"
@@ -41,6 +42,12 @@ def _verdict(run_at: str, verdict: str = "confirmed", **overrides: Any) -> dict[
 HELD = [_verdict("2026-12-26"), _verdict("2026-12-28"), _verdict("2026-12-30")]
 
 
+def _sources(antipatterns: int = 12, sessions: int = 12) -> SignalSources:
+    """Sessions after the first confirmed run, for the second window of a streak."""
+    rows = [{"date": "2026-12-29", "bash_antipatterns": antipatterns}] * sessions
+    return SignalSources(sessions=rows)
+
+
 @pytest.fixture
 def files(tmp_path: Path) -> tuple[Path, Path, Path]:
     ledger = tmp_path / "tooling-ledger.md"
@@ -52,7 +59,7 @@ def files(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 def _decide(verdicts: list[dict[str, Any]], **row: str) -> graduation.Decision:
     (parsed,) = graduation.active_rows(HEADER + _line(**row))
-    return graduation.decide(parsed, verdicts, TODAY)
+    return graduation.decide(parsed, verdicts, TODAY, _sources())
 
 
 def test_active_rows_skips_the_header_and_prose() -> None:
@@ -183,7 +190,7 @@ def test_a_run_moves_no_more_rows_than_the_cap_and_backs_up_the_ledger(
     ledger.write_text(before)
     held = [{**v, "experiment": f"change {n}"} for n in range(count) for v in HELD]
 
-    decisions = graduation.graduate(ledger, log, actions_log, held, today=TODAY)
+    decisions = graduation.graduate(ledger, log, actions_log, held, today=TODAY, sources=_sources())
 
     cap = graduation.MAX_GRADUATIONS_PER_RUN
     assert [d.graduate for d in decisions] == [True] * cap + [False] * 2
@@ -194,7 +201,7 @@ def test_a_run_moves_no_more_rows_than_the_cap_and_backs_up_the_ledger(
     assert backup.read_text() == before
 
     # A second run the same day moves the held rows and leaves the first backup alone.
-    graduation.graduate(ledger, log, actions_log, held, today=TODAY)
+    graduation.graduate(ledger, log, actions_log, held, today=TODAY, sources=_sources())
     assert ledger.read_text() == HEADER
     assert backup.read_text() == before
 
@@ -204,7 +211,7 @@ def test_graduation_moves_the_row_and_logs_it(files: tuple[Path, Path, Path]) ->
     kept = _line(change="another change", metric="count-drop:file-not-found-errors below 9")
     ledger.write_text(HEADER + _line() + "\n" + kept + "\n\nNotes after the table.\n")
 
-    decisions = graduation.graduate(ledger, log, actions_log, HELD, today=TODAY)
+    decisions = graduation.graduate(ledger, log, actions_log, HELD, today=TODAY, sources=_sources())
 
     assert [d.graduate for d in decisions] == [True, False]
     assert ledger.read_text() == HEADER + kept + "\n\nNotes after the table.\n"
@@ -232,14 +239,14 @@ def test_the_log_row_reads_back_as_a_verified_experiment(files: tuple[Path, Path
     from telemetry.dashboard.sources import parse_ledger
 
     ledger, log, actions_log = files
-    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY)
+    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY, sources=_sources())
     (exp,) = parse_ledger(ledger, log)
     assert (exp.name, exp.date, exp.status) == (CHANGE, "2026-12-24", "verified")
 
 
 def test_the_auto_section_is_not_read_as_a_retro_round(files: tuple[Path, Path, Path]) -> None:
     ledger, log, actions_log = files
-    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY)
+    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY, sources=_sources())
     assert loop_status.last_retro_round(log.parent) == (16, "2026-12-24")
 
 
@@ -247,11 +254,16 @@ def test_a_second_graduation_the_same_day_joins_the_section(
     files: tuple[Path, Path, Path],
 ) -> None:
     ledger, log, actions_log = files
-    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY)
+    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY, sources=_sources())
     second = "a second change"
     ledger.write_text(HEADER + _line(change=second) + "\n")
     graduation.graduate(
-        ledger, log, actions_log, [{**v, "experiment": second} for v in HELD], today=TODAY
+        ledger,
+        log,
+        actions_log,
+        [{**v, "experiment": second} for v in HELD],
+        today=TODAY,
+        sources=_sources(),
     )
     log_text = log.read_text()
     assert log_text.count("## Auto-graduated — 2026-12-30") == 1
@@ -262,7 +274,9 @@ def test_a_second_graduation_the_same_day_joins_the_section(
 def test_dry_run_decides_and_moves_nothing(files: tuple[Path, Path, Path]) -> None:
     ledger, log, actions_log = files
     before = (ledger.read_text(), log.read_text())
-    (decision,) = graduation.graduate(ledger, log, actions_log, HELD, today=TODAY, dry_run=True)
+    (decision,) = graduation.graduate(
+        ledger, log, actions_log, HELD, today=TODAY, sources=_sources(), dry_run=True
+    )
     assert decision.graduate
     assert (ledger.read_text(), log.read_text()) == before
     assert not actions_log.exists()
@@ -271,7 +285,7 @@ def test_dry_run_decides_and_moves_nothing(files: tuple[Path, Path, Path]) -> No
 def test_nothing_to_graduate_writes_nothing(files: tuple[Path, Path, Path]) -> None:
     ledger, log, actions_log = files
     before = (ledger.read_text(), log.read_text())
-    (decision,) = graduation.graduate(ledger, log, actions_log, [], today=TODAY)
+    (decision,) = graduation.graduate(ledger, log, actions_log, [], today=TODAY, sources=_sources())
     assert not decision.graduate
     assert (ledger.read_text(), log.read_text()) == before
     assert not actions_log.exists()
@@ -280,7 +294,12 @@ def test_nothing_to_graduate_writes_nothing(files: tuple[Path, Path, Path]) -> N
 def test_a_missing_ledger_is_no_decisions(tmp_path: Path) -> None:
     assert (
         graduation.graduate(
-            tmp_path / "none.md", tmp_path / "log.md", tmp_path / "a.jsonl", HELD, today=TODAY
+            tmp_path / "none.md",
+            tmp_path / "log.md",
+            tmp_path / "a.jsonl",
+            HELD,
+            today=TODAY,
+            sources=_sources(),
         )
         == []
     )
@@ -291,7 +310,7 @@ def test_a_pipe_in_the_evidence_cannot_break_the_log_table(
 ) -> None:
     ledger, log, actions_log = files
     verdicts = [{**v, "evidence": "a | b\nc"} for v in HELD]
-    graduation.graduate(ledger, log, actions_log, verdicts, today=TODAY)
+    graduation.graduate(ledger, log, actions_log, verdicts, today=TODAY, sources=_sources())
     (log_row,) = [ln for ln in log.read_text().splitlines() if ln.startswith("| 2026-12-24")]
     assert log_row.count("|") == 6
     assert "Last reading: a / b c." in log_row
@@ -299,7 +318,7 @@ def test_a_pipe_in_the_evidence_cannot_break_the_log_table(
 
 def test_loop_status_reports_the_last_graduation(files: tuple[Path, Path, Path]) -> None:
     ledger, log, actions_log = files
-    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY)
+    graduation.graduate(ledger, log, actions_log, HELD, today=TODAY, sources=_sources())
     rows = loop_status._action_rows(actions_log)
     moved = loop_status.last_graduation(rows)
     assert moved is not None
@@ -400,7 +419,7 @@ def test_a_failed_row_is_written_to_the_log_and_the_action_log(
 
     ledger, log, actions_log = files
     ledger.write_text(HEADER + _line(metric=RATIO, status=PAST_DUE) + "\n")
-    graduation.graduate(ledger, log, actions_log, FAILING, today=TODAY)
+    graduation.graduate(ledger, log, actions_log, FAILING, today=TODAY, sources=_sources())
 
     assert CHANGE not in ledger.read_text()
     assert f"| friction | failed | `{RATIO}` — auto-graduated: failed on 3 runs" in log.read_text()
@@ -431,3 +450,38 @@ def test_recheck_scores_only_verified_rows_with_a_registered_typed_metric() -> N
     assert (by_hand.verdict, by_hand.evidence) == ("", "no typed metric in the Evidence cell")
     assert no_signal.verdict == ""
     assert "`nobody-declared-this` is unregistered" in no_signal.evidence
+
+
+# --- Two confirmed readings over separate sessions (#213) ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("sources", "later"),
+    [
+        (_sources(antipatterns=40), "trending"),
+        (_sources(sessions=3), "inconclusive"),
+    ],
+)
+def test_a_streak_waits_until_the_later_window_confirms_on_its_own(
+    sources: SignalSources, later: str
+) -> None:
+    (row,) = graduation.active_rows(HEADER + _line())
+    decision = graduation.decide(row, HELD, TODAY, sources)
+    assert not decision.graduate
+    assert f"the sessions after 2026-12-26 alone read {later}" in decision.reason
+
+
+def test_sessions_the_first_reading_saw_are_not_in_the_later_window() -> None:
+    rows = [{"date": "2026-12-26", "bash_antipatterns": 1}] * 50
+    (row,) = graduation.active_rows(HEADER + _line())
+    assert not graduation.decide(row, HELD, TODAY, SignalSources(sessions=rows)).graduate
+
+
+def test_a_confirmed_ratio_stored_without_a_sample_size_does_not_count() -> None:
+    old = "agent-calls-on-session-default=0% below 10%"
+    days = ("2026-12-26", "2026-12-28")
+    runs = [_verdict(day, metric=RATIO, evidence=old) for day in days]
+    runs.append(_verdict("2026-12-30", metric=RATIO, evidence=f"{old}, n=200"))
+    decision = _decide(runs, metric=RATIO)
+    assert not decision.graduate
+    assert decision.confirmed_since == "2026-12-30"

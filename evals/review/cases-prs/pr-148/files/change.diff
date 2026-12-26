@@ -1,0 +1,95 @@
+diff --git a/telemetry/recurrence.py b/telemetry/recurrence.py
+index b08772d..365104d 100644
+--- a/telemetry/recurrence.py
++++ b/telemetry/recurrence.py
+@@ -123,6 +123,19 @@ PATTERNS: dict[str, str] = {
+     "doc-implementation-mismatch": (
+         r"does not match implementation|in code vs\.|docstring claims|plan documentation says"
+     ),
++    # Added 2026-08-19 (GUA-145): cross-repo prefix on a branch mismatches the repo
++    # being changed. Source: 2026-07-31 ledger row, three named instances.
++    "branch-prefix-mismatch": r"cross-repo prefix|prefix.*mismatch|branch.*wrong repo|wrong.*prefix",
++    # Added 2026-08-19 (GUA-145): Bash used where a native tool applies (Read/Grep/
++    # Glob/Edit). Source: R7 F5, Bash antipatterns at 49% of all tool calls.
++    "substitutable-bash-call": (
++        r"bash antipattern|substitutable.*(command|tool)"
++        r"|cat.*instead of Read|grep.*instead of Grep"
++        r"|find.*instead of Glob"
++    ),
++    # Added 2026-08-19 (GUA-145): code or config assumes a path that no longer exists
++    # after rename/move. Source: R10 F8, file-not-found at +43% in 3 days.
++    "stale-path-assumption": (r"file[- ]not[- ]found|stale.*path|path.*removed|no longer exists"),
+ }
+
+ _COMPILED_PATTERNS: dict[str, re.Pattern[str]] = {
+diff --git a/tests/telemetry/test_recurrence.py b/tests/telemetry/test_recurrence.py
+index e1c723d..22f578d 100644
+--- a/tests/telemetry/test_recurrence.py
++++ b/tests/telemetry/test_recurrence.py
+@@ -726,6 +726,66 @@ def test_live_corpus_gua115_signatures_clear_threshold() -> None:
+         assert groups[key].promotable is True
+
+
++# --- GUA-145 signatures -------------------------------------------------------
++
++
++def test_branch_prefix_mismatch_positive() -> None:
++    findings = [
++        _finding(title="cross-repo prefix on librarian branch"),
++        _finding(title="prefix mismatch: GUA branch targets librarian"),
++        _finding(title="branch in wrong repo due to wrong prefix"),
++    ]
++    groups = compute_recurrence(findings)
++    matched = next(g for g in groups if g.pattern_key == "branch-prefix-mismatch")
++    assert matched.count == 3
++    assert matched.promotable is True
++
++
++def test_branch_prefix_mismatch_does_not_match_slug_inconsistency() -> None:
++    findings = [_finding(title="slug is de-hyphenated PR title")]
++    groups = compute_recurrence(findings)
++    keys = {g.pattern_key for g in groups}
++    assert "branch-prefix-mismatch" not in keys
++
++
++def test_substitutable_bash_call_positive() -> None:
++    findings = [
++        _finding(title="bash antipattern: cat instead of Read"),
++        _finding(title="substitutable command: grep instead of Grep"),
++        _finding(title="substitutable tool: find instead of Glob"),
++    ]
++    groups = compute_recurrence(findings)
++    matched = next(g for g in groups if g.pattern_key == "substitutable-bash-call")
++    assert matched.count == 3
++    assert matched.promotable is True
++
++
++def test_substitutable_bash_call_generic_bash_use_does_not_match() -> None:
++    findings = [_finding(title="bash hook fires on git push")]
++    groups = compute_recurrence(findings)
++    keys = {g.pattern_key for g in groups}
++    assert "substitutable-bash-call" not in keys
++
++
++def test_stale_path_assumption_positive() -> None:
++    findings = [
++        _finding(title="file-not-found: path removed after rename"),
++        _finding(title="stale path assumption in config"),
++        _finding(title="referenced path no longer exists"),
++    ]
++    groups = compute_recurrence(findings)
++    matched = next(g for g in groups if g.pattern_key == "stale-path-assumption")
++    assert matched.count == 3
++    assert matched.promotable is True
++
++
++def test_stale_path_assumption_does_not_match_resource_leak() -> None:
++    findings = [_finding(title="connection not closed after use")]
++    groups = compute_recurrence(findings)
++    keys = {g.pattern_key for g in groups}
++    assert "stale-path-assumption" not in keys
++
++
+ @pytest.mark.skipif(not _LIVE_CORPUS.exists(), reason="live review-findings.jsonl not present")
+ def test_live_corpus_unmatched_share_drops() -> None:
+     """The point of the change: fewer findings sitting in `unmatched:` fallbacks.

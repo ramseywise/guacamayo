@@ -1,0 +1,32 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..1e5ed5a
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,13 @@
++name: CI
++
++on:
++  push:
++    branches: [main]
++  pull_request:
++
++jobs:
++  ci:
++    uses: ramseywise/ai-project-template/.github/workflows/python-ci.yml@main
++    with:
++      lint-paths: "review tests"
++      test-command: "uv run pytest tests/ -q"
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+index d138051..1d3235a 100644
+--- a/.pre-commit-config.yaml
++++ b/.pre-commit-config.yaml
+@@ -14,7 +14,7 @@ repos:
+       - id: end-of-file-fixer
+
+   - repo: https://github.com/astral-sh/ruff-pre-commit
+-    rev: v0.11.2
++    rev: v0.16.0
+     hooks:
+       - id: ruff
+         args: ["--fix"]

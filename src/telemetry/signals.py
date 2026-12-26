@@ -45,7 +45,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import replace
 
-from telemetry import issue_cost
+from telemetry import check_grade, issue_cost
 from telemetry.signal_definitions import DEFINITIONS
 from telemetry.signal_resolvers import (
     FileClaim,
@@ -137,7 +137,8 @@ _ENTRIES: list[Signal] = [
         REGISTERED,
         KIND_SESSION,
         _fable_share_of_cost_pct,
-        "Fable's share of total cost.",
+        "Fable's share of USD cost, over fully priced sessions (v3, 2026-12-26: was a "
+        "share of requests).",
     ),
     # --- Class A: store-backed, verified 2026-08-19 ---
     Signal(
@@ -386,6 +387,14 @@ _ENTRIES: list[Signal] = [
         issue_cost._issue_open_hours_p50,
         "Median hours from opening an issue to closing it.",
         coverage=issue_cost.hours_coverage,
+    ),
+    Signal(
+        "sessions-ending-without-passing-check-pct",
+        REGISTERED,
+        KIND_SESSION,
+        check_grade._unchecked_pct,
+        "Share of sessions that changed files and ended with no passing check: no test, "
+        "lint or type check passed after the last edit, and the branch's PR did not pass CI.",
     ),
     Signal(
         "closed-issues-with-follow-up-pr-14d-pct",
