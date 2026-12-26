@@ -229,19 +229,19 @@ def _exec_rows(n_with_skills: int, n_without: int) -> list[dict[str, Any]]:
 
 
 def test_ratio_confirmed_when_above_threshold() -> None:
-    rows = _exec_rows(n_with_skills=9, n_without=1)  # 90%
+    rows = _exec_rows(n_with_skills=95, n_without=5)  # 95%
     v = score_metric("ratio:execution-sessions-with-skills above 80%", rows)
     assert v.verdict == VERDICT_CONFIRMED
 
 
 def test_ratio_trending_when_within_close_band() -> None:
-    rows = _exec_rows(n_with_skills=7, n_without=3)  # 70%, 10pt below 80%
+    rows = _exec_rows(n_with_skills=21, n_without=9)  # 70%, 10pt below 80%
     v = score_metric("ratio:execution-sessions-with-skills above 80%", rows)
     assert v.verdict == VERDICT_TRENDING
 
 
 def test_ratio_failed_when_far_from_threshold() -> None:
-    rows = _exec_rows(n_with_skills=1, n_without=9)  # 10%, 70pt below 80%
+    rows = _exec_rows(n_with_skills=3, n_without=27)  # 10%, 70pt below 80%
     v = score_metric("ratio:execution-sessions-with-skills above 80%", rows)
     assert v.verdict == VERDICT_FAILED
 
@@ -261,9 +261,46 @@ def test_ratio_boundary_exact_threshold_is_not_yet_confirmed() -> None:
 
 
 def test_ratio_boundary_just_above_threshold_confirms() -> None:
-    rows = _exec_rows(n_with_skills=9, n_without=1)  # 90%, strictly above 80%
+    rows = _exec_rows(n_with_skills=90, n_without=10)  # 90%, strictly above 80%
     v = score_metric("ratio:execution-sessions-with-skills above 80%", rows)
     assert v.verdict == VERDICT_CONFIRMED
+
+
+# --- ratio sample size (#213) ------------------------------------------------
+
+RATIO_70 = "ratio:execution-sessions-with-skills above 70%"
+
+
+def test_ratio_three_of_four_past_the_target_is_trending() -> None:
+    v = score_metric(RATIO_70, _exec_rows(n_with_skills=3, n_without=1))
+    assert v.verdict == VERDICT_TRENDING
+    assert "n=4" in v.evidence
+
+
+def test_ratio_is_trending_while_the_interval_includes_the_threshold() -> None:
+    v = score_metric(RATIO_70, _exec_rows(n_with_skills=18, n_without=6))  # 75% of 24
+    assert v.verdict == VERDICT_TRENDING
+    assert "n=24: the 95% interval" in v.evidence
+
+
+def test_ratio_confirmed_once_the_interval_clears_the_threshold() -> None:
+    v = score_metric(RATIO_70, _exec_rows(n_with_skills=150, n_without=50))  # 75% of 200
+    assert v.verdict == VERDICT_TRENDING
+    v = score_metric(RATIO_70, _exec_rows(n_with_skills=900, n_without=100))
+    assert v.verdict == VERDICT_CONFIRMED
+    assert "n=1000" in v.evidence
+
+
+def test_ratio_far_off_on_a_small_sample_is_inconclusive_not_failed() -> None:
+    v = score_metric(RATIO_70, _exec_rows(n_with_skills=1, n_without=3))
+    assert v.verdict == VERDICT_INCONCLUSIVE
+    assert "n=4" in v.evidence
+
+
+def test_ratio_on_a_signal_with_no_sample_size_is_inconclusive() -> None:
+    v = score_metric("ratio:p90-output-tokens below 500", [_row(output_tokens=1)])
+    assert v.verdict == VERDICT_INCONCLUSIVE
+    assert "no sample size" in v.evidence
 
 
 # --- combination across multi-clause rows ---------------------------------

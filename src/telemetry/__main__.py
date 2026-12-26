@@ -71,6 +71,13 @@ def _run_review_units() -> None:
     units_main()
 
 
+def _run_shapes() -> None:
+    """Check the transcripts on disk for names that are new or gone (#212)."""
+    from telemetry import shapes
+
+    raise SystemExit(shapes.main(sys.argv[1:]))
+
+
 def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
     """Flag -> (handler, whether the flag is removed from argv before the handler parses it).
 
@@ -93,6 +100,8 @@ def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
         "--review-units": (_run_review_units, True),
         "--issue-ready": (_run_issue_ready, True),
         "--issue-cost": (_run_issue_cost, True),
+        "--check-grades": (_run_check_grades, True),
+        "--shapes": (_run_shapes, True),
     }
 
 
@@ -109,7 +118,7 @@ def main() -> None:
         "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
         " | --repo-owner | --loop-status | --graduate | --recheck | --loop-evidence"
         " | --signal-docs | --judge-proposals | --parity | --review-units"
-        " | --issue-ready | --issue-cost] [options]",
+        " | --issue-ready | --issue-cost | --check-grades | --shapes] [options]",
         file=sys.stderr,
     )
     raise SystemExit(2)
@@ -169,7 +178,11 @@ def _run_judge_proposals() -> None:
     except judge.JudgeError as exc:
         print(f"Judge: failed: {exc}")
         raise SystemExit(1) from None
-    print(f"Judge: labelled {len(judgements)} retro proposals")
+    gated = sum(1 for j in judgements if j.gate)
+    print(
+        f"Judge: labelled {len(judgements)} retro proposals, "
+        f"{gated} stopped by the anchor gate before the judge"
+    )
     for j in judgements:
         print(f"  {j.finding}: {j.label} ({j.reason})")
 
@@ -210,12 +223,20 @@ def _run_graduate() -> None:
         print(f"Graduation: skipped — fact store not found at {store}")
         return
     today = datetime.now().astimezone().date()
+    sources = _build_signal_sources(
+        store,
+        Path(args.workspace).expanduser(),
+        Path(args.actions_log).expanduser().parent / ".hook-log.jsonl",
+        Path(args.actions_log).expanduser().parent / ".hook-pass-log.jsonl",
+        Path(args.actions_log).expanduser(),
+    )
     decisions = graduation.graduate(
         Path(args.ledger).expanduser(),
         Path(args.ledger_log).expanduser(),
         Path(args.actions_log).expanduser(),
         read_verdicts(store),
         today=today,
+        sources=sources,
         dry_run=args.dry_run,
     )
     moved = [d for d in decisions if d.graduate]
@@ -343,6 +364,36 @@ def _run_issue_cost() -> None:
         telemetry_dir / ".hook-pass-log.jsonl",
     )
     print(issue_cost.render(sources, repo_labels(load_repos())))
+
+
+def _run_check_grades() -> None:
+    """Print, per repo, how sessions that changed files ended: checked or not (#212)."""
+    import argparse
+
+    from telemetry import check_grade
+    from telemetry.repos import repo_labels
+
+    telemetry_dir = Path(__file__).resolve().parents[2] / ".sounding" / "telemetry"
+    p = argparse.ArgumentParser(description="Check grades per repo, worst first")
+    p.add_argument(
+        "--store", default=str(Path("~/workspace/librarian/data/sessions.db").expanduser())
+    )
+    p.add_argument("--days", type=int, default=28, help="Sessions from the last N days")
+    args = p.parse_args()
+    sources = _build_signal_sources(
+        Path(args.store).expanduser(),
+        Path("~/workspace").expanduser(),
+        telemetry_dir / ".hook-log.jsonl",
+        telemetry_dir / ".hook-pass-log.jsonl",
+    )
+    from datetime import datetime, timedelta
+
+    from telemetry.issue_cost import UNLISTED
+
+    today = datetime.now().astimezone().date()
+    start = (today - timedelta(days=args.days)).isoformat()
+    labels = {name.lower(): label for name, label in repo_labels(load_repos()).items()}
+    print(check_grade.render(sources.since(start), lambda repo: labels.get(repo, UNLISTED)))
 
 
 def _run_issue_ready() -> None:

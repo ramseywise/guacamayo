@@ -1,0 +1,6 @@
+label = "accepted"
+pr = 129
+closes = []
+base = "87ec9b2a1b249ec8fc764e868123d1dcf69240a8"
+revision = "602beec223713f516738832e1c8cf4f3d147ae8a"
+evidence = "merged as its only commit (602beec2); no review recorded, so nobody asked for a change"

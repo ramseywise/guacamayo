@@ -1,0 +1,730 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 91cb441..b25bca4 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -135,6 +135,27 @@ own adversaries and writes to `.claude/docs/reviews/`. It never touches `Status:
+ `references/claim-schema.md` is vendored from galactus's `decide-shared`; galactus is canon,
+ so re-vendor rather than editing it here.
+
++### Telemetry — store ownership (D1, decided 2026-08-15, GUA-120)
++
++**librarian owns the sessions store and the session sync.** `~/workspace/librarian/data/sessions.db`
++is the source of truth for session data. **guacamayo owns everything derived from it** —
++state, insights, telemetry, and the dashboard.
++
++- The `--store` default at `telemetry/__main__.py` pointing at librarian's DB is
++  **intentional**, not an accident. It was moved there deliberately after a
++  guacamayo-local default caused a stale-store misdiagnosis on 2026-08-12; the in-tree
++  comment above it is the rationale.
++- The cross-repo read is **permanent and documented**. Accepted consequence: guacamayo's
++  dashboard does not work if librarian is not cloned.
++- `data/sessions.db.bak` is a **decoy store** — 701 rows, newest session 2026-08-04, stale
++  by content well before its mtime suggests. It is safe to delete; nothing should read it.
++
++**Metric fences.** A metric whose input column is sparsely populated must declare its frame
++rather than silently computing over whatever rows happen to have the column
++(`telemetry/dashboard.py`): `JULY_ONLY_METRICS` for columns null in the note era,
++`COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every
++tile renders the row count it was computed from.
++
+ ---
+
+ ## Settings
+diff --git a/telemetry/dashboard.py b/telemetry/dashboard.py
+index 4877cc9..82e59fb 100644
+--- a/telemetry/dashboard.py
++++ b/telemetry/dashboard.py
+@@ -91,6 +91,39 @@ JULY_ONLY_METRICS = {
+     "errors_tool_total",
+     "errors_unknown_total",
+     "bash_antipatterns_p50",
++    # GUA-120: context pressure, cost-per-tool, mutation ratio — all read
++    # max_context / tool_counts, which are null in the note era.
++    "context_pressure_ratio",
++    "cost_per_tool",
++    "mutation_ratio",
++}
++
++# GUA-120: a fence narrower than JULY_ONLY_METRICS. `turns_since_last_compact`
++# is non-null only where `compacted=1`, and only in the July era -- 182 of 939
++# rows as of 2026-08-15, which is exactly the July+ compacted population, not a
++# sample of it. Computing over "the rows that happen to have the column" would
++# describe 44% of compaction events and render identically to one that described
++# all of them. These metrics are therefore restricted to July+ compacted
++# sessions and must render that sub-population, not the whole corpus, as their n.
++COMPACT_METRICS = {"compaction_yield"}
++
++# Tool names counted as mutations vs reads for `mutation_ratio`. Bash is
++# deliberately absent from both: it is read-or-write depending on the command
++# string, which `tool_counts` does not retain, so counting it either way would
++# be an attribution guess. The denominator is mutation + read calls, not all
++# calls, so excluding Bash removes it from both sides rather than diluting one.
++_MUTATION_TOOLS = frozenset({"Edit", "Write", "NotebookEdit", "MultiEdit"})
++_READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
++
++# What the rendered n counts, per metric. The default ("sessions") is right for
++# every metric whose bucket is the whole fenced population; a metric with a
++# narrower frame must name it here, so the number on the tile cannot be read as
++# a corpus-wide count.
++_POPULATION_FRAME = {
++    "compaction_yield": "July+ compacted sessions",
++    "cost_per_tool": "sessions with ≥1 tool call",
++    "mutation_ratio": "sessions with tool counts",
++    "context_pressure_ratio": "sessions with max_context recorded",
+ }
+
+ # Top N tools to trend individually; everything else is aggregated as "other".
+@@ -109,6 +142,13 @@ SAMPLING_FRAME = {
+
+ _CONTEXT_LIMIT = 150_000
+
++# GUA-120: the pressure threshold, deliberately below _CONTEXT_LIMIT. 150k is
++# where the 5x cost cliff has already been paid; 100k is where the global rule
++# (`~/.claude/rules/context-health.md`) says to compact. Measuring approach to
++# the cliff is a different question from measuring arrival at it, so this is a
++# second metric rather than a re-tuning of pct_over_150k.
++_CONTEXT_PRESSURE_FLOOR = 100_000
++
+
+ @dataclass(frozen=True)
+ class Point:
+@@ -310,16 +350,92 @@ def _metric_value(metric: str, bucket: list[dict[str, Any]]) -> float | None:
+             if (r.get("max_context") or 0) >= _CONTEXT_LIMIT
+         )
+         return round(100 * over_cost / total_cost, 2)
++    # GUA-120 Step 1: context pressure. Distinct from pct_over_150k -- that one
++    # measures the 5x cost cliff; this measures approach to it, so a session at
++    # 120k registers as pressure here and as nothing there.
++    if metric == "context_pressure_ratio":
++        values = [r["max_context"] for r in bucket if r.get("max_context") is not None]
++        if not values:
++            return None
++        return round(100 * sum(1 for v in values if v >= _CONTEXT_PRESSURE_FLOOR) / len(values), 2)
++    # GUA-120 Step 2: cost per tool call. Same filtered-bucket shape as
++    # tool_error_rate -- sessions with no tool calls are excluded from both the
++    # numerator and the denominator rather than counted as zero-cost work.
++    if metric == "cost_per_tool":
++        scored = [r for r in bucket if _tool_call_total(r) > 0]
++        if not scored:
++            return None
++        calls = sum(_tool_call_total(r) for r in scored)
++        if not calls:
++            return None
++        cost = sum(float(r.get("cost_units") or 0) for r in scored)
++        return round(cost / calls, 2)
++    # GUA-120 Step 3: mutation vs read. Denominator is mutation + read calls,
++    # not all tool calls -- tools that are neither (Task, WebFetch, Bash) would
++    # otherwise drag the ratio down as if they were reads.
++    if metric == "mutation_ratio":
++        mutations = 0
++        reads = 0
++        for row in bucket:
++            counts = _tool_counts(row)
++            mutations += sum(int(v) for k, v in counts.items() if k in _MUTATION_TOOLS)
++            reads += sum(int(v) for k, v in counts.items() if k in _READ_TOOLS)
++        total = mutations + reads
++        if not total:
++            return None
++        return round(100 * mutations / total, 2)
++    # GUA-120 Step 4: compaction yield. Median, not mean -- the distribution is
++    # right-skewed (a few very long post-compact runs), and a mean would report
++    # a typical session as longer than any typical session actually is. Rows are
++    # already fenced to July+ compacted by COMPACT_METRICS in build_series; the
++    # None-guard here covers a bucket that survived the fence with no column.
++    if metric == "compaction_yield":
++        values = [
++            float(r["turns_since_last_compact"])
++            for r in bucket
++            if r.get("turns_since_last_compact") is not None
++        ]
++        if not values:
++            return None
++        return _percentile(values, 50)
+     raise ValueError(f"unknown metric: {metric}")
+
+
+-def _tool_call_total(row: dict[str, Any]) -> int:
+-    """Total tool invocations in a session, from the stored tool_counts JSON."""
++def _tool_counts(row: dict[str, Any]) -> dict[str, int]:
++    """Parsed tool_counts JSON, or {} when absent or malformed."""
+     try:
+         counts = json.loads(row.get("tool_counts") or "{}")
+     except (TypeError, ValueError):
+-        return 0
+-    return sum(int(v) for v in counts.values()) if isinstance(counts, dict) else 0
++        return {}
++    return counts if isinstance(counts, dict) else {}
++
++
++def _tool_call_total(row: dict[str, Any]) -> int:
++    """Total tool invocations in a session, from the stored tool_counts JSON."""
++    return sum(int(v) for v in _tool_counts(row).values())
++
++
++# GUA-120: which rows a metric actually computed over. `Point.n` counts bucket
++# size, which equals the scored count only when a metric reads a column every
++# row has -- so a tile rendering bucket size next to a filtered value overstates
++# its population the moment one row is null. Metrics with a narrower frame than
++# their bucket register the predicate here; everything else keeps bucket size.
++_SCORED_ROW: dict[str, Callable[[dict[str, Any]], bool]] = {
++    "context_pressure_ratio": lambda r: r.get("max_context") is not None,
++    "cost_per_tool": lambda r: _tool_call_total(r) > 0,
++    "mutation_ratio": lambda r: any(
++        k in _MUTATION_TOOLS or k in _READ_TOOLS for k in _tool_counts(r)
++    ),
++    "compaction_yield": lambda r: r.get("turns_since_last_compact") is not None,
++}
++
++
++def _scored_count(metric: str, bucket: list[dict[str, Any]]) -> int:
++    """Rows in `bucket` that contributed to `metric`'s value."""
++    predicate = _SCORED_ROW.get(metric)
++    if predicate is None:
++        return len(bucket)
++    return sum(1 for r in bucket if predicate(r))
+
+
+ def _regime_bands(points: list[Point]) -> list[tuple[str, str, str]]:
+@@ -358,7 +474,7 @@ def _period_points(rows: list[dict[str, Any]], metric: str, period: str) -> list
+                 date=min(str(r["date"]) for r in bucket),
+                 value=value,
+                 regime=regime,
+-                n=len(bucket),
++                n=_scored_count(metric, bucket),
+                 bucket=key,
+             )
+         )
+@@ -374,9 +490,15 @@ def build_series(metric: str, store: Path, period: str = "day") -> Series:
+     before the telemetry boundary rather than imputing across it.
+     """
+     rows = _work_sessions(read_all(store))
+-    july_only = metric in JULY_ONLY_METRICS
++    july_only = metric in JULY_ONLY_METRICS or metric in COMPACT_METRICS
+     if july_only:
+         rows = [r for r in rows if str(r["date"]) >= JULY_BOUNDARY]
++    # GUA-120: the narrower fence. Restricting to compacted sessions *before*
++    # bucketing is what makes the rendered n the sub-population's n -- filtering
++    # inside _metric_value would leave Point.n counting rows the metric did not
++    # describe, which is the exact misreading the fence exists to prevent.
++    if metric in COMPACT_METRICS:
++        rows = [r for r in rows if r.get("compacted")]
+
+     if metric == "sessions_per_week":
+         # Counts sessions per bucket; "per_week" is the metric's name, not its
+@@ -695,6 +817,54 @@ _TIER2 = [
+         "July-forward only; sessions without max_context excluded",
+         "pct",
+     ),
++    # GUA-120 Step 1: approach to the cliff, not arrival at it.
++    (
++        "context_pressure_ratio",
++        "Context pressure ratio (% over 100k)",
++        "Share of sessions reaching the 100k compact-now threshold. Leads "
++        "% over 150k — pressure here becomes cost there.",
++        "July-forward only. Denominator: sessions with max_context recorded, not all sessions",
++        "pct",
++    ),
++]
++
++# GUA-120: work economics — what a unit of work costs, and what kind of work it
++# was. Separate from Tier 1 (cost per *session*) because a session is a
++# container, not a unit of work: two sessions of equal cost can do very
++# different amounts of it.
++_TIER_WORK = [
++    (
++        "cost_per_tool",
++        "Cost per tool call",
++        "Cost units per tool invocation. Falling = the same work for less; "
++        "rising = more reasoning per action, which is not automatically worse.",
++        "July-forward only. Sessions with zero tool calls are excluded from both "
++        "the numerator and the denominator, not counted as zero-cost",
++        "cost",
++    ),
++    (
++        "mutation_ratio",
++        "Mutation vs read ratio (%)",
++        "Share of file-touching tool calls that write rather than read. Low = "
++        "heavy exploration; high = editing with little context gathering.",
++        "July-forward only. Denominator is mutation + read calls only. Bash is "
++        "excluded from both sides — tool_counts does not retain the command, so "
++        "classifying it either way would be a guess",
++        "pct",
++    ),
++    (
++        "compaction_yield",
++        "Compaction yield (turns after compact, p50)",
++        "Median human turns a session runs after compacting. Higher = compaction "
++        "bought more work; near-zero = the session ended anyway and the compact was wasted.",
++        "July+ compacted work sessions only — the tile renders its own n; this "
++        "note does not restate it, because a hardcoded count goes stale against a "
++        "live store. The column is null on every pre-July compacted session "
++        "(not backfillable, so they are excluded rather than imputed), and "
++        "meta-sessions are excluded here as everywhere. Median, not mean: the "
++        "distribution is right-skewed",
++        "count",
++    ),
+ ]
+
+ # Session shape: how work is divided into sessions. Read alongside "Sessions per
+@@ -1066,6 +1236,21 @@ def _panel_body(panel: Panel, color: str, span: int, widest: int, unit: str = "c
+     return _svg_line(panel.points, color, width=width, unit=unit)
+
+
++def _population_line(series: Series) -> str:
++    """The rendered n: how many rows the plotted values were computed from.
++
++    GUA-120's DoD requirement, and the fix for the defect that issue names --
++    a tile computed over the rows that happen to carry a sparse column renders
++    identically to one computed over the whole corpus. Summing Point.n is
++    correct because buckets partition the fenced rows: each row lands in exactly
++    one (period, regime) bucket, and a bucket whose value is None is dropped
++    from `points`, so the total counts contributing rows only.
++    """
++    total = sum(p.n for p in series.points)
++    frame = _POPULATION_FRAME.get(series.metric, "sessions")
++    return f'<p class="population">n = {total:,} {html.escape(frame)}</p>'
++
++
+ def _render_series(
+     series: Series,
+     color: str,
+@@ -1141,6 +1326,7 @@ def _render_series(
+         f"{surface_svgs}"
+         f'<p class="range">{html.escape(series.points[0].date)} - '
+         f"{html.escape(series.points[-1].date)}</p>"
++        f"{_population_line(series)}"
+         f'<ul class="bands">{bands}</ul>'
+         f"{_table_view(series.points)}</section>"
+     )
+@@ -1312,20 +1498,32 @@ def _render_skill_economics(store: Path) -> str:
+             "from JSONL era sessions (July+).</p></section>"
+         )
+     grand = sum(e["cost"] for e in totals.values()) or 1.0
++    sessions = sum(int(e["n"]) for e in totals.values())
+     rows = "".join(
+         f"<tr><td>{html.escape(skill)}</td>"
+         f"<td>{stats['cost']:,.0f}</td>"
+         f"<td>{stats['cost'] / grand * 100:.0f}%</td>"
+-        f"<td>{int(stats['n'])}</td></tr>"
++        f"<td>{int(stats['n'])}</td>"
++        f"<td>{stats['cost'] / stats['n']:,.0f}</td></tr>"
+         for skill, stats in totals.items()
++        if stats["n"]
+     )
+     return (
+         '<section class="chart"><h3>Skill economics</h3>'
+         '<p class="note">Per-skill cost and session count. Cost attributed from JSONL '
+         "assistant output between a slash invocation and the next human turn. "
+         "Work sessions only; July-forward.</p>"
++        # GUA-120: cost/session is the only yield proxy the stored data supports.
++        # skill_costs carries cost and invocation count, not an outcome, so a
++        # cheap skill and an effective one are indistinguishable here -- said
++        # plainly rather than letting the column imply a value judgement.
++        '<p class="note">Cost/session ranks spend per invocation, not value returned: '
++        "the store carries no outcome per skill, so a high number means expensive, "
++        "not wasteful.</p>"
++        f'<p class="population">n = {sessions:,} skill invocations</p>'
+         '<div class="table-view"><table>'
+-        "<thead><tr><th>Skill</th><th>cost units</th><th>share</th><th>sessions</th></tr></thead>"
++        "<thead><tr><th>Skill</th><th>cost units</th><th>share</th><th>sessions</th>"
++        "<th>cost/session</th></tr></thead>"
+         f"<tbody>{rows}</tbody></table></div></section>"
+     )
+
+@@ -2606,6 +2804,10 @@ padding:16px;margin-bottom:16px;overflow-x:auto;}
+ .chart h4{font-size:13px;margin:0 0 2px;}
+ .note,.frame,.range,.rule{color:var(--text-secondary);font-size:12px;margin:0 0 8px;}
+ .frame{color:var(--muted);font-style:italic;}
++/* GUA-120: the population a tile was computed from. Deliberately not .note --
++   a muted footnote is how a sparse-column metric passes for a corpus-wide one. */
++.population{color:var(--text-primary);font-size:12px;font-weight:600;margin:0 0 8px;
++font-variant-numeric:tabular-nums;}
+ .rule{border-left:2px solid var(--baseline);padding-left:8px;}
+ .panels{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;}
+ /* flex-grow is set inline, proportional to each regime's span in days, so panel
+@@ -2963,6 +3165,7 @@ def render_dashboard(
+
+     tier1 = _tier(_TIER1)
+     tier2 = _tier(_TIER2)
++    work = _tier(_TIER_WORK)
+     shape = _tier(_TIER_SHAPE)
+     # Step 9: friction tab regroup — three groups instead of flat _TIER3 list.
+     # LIB-59: this is the one tier with a mapped ledger experiment
+@@ -3065,7 +3268,11 @@ def render_dashboard(
+     sec_cost = (
+         f'<section id="cost"><h2>Cost &amp; Efficiency</h2>'
+         f'<p class="sub">Am I spending well?</p>'
+-        f"{tier1}{_render_tool_trends(store)}</section>"
++        f"{tier1}{_render_tool_trends(store)}"
++        f'<div class="boundary"><h2 style="font-size:14px;margin:0 0 4px">Work economics</h2>'
++        f'<p class="sub" style="margin:0 0 12px">What does a unit of work cost, and what '
++        f"kind of work was it? Each tile states the population it was computed from.</p></div>"
++        f"{work}</section>"
+     )
+
+     sec_context = (
+diff --git a/tests/telemetry/test_dashboard.py b/tests/telemetry/test_dashboard.py
+index 85d1f72..2c202c1 100644
+--- a/tests/telemetry/test_dashboard.py
++++ b/tests/telemetry/test_dashboard.py
+@@ -18,7 +18,9 @@ import pytest
+
+ from telemetry.dashboard import (
+     _DEFAULT_PERIOD,
++    COMPACT_METRICS,
+     JULY_BOUNDARY,
++    JULY_ONLY_METRICS,
+     LEDGER_METRIC_MAPPING,
+     PERIODS,
+     RATE_METRICS,
+@@ -26,6 +28,7 @@ from telemetry.dashboard import (
+     Experiment,
+     Panel,
+     Point,
++    Series,
+     _annotations_for_metric,
+     _direction_badge,
+     _group,
+@@ -33,9 +36,12 @@ from telemetry.dashboard import (
+     _panel_body,
+     _period_key,
+     _period_sparkline,
++    _population_line,
+     _render_annotations,
+     _render_review_findings,
++    _render_skill_economics,
+     _saturation_warning,
++    _scored_count,
+     _span_days,
+     _svg_line,
+     _work_sessions,
+@@ -1470,3 +1476,329 @@ def test_recurring_friction_escapes_pattern_and_repo() -> None:
+     html = _render_review_findings(findings)
+     assert "<script>x</script>" not in html
+     assert "&lt;script&gt;" in html
++
++
++# --- GUA-120: dashboard metrics (pressure, cost/tool, mutation, yield) --------
++#
++# The invariant these tests defend is F1's: a metric whose input column is
++# sparsely populated must declare its frame. A tile computed over "the rows that
++# happen to have the column" renders identically to one computed over the whole
++# corpus, and that indistinguishability is the defect -- so the fence and the
++# rendered n are tested as behaviour, not as presentation.
++
++
++def test_context_pressure_ratio_counts_the_100k_floor_not_the_150k_cliff() -> None:
++    """The metric must not duplicate pct_over_150k: 120k is pressure, not cost."""
++    bucket = [
++        {"max_context": 120_000},
++        {"max_context": 200_000},
++        {"max_context": 40_000},
++        {"max_context": 90_000},
++    ]
++    assert _metric_value("context_pressure_ratio", bucket) == 50.0
++    assert _metric_value("pct_over_150k", bucket) == 25.0
++
++
++def test_context_pressure_ratio_none_when_no_max_context() -> None:
++    """Empty bucket returns None rather than 0% -- a 0 would plot as 'no
++    pressure' on a period that measured nothing at all."""
++    assert _metric_value("context_pressure_ratio", [{"max_context": None}]) is None
++
++
++def test_context_pressure_ratio_excludes_unrecorded_rows_from_denominator() -> None:
++    bucket = [{"max_context": 120_000}, {"max_context": None}, {"max_context": 10_000}]
++    assert _metric_value("context_pressure_ratio", bucket) == 50.0
++
++
++def test_cost_per_tool_divides_cost_by_calls() -> None:
++    bucket = [
++        {"cost_units": 100.0, "tool_counts": '{"Read": 3, "Edit": 1}'},
++        {"cost_units": 50.0, "tool_counts": '{"Bash": 1}'},
++    ]
++    assert _metric_value("cost_per_tool", bucket) == 30.0
++
++
++def test_cost_per_tool_excludes_zero_tool_sessions_from_both_sides() -> None:
++    """A session with no tool calls is not zero-cost work -- including its cost
++    over someone else's calls would inflate the ratio without adding a call."""
++    with_tools = [{"cost_units": 100.0, "tool_counts": '{"Read": 4}'}]
++    plus_toolless = [*with_tools, {"cost_units": 900.0, "tool_counts": "{}"}]
++    assert _metric_value("cost_per_tool", with_tools) == 25.0
++    assert _metric_value("cost_per_tool", plus_toolless) == 25.0
++
++
++def test_cost_per_tool_none_when_no_tool_calls() -> None:
++    assert _metric_value("cost_per_tool", [{"cost_units": 10.0, "tool_counts": "{}"}]) is None
++
++
++def test_cost_per_tool_survives_malformed_tool_counts() -> None:
++    """Malformed JSON is treated as no tool calls, not as a crash: the column is
++    parser output and a bad row must not take the whole bucket down."""
++    assert (
++        _metric_value("cost_per_tool", [{"cost_units": 10.0, "tool_counts": "{not json"}]) is None
++    )
++
++
++def test_mutation_ratio_counts_writes_over_write_plus_read() -> None:
++    bucket = [{"tool_counts": '{"Edit": 2, "Write": 1, "Read": 6, "Grep": 1}'}]
++    assert _metric_value("mutation_ratio", bucket) == 30.0
++
++
++def test_mutation_ratio_excludes_bash_from_both_sides() -> None:
++    """Bash is unclassifiable from tool_counts alone. Adding 100 Bash calls must
++    not move the ratio -- if it does, Bash has silently become a 'read'."""
++    without = [{"tool_counts": '{"Edit": 1, "Read": 1}'}]
++    with_bash = [{"tool_counts": '{"Edit": 1, "Read": 1, "Bash": 100}'}]
++    assert _metric_value("mutation_ratio", without) == 50.0
++    assert _metric_value("mutation_ratio", with_bash) == 50.0
++
++
++def test_mutation_ratio_none_when_no_classifiable_tools() -> None:
++    assert _metric_value("mutation_ratio", [{"tool_counts": '{"Bash": 3}'}]) is None
++
++
++def test_compaction_yield_is_median_over_populated_rows_only() -> None:
++    """Mixed bucket: the None row is excluded from the median, not read as 0 --
++    a 0 would claim a compact bought no turns when it in fact bought unknown."""
++    bucket = [
++        {"turns_since_last_compact": 10},
++        {"turns_since_last_compact": 20},
++        {"turns_since_last_compact": 30},
++        {"turns_since_last_compact": None},
++    ]
++    # Nearest-rank p50 over [10, 20, 30] -- the repo-wide _percentile convention.
++    # The None row is excluded: were it read as 0, the median would fall to 10.
++    assert _metric_value("compaction_yield", bucket) == 20.0
++
++
++def test_compaction_yield_none_when_column_absent() -> None:
++    assert _metric_value("compaction_yield", [{"turns_since_last_compact": None}]) is None
++
++
++def test_compaction_yield_fence_excludes_non_compacted_sessions(tmp_path: Path) -> None:
++    """The F1 fence, as behaviour. A non-compacted July row carrying the column
++    must not reach the series -- and, critically, must not inflate Point.n, or
++    the rendered population describes rows the metric never measured."""
++    store = tmp_path / "facts.db"
++    upsert(
++        [
++            _row(
++                "c1",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=True,
++                turns_since_last_compact=10,
++            ),
++            _row(
++                "c2",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=True,
++                turns_since_last_compact=20,
++            ),
++            _row(
++                "c3",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=True,
++                turns_since_last_compact=30,
++            ),
++            # Unfenced, this row would drag the median to 30 and n to 4.
++            _row(
++                "u1",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=False,
++                turns_since_last_compact=999,
++            ),
++        ],
++        store,
++    )
++    series = build_series("compaction_yield", store, "day")
++    assert [p.value for p in series.points] == [20.0]
++    assert [p.n for p in series.points] == [3]
++
++
++def test_compaction_yield_fence_excludes_pre_july_compacted_sessions(tmp_path: Path) -> None:
++    """235 pre-July compacted sessions have a null column by design. The fence
++    drops them rather than letting them dilute the July population."""
++    store = tmp_path / "facts.db"
++    upsert(
++        [
++            _row("n1", "2026-05-01", "note-hook", compacted=True),
++            _row(
++                "c1",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=True,
++                turns_since_last_compact=10,
++            ),
++        ],
++        store,
++    )
++    series = build_series("compaction_yield", store, "day")
++    assert [p.date for p in series.points] == ["2026-07-18"]
++    assert sum(p.n for p in series.points) == 1
++
++
++def test_compaction_yield_is_july_fenced_in_the_series() -> None:
++    """COMPACT_METRICS implies the July fence: the column has no pre-July data,
++    so a series flagged otherwise would advertise a boundary it does not have."""
++    assert "compaction_yield" in COMPACT_METRICS
++    assert "compaction_yield" not in RATE_METRICS
++
++
++def test_new_metrics_are_july_fenced() -> None:
++    """max_context and tool_counts are null in the note era. A metric reading
++    them without a fence draws a line across a boundary its data cannot cross."""
++    for metric in ("context_pressure_ratio", "cost_per_tool", "mutation_ratio"):
++        assert metric in JULY_ONLY_METRICS
++        assert build_series(metric, _empty_store_path(), "day").july_only
++
++
++def _empty_store_path() -> Path:
++    """A store with no rows -- july_only is a property of the metric, not the data."""
++    import tempfile
++
++    store = Path(tempfile.mkdtemp()) / "facts.db"
++    upsert([_row("x", "2026-07-18", "session-hygiene-v1")], store)
++    return store
++
++
++def test_every_new_tile_renders_its_population(tmp_path: Path) -> None:
++    """DoD: the row count is rendered on the tile, not left to the table view."""
++    store = tmp_path / "facts.db"
++    upsert(
++        [
++            _row(
++                "j1",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=True,
++                max_context=120_000,
++                turns_since_last_compact=10,
++                tool_counts='{"Edit": 2, "Read": 3}',
++            ),
++            _row(
++                "j2",
++                "2026-07-19",
++                "session-hygiene-v1",
++                compacted=True,
++                max_context=80_000,
++                turns_since_last_compact=4,
++                tool_counts='{"Read": 5}',
++            ),
++        ],
++        store,
++    )
++    page = render_dashboard(store, funnel=None)
++    assert "Context pressure ratio" in page
++    assert "Cost per tool call" in page
++    assert "Mutation vs read ratio" in page
++    assert "Compaction yield" in page
++    assert 'class="population"' in page
++    assert "July+ compacted sessions" in page
++
++
++def test_population_line_sums_contributing_rows_only() -> None:
++    """n counts rows behind the plotted values. A bucket that returned None is
++    dropped from points, so it must not appear in the total."""
++    series = Series(
++        metric="compaction_yield",
++        faceted=False,
++        points=[
++            Point(date="2026-07-18", value=10.0, regime="session-hygiene-v1", n=2),
++            Point(date="2026-07-19", value=12.0, regime="session-hygiene-v1", n=3),
++        ],
++    )
++    assert "n = 5 July+ compacted sessions" in _population_line(series)
++
++
++def test_population_frame_defaults_to_sessions() -> None:
++    series = Series(
++        metric="cost_units_p50",
++        faceted=False,
++        points=[Point(date="2026-07-18", value=1.0, regime="session-hygiene-v1", n=7)],
++    )
++    assert "n = 7 sessions" in _population_line(series)
++
++
++def test_skill_economics_has_cost_per_session_column(tmp_path: Path) -> None:
++    store = tmp_path / "facts.db"
++    upsert(
++        [
++            _row("s1", "2026-07-18", "session-hygiene-v1", skill_costs='{"execute": 300}'),
++            _row("s2", "2026-07-19", "session-hygiene-v1", skill_costs='{"execute": 100}'),
++        ],
++        store,
++    )
++    table = _render_skill_economics(store)
++    assert "cost/session" in table
++    assert "200" in table
++
++
++def test_skill_economics_states_cost_is_not_value(tmp_path: Path) -> None:
++    """The column ranks spend, not worth. Without the caveat rendered, a cheap
++    skill reads as a good one -- an attribution the store cannot support."""
++    store = tmp_path / "facts.db"
++    upsert([_row("s1", "2026-07-18", "session-hygiene-v1", skill_costs='{"execute": 300}')], store)
++    assert "not value returned" in _render_skill_economics(store)
++
++
++def test_point_n_counts_scored_rows_not_bucket_size(tmp_path: Path) -> None:
++    """The rendered n must count rows the metric used. Bucket size and scored
++    count coincide on a store where every row carries the column -- which is
++    exactly why the divergent case is the one worth pinning."""
++    store = tmp_path / "facts.db"
++    upsert(
++        [
++            _row("a", "2026-07-18", "session-hygiene-v1", max_context=120_000),
++            _row("b", "2026-07-18", "session-hygiene-v1", max_context=None),
++        ],
++        store,
++    )
++    series = build_series("context_pressure_ratio", store, "day")
++    assert [p.n for p in series.points] == [1]
++    assert "n = 1 sessions with max_context recorded" in _population_line(series)
++
++
++def test_scored_count_defaults_to_bucket_size_for_unfiltered_metrics() -> None:
++    """A metric reading a column every row has keeps bucket size -- the
++    predicate table is an exception list, not a new requirement on every metric."""
++    bucket = [{"cost_units": 1.0}, {"cost_units": 2.0}]
++    assert _scored_count("cost_units_p50", bucket) == 2
++
++
++def test_compaction_yield_note_does_not_hardcode_a_row_count(tmp_path: Path) -> None:
++    """GUA-120's DoD asked for the literal label "n=182 July+ compacted sessions".
++    182 is the store's July+ compacted count *including* meta-sessions, which
++    `_work_sessions` excludes from every metric on this dashboard -- the live
++    figure is 141. A hardcoded count also goes stale on the next sync. The tile
++    renders its own n instead, which satisfies the requirement the number was
++    standing in for: the population must be visible on the tile.
++    """
++    store = tmp_path / "facts.db"
++    upsert(
++        [
++            _row(
++                "c1",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=True,
++                turns_since_last_compact=10,
++            ),
++            _row(
++                "m1",
++                "2026-07-18",
++                "session-hygiene-v1",
++                compacted=True,
++                turns_since_last_compact=99,
++                is_meta=True,
++            ),
++        ],
++        store,
++    )
++    page = render_dashboard(store, funnel=None)
++    assert "n=182" not in page
++    series = build_series("compaction_yield", store, "day")
++    assert [p.n for p in series.points] == [1]

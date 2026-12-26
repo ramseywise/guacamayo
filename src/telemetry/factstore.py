@@ -9,8 +9,10 @@ Two adapters feed it — `from_jsonl()` for the July-forward telemetry era and
 recomputed from stored history rather than re-derived from an ever-shrinking
 JSONL scan (local retention is ~5 days).
 
-Costs are recorded as `cost_units` (input-price-relative, per `parser._usage_cost`),
-never USD: the weights are model-blind, so a `_usd` suffix would be a lie.
+Costs are recorded as `cost_units` (input-price-relative, per `sessions._usage_cost`):
+the weights are model-blind, so they are not dollars. From 2026-12-26 a row also carries
+per-model token buckets and `cost_usd` priced from librarian's table (`telemetry.pricing`);
+rows stored before have only `cost_units`.
 """
 
 from __future__ import annotations
@@ -126,6 +128,22 @@ NULLABLE_COLUMNS: dict[str, type] = {
     # guacamayo writes it. NULL for the note era and for sessions whose transcript was gone
     # before the column existed; the oldest filled row is from 2026-10-02.
     "branch": str,
+    # Cost per model in USD (2026-12-26, #211). Only guacamayo writes these. NULL on every row
+    # stored before; transcripts are kept about 5 days, so older rows cannot be repriced and
+    # keep `cost_units` only. The series breaks at the first row with buckets.
+    # {model: {input, output, cache_read, cache_write_5m, cache_write_1h}} token counts.
+    "model_tokens_buckets": str,
+    # Priced from librarian's table at ingest (telemetry.pricing). NULL unless every model in
+    # the session was priced.
+    "cost_usd": float,
+    "unpriced_models": str,  # JSON list of model ids the table does not list
+    "cost_coverage": str,  # "priced" | "partial" | "none"
+    # Minutes between consecutive records, each gap capped at ACTIVE_IDLE_CAP_MINUTES
+    # (2026-12-26, #212). `duration_min` is wall clock. NULL on rows stored before.
+    "active_min": float,
+    # Did a check run and pass after the last edit (#212): "self_checked" | "claimed" |
+    # "none" | "n/a". "externally_verified" is never stored; it is read from the PR join.
+    "check_grade": str,
 }
 
 # `attributionAgent` (the subagent-type name) is emitted only by CLI 2.1.201+.

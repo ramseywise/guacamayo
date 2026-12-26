@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -280,6 +281,26 @@ def _referenced_issues(pr: dict[str, Any]) -> set[int]:
     title = str(pr.get("title") or "")
     nums.update(int(n) for n in _HASH_RE.findall(title))
     return nums
+
+
+def duplicate_sessions(projects_dir: Path) -> dict[str, list[tuple[str, int]]]:
+    """Session ids whose transcript is in more than one project dir (#212).
+
+    `sessions.iter_sessions` parses every top-level `*.jsonl`, so a session id in both a
+    repo dir and a worktree dir is parsed twice and the upsert keeps whichever sorts last.
+    Maps each such id to its copies as (project dir name, bytes), largest first. Measured
+    on 2026-12-26 over 22,793 transcripts: none, so `iter_sessions` does not pick a copy.
+    """
+    copies: dict[str, list[tuple[str, int]]] = {}
+    if not projects_dir.is_dir():
+        return {}
+    for jsonl in projects_dir.glob("*/*.jsonl"):
+        copies.setdefault(jsonl.stem, []).append((jsonl.parent.name, jsonl.stat().st_size))
+    return {
+        sid: sorted(found, key=lambda c: (-c[1], c[0]))
+        for sid, found in sorted(copies.items())
+        if len(found) > 1
+    }
 
 
 def to_report(

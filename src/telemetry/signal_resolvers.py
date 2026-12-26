@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from telemetry.catalogue import is_guardrail_skill, skill_runs
+from telemetry.pricing import COVERAGE_PRICED, buckets_of, load_prices, price_buckets
 from telemetry.signal_types import (
+    Reading,
     SignalSources,
     normalize,
 )
@@ -71,7 +73,7 @@ def _execution_skill_compliance_pct(src: SignalSources) -> float | None:
     if not exec_rows:
         return None
     with_skills = sum(1 for r in exec_rows if any(is_guardrail_skill(n) for n in skill_runs(r)))
-    return round(100 * with_skills / len(exec_rows), 2)
+    return Reading(round(100 * with_skills / len(exec_rows), 2), len(exec_rows))
 
 
 def _cost_over_150k_share_pct(src: SignalSources) -> float | None:
@@ -84,30 +86,35 @@ def _cost_over_150k_share_pct(src: SignalSources) -> float | None:
     over_cost = sum(
         float(r.get("cost_units") or 0) for r in scored if (r.get("max_context") or 0) >= 150_000
     )
-    return round(100 * over_cost / total_cost, 2)
+    return Reading(round(100 * over_cost / total_cost, 2), len(scored))
 
 
 def _fable_share_of_cost_pct(src: SignalSources) -> float | None:
-    """Share of total cost spent on fable across sessions with a `models` breakdown."""
+    """Fable's share of USD cost, over sessions whose every model is priced (#211).
+
+    Until v3 this read the `models` column, which holds request counts per model, not cost,
+    so the value was a share of requests. Rows without `model_tokens_buckets` (stored before
+    2026-12-26) and rows with an unpriced model are left out of both sides.
+    """
+    prices = load_prices()
     total = 0.0
     fable = 0.0
-    scored = False
+    scored = 0
     for r in src.sessions:
-        try:
-            models: dict[str, Any] = json.loads(r.get("models") or "{}")
-        except (TypeError, ValueError):
+        buckets = buckets_of(r)
+        if buckets is None:
             continue
-        if not models:
+        priced = price_buckets(buckets, prices)
+        if priced.coverage != COVERAGE_PRICED:
             continue
-        scored = True
-        for model, cost in models.items():
-            c = float(cost) if isinstance(cost, int | float) else 0.0
-            total += c
+        scored += 1
+        for model, usd in priced.by_model.items():
+            total += usd
             if "fable" in model.lower():
-                fable += c
+                fable += usd
     if not scored or not total:
         return None
-    return round(100 * fable / total, 2)
+    return Reading(round(100 * fable / total, 2), scored)
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +155,7 @@ def _file_not_found_per_100_sessions(src: SignalSources) -> float | None:
     total = _file_not_found_errors(src)
     if total is None:
         return None
-    return round(100.0 * total / len(sessions), 1)
+    return Reading(round(100.0 * total / len(sessions), 1), len(sessions))
 
 
 def _tool_calls(row: dict[str, Any]) -> float:
@@ -186,7 +193,7 @@ def _file_not_found_per_100_tool_calls(src: SignalSources) -> float | None:
         errors += sum(float(c or 0) for kind, c in kinds.items() if "file_not_found" in kind)
     if not calls:
         return None
-    return round(100.0 * errors / calls, 2)
+    return Reading(round(100.0 * errors / calls, 2), int(calls))
 
 
 _FRONTMATTER_MODEL = re.compile(r"^model:[ \t]*[\"']?([^\s\"'#]+)", re.MULTILINE)
@@ -266,7 +273,7 @@ def _agent_calls_on_session_default_pct(src: SignalSources) -> float | None:
                     on_default += 1
     if not resolved:
         return None
-    return round(100.0 * on_default / resolved, 1)
+    return Reading(round(100.0 * on_default / resolved, 1), resolved)
 
 
 def _non_event_action_rows_per_day(src: SignalSources) -> float | None:
@@ -310,7 +317,7 @@ def _agent_calls_model_set_pct(src: SignalSources) -> float | None:
         with_model += int(r.get("agent_calls_model_set") or 0)
     if calls == 0:
         return None
-    return round(100.0 * with_model / calls, 1)
+    return Reading(round(100.0 * with_model / calls, 1), calls)
 
 
 def _unique_hooks_in_pass_log(src: SignalSources) -> float | None:
@@ -489,7 +496,7 @@ def _heavy_sessions_without_todowrite_pct(src: SignalSources) -> float | None:
             missing += 1
     if not heavy or not any_todowrite:
         return None
-    return round(100.0 * missing / heavy, 1)
+    return Reading(round(100.0 * missing / heavy, 1), heavy)
 
 
 def _skill_candidate_count(src: SignalSources) -> float | None:

@@ -1,0 +1,131 @@
+diff --git a/.github/PULL_REQUEST_TEMPLATE.md b/.github/PULL_REQUEST_TEMPLATE.md
+new file mode 100644
+index 0000000..272a771
+--- /dev/null
++++ b/.github/PULL_REQUEST_TEMPLATE.md
+@@ -0,0 +1,10 @@
++## Summary
++
++
++## Closes
++
++<!-- One closing keyword PER issue — GitHub ignores bare numbers after the first:
++     Closes #A
++     Closes #B
++-->
++Closes #
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 9b8088b..bfe0b7c 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -167,3 +167,5 @@ state, insights, telemetry, and the dashboard.
+ ## Settings
+
+ `defaultMode: acceptEdits` — edits auto-apply. Denied: `git push`, `git commit` (Ramsey commits, always), `sudo`, destructive `rm`.
++
++**File-replace discipline**: Use `Edit` for surgical changes to files the user may be viewing; `Write`-replacing (full overwrite) destroys the user's reference copy mid-review. Before replacing any file with `Write`, confirm which file Ramsey is actively looking at.
+diff --git a/telemetry/__main__.py b/telemetry/__main__.py
+index f7b1f90..a7bd8a8 100644
+--- a/telemetry/__main__.py
++++ b/telemetry/__main__.py
+@@ -33,6 +33,30 @@ class EmptyInputError(RuntimeError):
+     """
+
+
++def _assert_store_fresh(store: Path, days: int = 30) -> None:
++    """Abort before rendering if the store has no sessions in the last `days` days.
++
++    A decoy store (wrong path, stale copy) renders a silently empty dashboard that is
++    byte-for-byte a healthy-looking run (R12 F4; the `data/sessions.db.bak` decoy).
++    Same fail-loud rationale as EmptyInputError: exit non-zero rather than render
++    from data that cannot be current.
++    """
++    import sqlite3
++
++    with sqlite3.connect(store) as conn:
++        count = conn.execute(
++            "SELECT COUNT(*) FROM sessions WHERE date > date('now', ?)",
++            (f"-{days} days",),
++        ).fetchone()[0]
++    if count == 0:
++        exc = EmptyInputError(
++            f"store at {store} has no sessions in the last {days} days — "
++            "likely a decoy or wrong path; refusing to render"
++        )
++        print(f"FATAL: {exc}", file=sys.stderr)
++        raise SystemExit(1) from exc
++
++
+ def main() -> None:
+     """Route to the appropriate telemetry subcommand."""
+     configure_logging()
+@@ -1168,6 +1192,7 @@ def _run_facts() -> None:
+     # coupling them would mean the daily job never refreshes a region. --no-inject is
+     # the only opt-out.
+     if not args.no_inject:
++        _assert_store_fresh(store)
+         from telemetry.actions import read_actions
+         from telemetry.dashboard import (
+             inject_regions,
+diff --git a/tests/telemetry/test_store_guard.py b/tests/telemetry/test_store_guard.py
+new file mode 100644
+index 0000000..60d04a5
+--- /dev/null
++++ b/tests/telemetry/test_store_guard.py
+@@ -0,0 +1,56 @@
++"""Tests for the pre-render store freshness guard (R12 F4, GUA-156).
++
++A decoy store must abort the render loudly — an empty dashboard rendered from a
++stale store is byte-for-byte a healthy-looking run.
++"""
++
++import sqlite3
++from datetime import UTC, datetime, timedelta
++from pathlib import Path
++
++import pytest
++
++from telemetry.__main__ import _assert_store_fresh
++
++# SQLite's date('now') is UTC — the test's clock must match the guard's.
++_TODAY = datetime.now(tz=UTC).date()
++
++
++def _make_store(path: Path, session_dates: list[str]) -> Path:
++    conn = sqlite3.connect(path)
++    conn.execute("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, date TEXT)")
++    conn.executemany(
++        "INSERT INTO sessions VALUES (?, ?)",
++        [(f"s{i}", d) for i, d in enumerate(session_dates)],
++    )
++    conn.commit()
++    conn.close()
++    return path
++
++
++def test_fresh_store_passes(tmp_path):
++    store = _make_store(tmp_path / "fresh.db", [_TODAY.isoformat()])
++    _assert_store_fresh(store)  # must not raise
++
++
++def test_stale_store_aborts(tmp_path):
++    old = (_TODAY - timedelta(days=90)).isoformat()
++    store = _make_store(tmp_path / "stale.db", [old, old])
++    with pytest.raises(SystemExit) as exc_info:
++        _assert_store_fresh(store)
++    assert exc_info.value.code == 1
++
++
++def test_empty_store_aborts(tmp_path):
++    store = _make_store(tmp_path / "empty.db", [])
++    with pytest.raises(SystemExit) as exc_info:
++        _assert_store_fresh(store)
++    assert exc_info.value.code == 1
++
++
++def test_boundary_respects_days_window(tmp_path):
++    just_inside = (_TODAY - timedelta(days=29)).isoformat()
++    store = _make_store(tmp_path / "edge.db", [just_inside])
++    _assert_store_fresh(store, days=30)  # must not raise
++    with pytest.raises(SystemExit):
++        _assert_store_fresh(store, days=7)

@@ -25,11 +25,15 @@ from typing import Any, Protocol
 
 import structlog
 
+from telemetry.pricing import add_usage
+
 log = structlog.get_logger(__name__)
 
 # Relative cost weights: multiples of the input-token price (Anthropic cache pricing).
-# "cost units" throughout = token counts weighted by these, so percentages reflect
-# spend, not raw message counts. Output priced at ~5x input across Claude models.
+# "cost units" throughout = token counts weighted by these, the same for every model, so a
+# share of cost units is closer to a share of tokens than of spend. Dollars per model come
+# from `model_tokens_buckets` and `telemetry.pricing` (#211); these weights stay for the
+# series that started before the buckets existed.
 COST_INPUT = 1.0
 COST_CACHE_WRITE = 1.25
 COST_CACHE_READ = 0.1
@@ -443,6 +447,8 @@ class _Usage:
     model_counts: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     model_costs: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     model_tokens: dict[str, int] = field(default_factory=lambda: defaultdict(int))
+    # {model: {input, output, cache_read, cache_write_5m, cache_write_1h}}, for USD pricing.
+    model_buckets: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def add(self, record: dict[str, Any]) -> None:
         msg = record.get("message", {})
@@ -468,6 +474,7 @@ class _Usage:
             self.model_counts[model_id] += 1
             self.model_costs[model_id] += cost
             self.model_tokens[model_id] += usage.get("output_tokens", 0)
+            add_usage(self.model_buckets, model_id, usage)
 
     @property
     def primary_model(self) -> str:
@@ -761,6 +768,100 @@ def _skill_costs(records: list[dict[str, Any]]) -> dict[str, float]:
     return costs
 
 
+# A gap between two records longer than this counts as this long: the session sat idle.
+# 30 minutes, as in claude-code-karma. Measured here on 2026-12-26 over 22.8k transcripts:
+# 99.9% of gaps between consecutive records are under 11 minutes, 526 are over 10 minutes and
+# 137 over 30, so the cap changes only the long idle stretches whichever of 10-30 is chosen.
+ACTIVE_IDLE_CAP_MINUTES = 30
+
+
+def _active_minutes(records: list[dict[str, Any]]) -> float | None:
+    """Minutes between consecutive timestamped records, each gap capped, in file order.
+
+    `duration_minutes` is first to last user record, so a session left open overnight reads
+    as hundreds of minutes. None when fewer than two records carry a timestamp.
+    """
+    times = [t for r in records if (t := _parse_timestamp(r)) is not None]
+    if len(times) < 2:
+        return None
+    cap = ACTIVE_IDLE_CAP_MINUTES * 60
+    seconds = sum(min(max((b - a).total_seconds(), 0.0), cap) for a, b in pairwise(times))
+    return round(seconds / 60, 1)
+
+
+# check_grade values (#212). Positive proof only: a message saying the tests pass never
+# raises a session above `claimed`. `externally_verified` (CI passed on the session's PR) is
+# set when reading, by joining the PR (telemetry.check_grade), not here.
+CHECK_SELF = "self_checked"
+CHECK_CLAIMED = "claimed"
+CHECK_NONE = "none"
+CHECK_NO_EDITS = "n/a"
+
+# Commands that count as a check. A check run through a subagent, or a target not listed
+# (`make all`), is not recognised. A recognised check shows that one ran and passed, not
+# that it covered the change.
+_CHECK_COMMANDS = frozenset(
+    {
+        "pytest",
+        "ruff",
+        "mypy",
+        "pyright",
+        "pre-commit",
+        "make test",
+        "make lint",
+        "make check",
+        "make gate",
+        "npm test",
+        "npm run test",
+        "pnpm test",
+        "yarn test",
+    }
+)
+_PASS_CLAIM = re.compile(
+    r"\b(tests?|checks?|lint|ruff|mypy|pytest|suite)\b[^.\n]{0,40}"
+    r"\b(pass|passes|passed|passing|green|clean)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_check(tool_input: object) -> bool:
+    tokens = _sequence_tokens("Bash", tool_input)
+    return any(t.removeprefix("Bash:") in _CHECK_COMMANDS for t in tokens)
+
+
+def _check_grade(records: list[dict[str, Any]]) -> str:
+    """Did a check run and pass after the session's last edit?
+
+    `self_checked`: a check command (`_CHECK_COMMANDS`) ran after the last edit and its
+    result was not an error. `claimed`: no such check, but an assistant message after the
+    last edit says tests or checks pass. `none`: edits and neither. `n/a`: no edits.
+    """
+    last_edit: int | None = None
+    for idx, record in enumerate(records):
+        if record.get("type") == "assistant" and any(
+            b.get("name") in _EDIT_TOOLS for b in _blocks([record], "tool_use")
+        ):
+            last_edit = idx
+    if last_edit is None:
+        return CHECK_NO_EDITS
+    after = records[last_edit:]
+    checks = {
+        b.get("id")
+        for b in _blocks([r for r in after if r.get("type") == "assistant"], "tool_use")
+        if b.get("name") == "Bash" and _is_check(b.get("input"))
+    }
+    checks.discard(None)
+    for block in _blocks([r for r in after if r.get("type") == "user"], "tool_result"):
+        if block.get("tool_use_id") in checks and not block.get("is_error"):
+            return CHECK_SELF
+    claimed = any(
+        _PASS_CLAIM.search(_text(r.get("message", {}).get("content")))
+        for r in after
+        if r.get("type") == "assistant"
+    )
+    return CHECK_CLAIMED if claimed else CHECK_NONE
+
+
 def _read_edit_ratio(tool_counts: dict[str, int]) -> float | None:
     """Reads per edit; should be > 1 (understand before changing). None with no edits."""
     edit_calls = sum(tool_counts.get(name, 0) for name in ("Edit", "Write", "MultiEdit"))
@@ -796,6 +897,8 @@ def parse_session(path: Path) -> dict[str, Any] | None:
         "start_time": start.isoformat(),
         "end_time": end.isoformat(),
         "duration_minutes": round((end - start).total_seconds() / 60, 1),
+        "active_minutes": _active_minutes(records),
+        "check_grade": _check_grade(records),
         # Human turns only. `user_msgs` is ~92% tool_result records (measured
         # 2026-07-20, n=3869 over 60 transcripts), so len(user_msgs) reported
         # roughly 12x the real prompt count and made msgs_per_day meaningless.
@@ -823,6 +926,7 @@ def parse_session(path: Path) -> dict[str, Any] | None:
         "models": dict(usage.model_counts),
         "model_costs": {k: round(v, 1) for k, v in usage.model_costs.items()},
         "model_output_tokens": dict(usage.model_tokens),
+        "model_tokens_buckets": usage.model_buckets,
         "primary_model": usage.primary_model,
         "files_modified": len(_files_modified(records)),
         "first_prompt": _first_prompt(user_msgs),

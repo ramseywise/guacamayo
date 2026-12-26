@@ -209,15 +209,19 @@ def _session_health_viz(rows: list[dict[str, Any]], n: int) -> str:
         ("10\u201330m", 10, 30, "linear-gradient(180deg,#fbbf24,#f7936a)"),
         ("30m+", 30, float("inf"), "linear-gradient(180deg,#f76a8a,#c04080)"),
     ]
-    dur_rows = [r for r in rows if r.get("duration_min") is not None]
+    # Active time (#212): the sum of gaps between records, each capped at 30 minutes, so a
+    # session left open overnight is not read as a long one. Wall clock stays beside it.
+    dur_rows = [r for r in rows if r.get("active_min") is not None]
     dur_counts = []
     for label, lo, hi, grad in dur_buckets:
-        cnt = sum(1 for r in dur_rows if lo <= float(r["duration_min"]) < hi)
+        cnt = sum(1 for r in dur_rows if lo <= float(r["active_min"]) < hi)
         dur_counts.append((label, cnt, grad))
     dur_peak = max((c for _, c, _ in dur_counts), default=1) or 1
-    dur_vals = [float(r["duration_min"]) for r in dur_rows]
+    dur_vals = [float(r["active_min"]) for r in dur_rows]
     med_dur = _percentile(dur_vals, 50) if dur_vals else 0.0
     avg_dur = sum(dur_vals) / len(dur_vals) if dur_vals else 0.0
+    wall_vals = [float(r["duration_min"]) for r in rows if r.get("duration_min") is not None]
+    med_wall = _percentile(wall_vals, 50) if wall_vals else 0.0
     rt_bars = "".join(
         f'<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:3px">'
         f'<div style="font-size:10px;color:var(--text-1);font-weight:600">{cnt}</div>'
@@ -267,8 +271,9 @@ def _session_health_viz(rows: list[dict[str, Any]], n: int) -> str:
         f'<div style="margin-top:12px">{para_bar}</div></div>'
         '<div class="card">'
         '<div class="card-title">Session Duration</div>'
-        f'<p class="card-note">{len(dur_rows):,} timed. '
-        f"Median {_fmt_duration(med_dur)}, avg {_fmt_duration(avg_dur)}.</p>"
+        f'<p class="card-note">Active time, {len(dur_rows):,} sessions (gaps over 30 min '
+        f"left out). Median {_fmt_duration(med_dur)}, avg {_fmt_duration(avg_dur)}. "
+        f"Wall clock median {_fmt_duration(med_wall)} over {len(wall_vals):,}.</p>"
         f'<div style="display:flex;gap:6px;align-items:flex-end;height:90px;margin-top:12px">'
         f"{rt_bars}</div></div>"
         '<div class="card">'

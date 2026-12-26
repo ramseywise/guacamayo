@@ -1,0 +1,401 @@
+diff --git a/scripts/telemetry-cron.sh b/scripts/telemetry-cron.sh
+index acc1f13..e70b284 100755
+--- a/scripts/telemetry-cron.sh
++++ b/scripts/telemetry-cron.sh
+@@ -192,6 +192,13 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
+     fi
+
+     if [ -n "${trigger_reason}" ]; then
++        # Reclaim a stale lock first (2026-11-20: insights-spawn.lock sat from
++        # 2026-08-21 to 2026-11-20 after a killed run, declining every spawn since).
++        # A lock older than 2h cannot belong to a live `claude -p`.
++        if [ -d "${INSIGHTS_LOCK}" ] && find "${INSIGHTS_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
++            echo "$(date '+%Y-%m-%d %H:%M:%S') insights-trigger: reclaiming stale lockfile (>120 min)" >> "${INSIGHTS_LOG}"
++            rmdir "${INSIGHTS_LOCK}" 2>/dev/null || true
++        fi
+         # Acquire lockfile (non-blocking mkdir) — guards both the marker write
+         # and the headless spawn against a concurrent facts run.
+         if ! mkdir "${INSIGHTS_LOCK}" 2>/dev/null; then
+@@ -215,14 +222,16 @@ if [ "${INSIGHTS_TRIGGER_ENABLED:-}" = "1" ] && [ "${MODE}" = "facts" ]; then
+                 printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_insights\",\"outcome\":\"declined\",\"reason\":\"already_ran_today\",\"evidence\":{\"growth_count\":${growth_count},\"insights_stale\":${insights_stale}}}" >> "${INSIGHTS_ACTIONS_LOG}"
+             else
+                 echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: spawning /meta-insights (sonnet) — ${trigger_reason}" >> "${INSIGHTS_LOG}"
+-                touch "${INSIGHTS_STAMP}"
+                 spawn_outcome="acted"
+                 spawn_error=""
++                # Stamp only after a successful spawn (M1, 2026-11-20): a stamp written
++                # before the spawn hid every failed run as "already ran today".
+                 if claude -p "/meta-insights" --model sonnet >> "${LOG_FILE}" 2>&1; then
+-                    echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: claude exited 0" >> "${INSIGHTS_LOG}"
++                    touch "${INSIGHTS_STAMP}"
++                    echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: claude exited 0, stamp ${INSIGHTS_STAMP}, output ${LOG_FILE}" >> "${INSIGHTS_LOG}"
+                 else
+                     spawn_outcome="declined"
+-                    spawn_error="claude exited non-zero"
++                    spawn_error="claude exited $? (no stamp written; see ${LOG_FILE})"
+                     echo "$(date '+%Y-%m-%d %H:%M:%S') insights-spawn: FAILED — ${spawn_error}" >> "${INSIGHTS_LOG}"
+                 fi
+                 _ts="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+@@ -266,6 +275,12 @@ if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "board" ]; then
+         log "retro-spawn: retro_due=${retro_due} retro_acked=${retro_acked}"
+
+         if [ "${retro_due}" -gt "${retro_acked}" ] 2>/dev/null; then
++            # Reclaim a stale lock (>120 min cannot be a live spawn) — see the
++            # insights block above for the 2026-08-21 incident this guards against.
++            if [ -d "${RETRO_LOCK}" ] && find "${RETRO_LOCK}" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
++                log "retro-spawn: reclaiming stale lockfile (>120 min)"
++                rmdir "${RETRO_LOCK}" 2>/dev/null || true
++            fi
+             # Acquire lockfile (exclusive, non-blocking)
+             if ! mkdir "${RETRO_LOCK}" 2>/dev/null; then
+                 log "retro-spawn: lockfile held, skipping"
+@@ -281,14 +296,17 @@ if [ "${RETRO_SPAWN_ENABLED:-}" = "1" ] && [ "${MODE}" = "board" ]; then
+                     printf '%s\n' "{\"ts\":\"${_ts}\",\"action\":\"spawn_retro\",\"outcome\":\"declined\",\"reason\":\"already_ran_today\",\"evidence\":{\"retro_due\":${retro_due},\"retro_acked\":${retro_acked}}}" >> "${ACTIONS_LOG}"
+                 else
+                     log "retro-spawn: spawning /meta-retro (sonnet)"
+-                    touch "${RETRO_STAMP}"
+                     spawn_outcome="acted"
+                     spawn_error=""
++                    # Stamp only after a successful spawn (M1, 2026-11-20): daily
++                    # retro-spawn-* stamps since 2026-09-01 with zero retro output were
++                    # failed spawns masked by a stamp written before the run.
+                     if claude -p "/meta-retro" --model sonnet >> "${LOG_FILE}" 2>&1; then
+-                        log "retro-spawn: claude exited 0"
++                        touch "${RETRO_STAMP}"
++                        log "retro-spawn: claude exited 0, stamp ${RETRO_STAMP}, output ${LOG_FILE}"
+                     else
+                         spawn_outcome="declined"
+-                        spawn_error="claude exited non-zero"
++                        spawn_error="claude exited $? (no stamp written; see ${LOG_FILE})"
+                         log "retro-spawn: FAILED — ${spawn_error}"
+                     fi
+                     rmdir "${RETRO_LOCK}"
+diff --git a/src/telemetry/__main__.py b/src/telemetry/__main__.py
+index aaa1c94..111c9ca 100644
+--- a/src/telemetry/__main__.py
++++ b/src/telemetry/__main__.py
+@@ -1335,7 +1335,7 @@ def _run_facts() -> None:
+                 "VERDICT-TRAJECTORIES": render_verdict_trajectories_region(read_verdicts(store)),
+                 "MEASUREMENT-GAP": render_measurement_gap_region(read_verdicts(store)),
+                 "HARNESS": render_harness_region(
+-                    repo_root / "logs", Path(args.hook_pass_log).expanduser(), store
++                    repo_root / "logs", Path(args.hook_log).expanduser(), store
+                 ),
+                 "RUNWAY": render_runway_region(experiments or None, store),
+                 "DECISION-LOG": render_decision_log_region(read_actions(actions_log_path)),
+@@ -1354,7 +1354,7 @@ def _run_facts() -> None:
+                     if args.ledger_log
+                     else Path(args.ledger).expanduser().parent / "tooling-ledger-log.md",
+                     reflections_dir=repo_root / ".sounding" / "reflections",
+-                    pass_log=Path(args.hook_pass_log).expanduser(),
++                    hook_log=Path(args.hook_log).expanduser(),
+                 ),
+                 "DATA-BLOCK": render_data_block_region(store),
+             }
+diff --git a/src/telemetry/dashboard.py b/src/telemetry/dashboard.py
+index e330242..4cde71a 100644
+--- a/src/telemetry/dashboard.py
++++ b/src/telemetry/dashboard.py
+@@ -7566,7 +7566,7 @@ def _harness_cell(
+
+ def render_harness_region(
+     logs_dir: Path,
+-    pass_log: Path,
++    hook_log: Path,
+     store: Path,
+     *,
+     now: _datetime | None = None,
+@@ -7575,7 +7575,11 @@ def render_harness_region(
+     """HARNESS region: collection-job liveness from the logs themselves.
+
+     Cells: board (10-min tick), facts (daily), verdict scoring (newest
+-    `run_at` in the store), hook pass-log breadth (unique hooks vs threshold).
++    `run_at` in the store), hook-log breadth (unique hooks vs threshold).
++
++    `hook_log` is `.hook-log.jsonl` (the `log_event` stream), not the pass log:
++    no hook has written to `.hook-pass-log.jsonl` since 2026-09-01, so the
++    breadth cell measured a dead logger for 80 days (retro R14, F2).
+     """
+     # Naive *local* wall-clock, to match the clock the cron wrapper stamps the
+     # logs with (structlog lines in the same files are UTC; those are not the
+@@ -7632,10 +7636,10 @@ def render_harness_region(
+         f'<div class="hz-detail">{v_detail}</div></div>'
+     )
+
+-    # Hook breadth: unique hooks writing the pass log vs the threshold. Full
+-    # log + narrow breadth means most hooks exit 0 without calling log_pass —
+-    # unobservable, not absent.
+-    hook_events = parse_hook_log(pass_log)
++    # Hook breadth: unique hooks writing the event log vs the threshold. Narrow
++    # breadth means most hooks exit 0 without calling log_event — unobservable,
++    # not absent.
++    hook_events = parse_hook_log(hook_log)
+     hook_counts = Counter(str(e.get("hook") or "") for e in hook_events if e.get("hook"))
+     breadth = len(hook_counts)
+     if breadth >= hook_threshold:
+@@ -7650,13 +7654,13 @@ def render_harness_region(
+         h_state, h_color, h_bg = "&#10007; empty log", "var(--bad)", "var(--bad-bg)"
+     top = ", ".join(f"<code>{html.escape(k)}</code> {v}" for k, v in hook_counts.most_common(3))
+     h_detail = (
+-        f"<b>{breadth}</b> unique hooks across {len(hook_events)} pass events"
++        f"<b>{breadth}</b> unique hooks across {len(hook_events)} hook events"
+         f"{' (' + top + ')' if top else ''}. Breadth below {hook_threshold} means "
+         "hooks exit 0 without logging — unobservable, not absent."
+     )
+     hooks_cell = (
+         f'<div class="hz-cell" style="--hc:{h_color}">'
+-        '<div class="hz-name">hook pass-log</div><div class="hz-sub">per tool call</div>'
++        '<div class="hz-name">hook log</div><div class="hz-sub">per tool call</div>'
+         f'<span class="hz-state" style="background:{h_bg};color:{h_color}">{h_state}</span>'
+         f'<div class="hz-detail">{h_detail}</div></div>'
+     )
+@@ -7665,7 +7669,7 @@ def render_harness_region(
+         f'<div class="hz">{board_cell}{facts_cell}{verdict_cell}{hooks_cell}</div>'
+         f'<p style="font-size:11px;color:var(--text-3);margin-top:10px">Derived from '
+         f"<code>logs/telemetry-*.log</code> (exit-0 completions only), "
+-        f"<code>experiment_verdicts</code>, and the hook pass log at render time. "
++        f"<code>experiment_verdicts</code>, and <code>.hook-log.jsonl</code> at render time. "
+         f"Cell state asserts on recency and breadth, never exit code.</p>"
+     )
+
+@@ -7743,7 +7747,7 @@ def render_plane_counts_regions(
+     experiments: list[Experiment] | None,
+     ledger_log_path: Path | None,
+     reflections_dir: Path | None,
+-    pass_log: Path,
++    hook_log: Path,
+     hook_threshold: int = _HARNESS_HOOK_THRESHOLD,
+ ) -> dict[str, str]:
+     """The three PLANE-COUNTS-* regions, keyed ready for the injection dict."""
+@@ -7783,11 +7787,11 @@ def render_plane_counts_regions(
+         f"<b>{decisive}</b> decisive in the latest run"
+     )
+
+-    hook_events = parse_hook_log(pass_log)
++    hook_events = parse_hook_log(hook_log)
+     breadth = len({str(e.get("hook") or "") for e in hook_events if e.get("hook")})
+     control = (
+-        f"<b>{breadth}</b> unique hooks in the pass log (threshold <b>{hook_threshold}</b>) "
+-        f"&middot; <b>{len(hook_events)}</b> pass events recorded"
++        f"<b>{breadth}</b> unique hooks in the hook log (threshold <b>{hook_threshold}</b>) "
++        f"&middot; <b>{len(hook_events)}</b> hook events recorded"
+     )
+
+     return {
+diff --git a/src/telemetry/signals.py b/src/telemetry/signals.py
+index c0b2e86..8cd7639 100644
+--- a/src/telemetry/signals.py
++++ b/src/telemetry/signals.py
+@@ -27,9 +27,10 @@ The four states
+ The registry has two parts: ``_ENTRIES`` (Signal objects with REGISTERED /
+ NEEDS_COLLECTION / UNOBSERVABLE states) and ``_UNOBSERVABLE`` (names that have
+ no conceivable event stream). Together they cover every slug an author might
+-write. Run ``python -m telemetry.signals`` for the live count; as of 2026-08-19:
+-28 ``_ENTRIES`` (21 REGISTERED) + 36 ``_UNOBSERVABLE`` names = 64 declared; 21
+-scorable.
++write. Run ``python -m telemetry.signals`` for the live count; as of 2026-11-20:
++31 ``_ENTRIES`` (24 REGISTERED) + 36 ``_UNOBSERVABLE`` names = 67 declared; 24
++scorable (retro R14 added file-not-found-per-100-sessions, agent-calls-model-set,
++unique-hooks-in-hook-log).
+
+ Source bundle
+ -------------
+@@ -225,17 +226,70 @@ def _file_not_found_errors(src: SignalSources) -> float | None:
+     return total if seen else None
+
+
++def _file_not_found_per_100_sessions(src: SignalSources) -> float | None:
++    """`file_not_found` tool errors per 100 scored sessions (retro R14, F3).
++
++    The absolute count (`file-not-found-errors`) cannot be compared across
++    windows of different length -- a 3-day target of "<120" scored FAILED against
++    a 50-day window of 337. Normalising by session count makes the target
++    window-independent. Baseline 2026-11-20: 63.5 (dry-run), 72.9 (factstore).
++    """
++    sessions = [r for r in src.sessions if r.get("tool_errors")]
++    if not sessions:
++        return None
++    total = _file_not_found_errors(src)
++    if total is None:
++        return None
++    return round(100.0 * total / len(sessions), 1)
++
++
++def _agent_calls_model_set_pct(src: SignalSources) -> float | None:
++    """Percent of `Agent` tool calls that set `model:` explicitly (retro R14, F1).
++
++    Reads the per-session `agent_calls` / `agent_calls_model_set` columns the
++    librarian cartographer emits (`session_parser.py`, 2026-11-20). Rows parsed
++    before that carry NULL and are skipped. Returns None until at least one
++    session with an Agent call has been re-parsed. Baseline at registration:
++    2.6% (feedback-log 2026-11-20, C2).
++    """
++    calls = 0
++    with_model = 0
++    for r in src.sessions:
++        n = r.get("agent_calls")
++        if n is None:
++            continue
++        calls += int(n or 0)
++        with_model += int(r.get("agent_calls_model_set") or 0)
++    if calls == 0:
++        return None
++    return round(100.0 * with_model / calls, 1)
++
++
+ def _unique_hooks_in_pass_log(src: SignalSources) -> float | None:
+     """Distinct hooks that ever call `log_pass` (measured: 2).
+
+     The ledger hypothesis is that the pass-log logger exists but hooks do not
+     call it. This counts the distinct callers, which is the claim's own metric.
++    DEAD LOGGER since 2026-09-01 -- no hook has written to the pass log; use
++    `_unique_hooks_in_hook_log` for breadth (retro R14, F2).
+     """
+     if not src.hook_pass_log:
+         return None
+     return float(len({d.get("hook") for d in src.hook_pass_log if d.get("hook")}))
+
+
++def _unique_hooks_in_hook_log(src: SignalSources) -> float | None:
++    """Distinct hooks writing to `.hook-log.jsonl` via `log_event` (retro R14, F2).
++
++    This is the live stream: 2,424 rows / 10 hooks between 2026-10-02 and
++    2026-11-20, while the pass log received 0. Measures hook breadth where the
++    hooks actually log.
++    """
++    if not src.hook_log:
++        return None
++    return float(len({d.get("hook") for d in src.hook_log if d.get("hook")}))
++
++
+ def _co_authored_by_in_drafted_commits(src: SignalSources) -> float | None:
+     """Commits carrying a Claude co-author trailer (measured: 14).
+
+@@ -560,14 +614,41 @@ _ENTRIES: list[Signal] = [
+         REGISTERED,
+         KIND_SESSION,
+         _file_not_found_errors,
+-        "Total file_not_found tool errors (192 of 1356 at registration).",
++        "Total file_not_found tool errors (192 of 1356 at registration). Absolute "
++        "over the window — prefer file-not-found-per-100-sessions for targets.",
++    ),
++    Signal(
++        "file-not-found-per-100-sessions",
++        REGISTERED,
++        KIND_SESSION,
++        _file_not_found_per_100_sessions,
++        "file_not_found tool errors per 100 scored sessions (63.5 at registration, "
++        "2026-11-20). Window-independent successor to file-not-found-errors.",
++    ),
++    Signal(
++        "agent-calls-model-set",
++        REGISTERED,
++        KIND_SESSION,
++        _agent_calls_model_set_pct,
++        "Percent of Agent tool calls with model: set (2.6% at registration, "
++        "2026-11-20). Reads agent_calls / agent_calls_model_set columns; None until "
++        "librarian re-parses sessions with those columns.",
+     ),
+     Signal(
+         "unique-hooks-in-pass-log",
+         REGISTERED,
+         KIND_HOOKLOG,
+         _unique_hooks_in_pass_log,
+-        "Distinct hooks calling log_pass (2 at registration).",
++        "Distinct hooks calling log_pass (2 at registration). DEAD LOGGER since "
++        "2026-09-01 — the pass log receives no rows; see unique-hooks-in-hook-log.",
++    ),
++    Signal(
++        "unique-hooks-in-hook-log",
++        REGISTERED,
++        KIND_HOOKLOG,
++        _unique_hooks_in_hook_log,
++        "Distinct hooks writing .hook-log.jsonl via log_event (10 at registration, "
++        "2026-11-20). The live hook-breadth signal.",
+     ),
+     Signal(
+         "co-authored-by-in-drafted-commits",
+diff --git a/tests/telemetry/test_dashboard.py b/tests/telemetry/test_dashboard.py
+index edd1e9e..3ba0116 100644
+--- a/tests/telemetry/test_dashboard.py
++++ b/tests/telemetry/test_dashboard.py
+@@ -3131,7 +3131,7 @@ def test_plane_counts_regions_derive_every_count(tmp_path: Path) -> None:
+         experiments=[Experiment("e1", "m", "hypothesis", "2026-08-01")],
+         ledger_log_path=ledger_log,
+         reflections_dir=reflections,
+-        pass_log=pass_log,
++        hook_log=pass_log,
+     )
+
+     work = regions["PLANE-COUNTS-WORK"]
+@@ -3146,7 +3146,7 @@ def test_plane_counts_regions_derive_every_count(tmp_path: Path) -> None:
+     assert "<b>1</b> live hypotheses" in meta
+
+     control = regions["PLANE-COUNTS-CONTROL"]
+-    assert "<b>2</b> unique hooks" in control and "<b>3</b> pass events" in control
++    assert "<b>2</b> unique hooks" in control and "<b>3</b> hook events" in control
+
+
+ def test_runway_region_positions_overdue_and_undated_rows(tmp_path: Path) -> None:
+diff --git a/tests/telemetry/test_signals.py b/tests/telemetry/test_signals.py
+index 215f4c2..b7525f6 100644
+--- a/tests/telemetry/test_signals.py
++++ b/tests/telemetry/test_signals.py
+@@ -119,6 +119,57 @@ def test_unique_hooks_in_pass_log_none_when_log_absent() -> None:
+     assert signals.resolve("unique-hooks-in-pass-log", SignalSources()) is None
+
+
++def test_unique_hooks_in_hook_log_counts_distinct_hooks() -> None:
++    """R14 F2: breadth is read from the live log_event stream, not the dead pass log."""
++    src = SignalSources(
++        hook_log=[
++            {"hook": "risky_git_guard", "exit_code": 0},
++            {"hook": "risky_git_guard", "exit_code": 2},
++            {"hook": "bash_nudge", "exit_code": 0},
++            {"hook": "protected_path_guard", "exit_code": 0},
++        ],
++        hook_pass_log=[{"hook": "risky_git_guard"}],
++    )
++    assert signals.resolve("unique-hooks-in-hook-log", src) == 3.0
++    assert signals.resolve("unique-hooks-in-pass-log", src) == 1.0
++
++
++def test_unique_hooks_in_hook_log_none_when_log_absent() -> None:
++    assert signals.resolve("unique-hooks-in-hook-log", SignalSources()) is None
++
++
++def test_file_not_found_per_100_sessions_normalises_by_sessions_with_errors() -> None:
++    """R14 F3: 3 misses over 4 error-bearing sessions = 75 per 100."""
++    rows = [
++        _session(tool_errors=json.dumps({"file_not_found": 2})),
++        _session(tool_errors=json.dumps({"file_not_found": 1, "command_failed": 3})),
++        _session(tool_errors=json.dumps({"command_failed": 1})),
++        _session(tool_errors=json.dumps({"edit_failed": 1})),
++        _session(tool_errors=None),  # no error data: excluded from the denominator
++    ]
++    assert signals.resolve("file-not-found-per-100-sessions", SignalSources(sessions=rows)) == 75.0
++
++
++def test_file_not_found_per_100_sessions_none_without_error_data() -> None:
++    rows = [_session(tool_errors=""), _session(tool_errors=None)]
++    assert signals.resolve("file-not-found-per-100-sessions", SignalSources(sessions=rows)) is None
++
++
++def test_agent_calls_model_set_ratio() -> None:
++    """R14 F1: 1 of 4 Agent calls set model: -> 25%; NULL rows (pre-column parses) skipped."""
++    rows = [
++        _session(agent_calls=3, agent_calls_model_set=1),
++        _session(agent_calls=1, agent_calls_model_set=0),
++        _session(agent_calls=None, agent_calls_model_set=None),
++    ]
++    assert signals.resolve("agent-calls-model-set", SignalSources(sessions=rows)) == 25.0
++
++
++def test_agent_calls_model_set_none_without_agent_calls() -> None:
++    rows = [_session(agent_calls=0, agent_calls_model_set=0), _session()]
++    assert signals.resolve("agent-calls-model-set", SignalSources(sessions=rows)) is None
++
++
+ def test_co_authored_by_sums_trailer_commits() -> None:
+     src = SignalSources(
+         git_activity=[

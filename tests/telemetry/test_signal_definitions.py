@@ -161,7 +161,8 @@ def _decide(runs: list[dict[str, Any]]) -> graduation.Decision:
     from datetime import date
 
     (row,) = graduation.active_rows(LEDGER)
-    return graduation.decide(row, runs, date(2026, 12, 8))
+    later = SignalSources(sessions=[{"date": "2026-12-07", "bash_antipatterns": 12}] * 12)
+    return graduation.decide(row, runs, date(2026, 12, 8), later)
 
 
 def test_a_streak_on_one_calculation_graduates() -> None:

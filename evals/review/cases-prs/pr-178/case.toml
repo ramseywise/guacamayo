@@ -1,0 +1,6 @@
+label = "changed"
+pr = 178
+closes = []
+base = "a4ed51526f71b9131c68322a4f2972e13552f3ed"
+revision = "382f2f0d0f50fad9432ade88a905a5569ef5f432"
+evidence = "the author's own follow-up in the same pull request: 6be752a7 (feat: add 'failed' outcome to telemetry actions and update d) changed scripts/telemetry-cron.sh, src/telemetry/__main__.py, src/telemetry/dashboard.py, src/telemetry/signals.py. No review recorded"

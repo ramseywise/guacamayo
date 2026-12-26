@@ -1,0 +1,116 @@
+diff --git a/review/docs/models.md b/review/docs/models.md
+index e90ec7f..bfac7e1 100644
+--- a/review/docs/models.md
++++ b/review/docs/models.md
+@@ -26,9 +26,9 @@ frontmatter > skill-text spawn instructions > this ref (session choice is Ramsey
+
+ | Tier | Skills | Why |
+ |------|--------|-----|
+-| **Fable** | `/workflow-plan`, `/workflow-research` (synthesis phases), `/workflow-review`, `/code-review` (level 2+), `/workflow-retro`, `/sanyi` (esp. audit), `/design-sprint`, `/design-initiative`, `/design-prototype`, `/skill-creator`, `/mcp-builder` (design phases), multi-file refactors with tricky dependencies | Verdicts, architecture, design, contract judgment, changes to the tooling itself — errors compound; fable is the top judgment tier |
++| **Fable** | `/workflow-plan`, `/workflow-research` (synthesis phases), `/workflow-review`, `/code-review` (level 2+), `/meta-retro`, `/sanyi` (esp. audit), `/design-sprint`, `/design-initiative`, `/design-prototype`, `/skill-creator`, `/mcp-builder` (design phases), multi-file refactors with tricky dependencies | Verdicts, architecture, design, contract judgment, changes to the tooling itself — errors compound; fable is the top judgment tier |
+ | **Opus (5)** | Default for all other sessions; ad-hoc work; any fable-tier skill when fable is unavailable | Session default — strong judgment without fable-tier cost |
+-| **Sonnet** | `/workflow-execute`, `/code-debug`, `/git-pr`, `/github-projects`, `/workflow-insights`, `/design-prototype` (spike execution), `/code-review` level:1 | Plan is already made or task is bounded; needs competence, not maximal judgment |
++| **Sonnet** | `/workflow-execute`, `/code-debug`, `/git-pr`, `/github-projects`, `/meta-insights`, `/design-prototype` (spike execution), `/code-review` level:1 | Plan is already made or task is bounded; needs competence, not maximal judgment |
+ | **Any / haiku-ok** | `/git-commit`, `/workflow-research` fan-out mode (its sub-agents are haiku by design), `/keybindings-help` | Mechanical or already delegating downward |
+
+ `/code-review` level:3 graduates to fable (full sanyi audit inside).
+@@ -46,8 +46,8 @@ frontmatter > skill-text spawn instructions > this ref (session choice is Ramsey
+
+ | Tier | Skills | Why |
+ |------|--------|-----|
+-| **Fable, always** | `/dream` (synthesis/transform pass) | Identity transforms; voice preservation is the most judgment-dense operation in the setup — cheap compression is how identity dies politely |
+-| **Any** | `/wake`, `/grow` | Read/append capture — no transforms by design |
++| **Fable, always** | `/meta-dream` (synthesis/transform pass) | Identity transforms; voice preservation is the most judgment-dense operation in the setup — cheap compression is how identity dies politely |
++| **Any** | `/meta-wake`, `/meta-grow` | Read/append capture — no transforms by design |
+
+ ## Rules of thumb
+
+@@ -56,8 +56,8 @@ frontmatter > skill-text spawn instructions > this ref (session choice is Ramsey
+ - Spawned agents with a defined plan: **haiku or sonnet** per task complexity. Observe;
+   upgrade if the agent reframes rather than executes.
+ - Fan-out research batches (haiku agents) don't care what the parent session runs.
+-- /workflow-plan, /workflow-review, /code-review (L2+), /workflow-retro, /sanyi audit,
+-  /dream synthesis, /design-* → fable (judgment-dense), invoked explicitly per skill.
++- /workflow-plan, /workflow-review, /code-review (L2+), /meta-retro, /sanyi audit,
++  /meta-dream synthesis, /design-* → fable (judgment-dense), invoked explicitly per skill.
+ - /workflow-execute runs in a FRESH session per item (plan doc as input) — never as a
+   continuation of the planning session (~5k fresh context beats compacted-150k).
+ - Never let a sub-agent's confident output skip main-model verification — model choice
+diff --git a/review/driver.py b/review/driver.py
+index e5dfae1..2762479 100644
+--- a/review/driver.py
++++ b/review/driver.py
+@@ -126,6 +126,7 @@ _DIMENSION_TO_AGENT_FILE: dict[str, str] = {
+     "safeguards": "safeguards",
+     "silent-failure": "silent-failure",
+     "leakage": "leakage",
++    "performance": "performance",
+     "wander": "wander",
+ }
+
+@@ -155,6 +156,7 @@ _DIMENSION_TO_REPORTER: dict[str, Reporter] = {
+     "safeguards": Reporter.SAFEGUARDS,
+     "silent-failure": Reporter.SILENT_FAILURE,
+     "leakage": Reporter.LEAKAGE,
++    "performance": Reporter.PERFORMANCE,
+     "wander": Reporter.WANDER,
+ }
+
+diff --git a/review/schemas/models.py b/review/schemas/models.py
+index d85de79..f58288b 100644
+--- a/review/schemas/models.py
++++ b/review/schemas/models.py
+@@ -83,6 +83,7 @@ class Reporter(str, Enum):
+     SAFEGUARDS = "safeguards"
+     SILENT_FAILURE = "silent_failure"
+     LEAKAGE = "leakage"
++    PERFORMANCE = "performance"
+     WANDER = "wander"
+
+
+@@ -109,6 +110,7 @@ REPORTER_ID_PREFIX: dict[str, str] = {
+     Reporter.SAFEGUARDS: "SG",
+     Reporter.SILENT_FAILURE: "SI",
+     Reporter.LEAKAGE: "LK",
++    Reporter.PERFORMANCE: "PF",
+     Reporter.WANDER: "WD",
+ }
+
+diff --git a/review/signals.py b/review/signals.py
+index 808eb0e..3a94603 100644
+--- a/review/signals.py
++++ b/review/signals.py
+@@ -183,6 +183,7 @@ ALWAYS_ON_DIMENSIONS = [
+     "safety",
+     "testing",
+     "silent-failure",
++    "performance",
+     "wander",
+ ]
+
+@@ -199,7 +200,7 @@ def active_dimensions(signals: dict[str, bool]) -> list[str]:
+     """Return the list of dimension names that should be dispatched.
+
+     Always-on: correctness, intent, architecture, safety, testing,
+-    silent-failure, wander
++    silent-failure, performance, wander
+     Conditional: runtime + safeguards (is_agent_code), leakage (is_ml_code),
+     contracts (has_sanyi_contracts)
+     """
+diff --git a/tests/review/test_signals.py b/tests/review/test_signals.py
+index 15c2334..dbe0dac 100644
+--- a/tests/review/test_signals.py
++++ b/tests/review/test_signals.py
+@@ -137,9 +137,10 @@ class TestActiveDimensions:
+         )
+         assert set(dims) == set(ALWAYS_ON_DIMENSIONS) | set(CONDITIONAL_DIMENSIONS)
+
+-    def test_registry_covers_eleven_dimensions(self):
++    def test_registry_covers_twelve_dimensions(self):
+         # The dimension vocabulary is reconciled with the galactus review-* family.
+-        assert len(set(ALWAYS_ON_DIMENSIONS) | set(CONDITIONAL_DIMENSIONS)) == 11
++        # 12 as of 2026-08-14, when performance was ported from galactus.
++        assert len(set(ALWAYS_ON_DIMENSIONS) | set(CONDITIONAL_DIMENSIONS)) == 12
+
+     def test_no_dimension_is_both_always_on_and_conditional(self):
+         assert not set(ALWAYS_ON_DIMENSIONS) & set(CONDITIONAL_DIMENSIONS)

@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 # ---------------------------------------------------------------------------
 # Registry states
@@ -50,6 +50,24 @@ def short_window(days: int, first: str | None) -> str | None:
     if not first or not 0 < days < MIN_WINDOW_DAYS:
         return None
     return f"{days} day{'s' if days != 1 else ''} from {first}"
+
+
+class Reading(float):
+    """A ratio's value with the sample size it was computed over (#213).
+
+    A float, so every caller that reads only the value is unchanged. `n` is the
+    denominator; for a cost-weighted share it is the number of sessions scored.
+    """
+
+    n: int
+
+    def __new__(cls, value: float, n: int) -> Self:
+        self = super().__new__(cls, value)
+        self.n = n
+        return self
+
+    def __reduce__(self) -> tuple[type[Reading], tuple[float, int]]:
+        return type(self), (float(self), self.n)
 
 
 @dataclass

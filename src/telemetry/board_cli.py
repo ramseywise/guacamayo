@@ -577,6 +577,18 @@ def _run_board() -> None:
     print(f"Columns: {col_str}")
 
 
+def _duplicates(projects_dir: Path) -> dict[str, list[dict[str, Any]]]:
+    """Session ids found in more than one project dir (#212), printed one per line with
+    their sizes and returned for the report. Measured 2026-12-26: none."""
+    from telemetry.consistency import duplicate_sessions
+
+    found = duplicate_sessions(projects_dir)
+    print(f"Session ids in more than one project dir: {len(found)}")
+    for sid, copies in found.items():
+        print(f"  {sid}: " + ", ".join(f"{p} ({size} bytes)" for p, size in copies))
+    return {sid: [{"project": p, "bytes": n} for p, n in copies] for sid, copies in found.items()}
+
+
 def _run_consistency() -> None:
     """Emit the board-consistency report `/wake` renders instead of re-deriving.
 
@@ -615,6 +627,11 @@ def _run_consistency() -> None:
         "--repos",
         default=",".join(ACTIVE_REPOS),
         help="Comma-separated repos to check (default: every repo in repos.toml)",
+    )
+    p.add_argument(
+        "--projects-dir",
+        default="~/.claude/projects",
+        help="Transcript root, checked for one session id in two project dirs",
     )
     args = p.parse_args()
 
@@ -675,6 +692,7 @@ def _run_consistency() -> None:
         unmatchable_plans=unmatchable_plans,
     )
     report["skipped_repos"] = skipped_repos
+    report["duplicate_sessions"] = _duplicates(Path(args.projects_dir).expanduser())
 
     out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)

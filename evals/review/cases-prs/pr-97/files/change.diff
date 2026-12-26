@@ -1,0 +1,462 @@
+diff --git a/review/README.md b/review/README.md
+index 0978d7f..a57f4c3 100644
+--- a/review/README.md
++++ b/review/README.md
+@@ -75,6 +75,17 @@ It runs between scope detection and the concurrent LLM dimension scans.
+
+ Tool detection order (first match wins): ruff → biome → eslint → golangci-lint → flake8.
+
++### Verdict contract
++
++`review/verdict.py` (`derive_merge_decision`) is the **sole implementation** of the
++merge-decision rules: blocker → `request_changes`; important/question/suggestion →
++`comment`; nits or nothing → `approve`; `dispatch_failed` → `insufficient_context`.
++The driver carries the result on `DriverResult.report` (a validated `ReviewReport`);
++skills (`/workflow-review` Stage 6, `/sanyi` review step 5) consume it via
++`review-cli verdict <findings.json>` — they never re-derive the rules in prose.
++Wander findings are excluded at the driver call site (wander emits questions by
++construction; counting it would make `approve` structurally unreachable).
++
+ Ad-hoc subcommands (still available for standalone use):
+ ```
+   review-cli detect-signals            # standalone signal detection
+diff --git a/review/cli.py b/review/cli.py
+index 14dbe19..4b260b1 100644
+--- a/review/cli.py
++++ b/review/cli.py
+@@ -80,6 +80,37 @@ def render_report_cmd(input):
+     click.echo(md)
+
+
++@main.command("verdict")
++@click.argument("input", type=click.File("r"), default="-")
++@click.option(
++    "--dispatch-failed",
++    is_flag=True,
++    default=False,
++    help="A reporter failed — findings may be incomplete; forces insufficient_context.",
++)
++def verdict_cmd(input, dispatch_failed):
++    """Compute the merge decision from a JSON array of ReviewFinding objects.
++
++    The single verdict entry point for skills (workflow-review Stage 6, sanyi
++    review step 5). Rules live in review/verdict.py — do not re-derive them.
++
++    Example:
++        uv run review-cli verdict combined-findings.json
++        echo '[]' | uv run review-cli verdict
++    """
++    from review.verdict import derive_merge_decision
++
++    try:
++        data = json.load(input)
++        if not isinstance(data, list):
++            raise TypeError("input must be a JSON array of ReviewFinding objects")
++        findings = [ReviewFinding.model_validate(f) for f in data]
++    except (ValueError, TypeError, KeyError) as exc:
++        click.echo(f"error: {exc}", err=True)
++        sys.exit(1)
++    click.echo(derive_merge_decision(findings, dispatch_failed=dispatch_failed).value)
++
++
+ @main.command("fingerprint")
+ @click.argument("input", type=click.File("r"), default="-")
+ @click.option("--repo", default=".", help="Repo identifier (used in sweep filenames)")
+@@ -237,7 +268,14 @@ def trends_cmd(repo, reviews_dir, output_format, previous_path, current_path):
+     default=None,
+     help="Claude Code session id (from hook payload). Stamped on each emitted finding row.",
+ )
+-def run_cmd(repo, files, reviews_dir, no_save, out_file, model, max_turns, session_id):
++@click.option(
++    "--report-json",
++    "report_json",
++    default=None,
++    type=click.Path(),
++    help="Write the validated ReviewReport (findings + merge_decision) as JSON.",
++)
++def run_cmd(repo, files, reviews_dir, no_save, out_file, model, max_turns, session_id, report_json):
+     """Run the deterministic review pipeline end-to-end.
+
+     Detects active dimensions, spawns dimension agents via the Claude Agent SDK,
+@@ -267,6 +305,10 @@ def run_cmd(repo, files, reviews_dir, no_save, out_file, model, max_turns, sessi
+     else:
+         click.echo(result.report_md)
+
++    if report_json and result.report is not None:
++        Path(report_json).write_text(result.report.model_dump_json(indent=2))
++        click.echo(f"Report JSON written to {report_json}", err=True)
++
+     if result.sweep_path:
+         click.echo(f"Sweep saved: {result.sweep_path}", err=True)
+     if result.trend_md:
+diff --git a/review/driver.py b/review/driver.py
+index b20fa1e..288d4ad 100644
+--- a/review/driver.py
++++ b/review/driver.py
+@@ -33,10 +33,12 @@ from review.fingerprint import (
+ )
+ from review.render import render_report
+ from review.schemas.models import (
++    MergeDecision,
+     MergeImpact,
+     Reporter,
+     ReporterDispatchEntry,
+     ReviewFinding,
++    ReviewReport,
+     StaticAnalysisResult,
+     SweepRecord,
+ )
+@@ -44,6 +46,7 @@ from review.signals import active_dimensions, detect_signals
+ from review.static_analysis import run_static_analysis
+ from review.trends import build_trend_report, render_trend_report
+ from review.validation import validate_finding
++from review.verdict import derive_merge_decision
+
+ # ---------------------------------------------------------------------------
+ # Config + result types
+@@ -101,6 +104,8 @@ class DriverResult:
+     dispatch: list[ReporterDispatchEntry] = field(default_factory=list)
+     exit_code: int = 0
+     static_analysis: StaticAnalysisResult | None = None
++    report: ReviewReport | None = None
++    merge_decision: MergeDecision | None = None
+
+
+ # ---------------------------------------------------------------------------
+@@ -781,32 +786,33 @@ async def _run_review_async(
+     wander_questions = [
+         f.claim.observation for f in merged_findings if f.reporter == Reporter.WANDER
+     ]
+-    # Derive merge_decision from findings
+-    has_blocker = any(f.severity.merge_impact == MergeImpact.BLOCKER for f in merged_findings)
+-    has_important = any(f.severity.merge_impact == MergeImpact.IMPORTANT for f in merged_findings)
+-    if errors:
+-        merge_decision = "insufficient_context"
+-    elif has_blocker:
+-        merge_decision = "request_changes"
+-    elif has_important:
+-        merge_decision = "comment"
+-    else:
+-        merge_decision = "approve"
+-
+-    report_data: dict[str, Any] = {
+-        "findings": [f.model_dump() for f in merged_findings],
+-        "merge_decision": merge_decision,
+-        "reporter_dispatch": [e.model_dump() for e in result.dispatch],
+-        "overall_understanding": (
++    # Verdict: single implementation in review/verdict.py. Wander is excluded at
++    # this call site — it emits questions by construction, so counting it would
++    # make approve structurally unreachable.
++    merge_decision = derive_merge_decision(
++        [f for f in merged_findings if f.reporter != Reporter.WANDER],
++        dispatch_failed=bool(errors),
++    )
++    report = ReviewReport(
++        findings=merged_findings,
++        merge_decision=merge_decision,
++        reporter_dispatch=result.dispatch,
++        overall_understanding=(
+             f"Driver run over {len(files)} file(s), "
+             f"{len(dimensions)} dimension(s). "
+             f"{len(merged_findings)} finding(s) after dedup."
+         ),
+-        "dod_assessment": (
++        dod_assessment=(
+             "All validation gates passed."
+             if not errors
+             else f"{len(errors)} dimension(s) failed validation."
+         ),
++    )
++    result.report = report
++    result.merge_decision = merge_decision
++
++    report_data: dict[str, Any] = {
++        **report.model_dump(),
+         "wander_questions": wander_questions,
+         "repo": str(config.repo),
+         "diff_scope": f"{len(files)} file(s)",
+diff --git a/review/verdict.py b/review/verdict.py
+new file mode 100644
+index 0000000..1b00550
+--- /dev/null
++++ b/review/verdict.py
+@@ -0,0 +1,27 @@
++"""Single source of the merge verdict.
++
++``derive_merge_decision`` is the only place merge-decision rules live. The driver,
++``review-cli verdict``, and the workflow-review / sanyi skills all consume this
++function — none re-derive the rules. The function is policy; the call site owns
++scope (e.g. the driver excludes ``Reporter.WANDER`` findings, which are questions
++by construction and would make ``approve`` structurally unreachable).
++"""
++
++from __future__ import annotations
++
++from review.schemas.models import MergeDecision, MergeImpact, ReviewFinding
++
++_COMMENT_IMPACTS = frozenset({MergeImpact.IMPORTANT, MergeImpact.QUESTION, MergeImpact.SUGGESTION})
++
++
++def derive_merge_decision(
++    findings: list[ReviewFinding], *, dispatch_failed: bool = False
++) -> MergeDecision:
++    if dispatch_failed:
++        return MergeDecision.INSUFFICIENT_CONTEXT
++    impacts = {f.severity.merge_impact for f in findings}
++    if MergeImpact.BLOCKER in impacts:
++        return MergeDecision.REQUEST_CHANGES
++    if impacts & _COMMENT_IMPACTS:
++        return MergeDecision.COMMENT
++    return MergeDecision.APPROVE
+diff --git a/tests/review/test_cli.py b/tests/review/test_cli.py
+new file mode 100644
+index 0000000..d679415
+--- /dev/null
++++ b/tests/review/test_cli.py
+@@ -0,0 +1,111 @@
++"""Tests for review/cli.py — Step 4 coverage (GUA-96).
++
++Covers the `verdict` subcommand (the single verdict entry point for skills)
++and `run --report-json` (machine-readable ReviewReport artifact).
++"""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++
++from click.testing import CliRunner
++
++from review.cli import main
++from review.driver import DriverConfig, DriverResult, run_review
++from review.schemas.models import ReviewReport
++
++
++def finding_dict(
++    id: str = "CR-001",
++    reporter: str = "correctness",
++    merge_impact: str = "important",
++    comment_type: str = "request_change",
++) -> dict:
++    return {
++        "id": id,
++        "reporter": reporter,
++        "category": "correctness",
++        "evidence_state": "verified",
++        "location": {"files": [{"path": "review/driver.py", "start_line": 1}], "symbols": []},
++        "claim": {"title": "Test finding", "observation": "observed"},
++        "severity": {"merge_impact": merge_impact},
++        "comment_type": comment_type,
++        "basis": [],
++    }
++
++
++class TestVerdictCmd:
++    def test_empty_findings_prints_approve(self) -> None:
++        """echo '[]' | review-cli verdict → approve (plan done-when)."""
++        runner = CliRunner()
++        result = runner.invoke(main, ["verdict"], input="[]")
++        assert result.exit_code == 0, result.output
++        assert result.output.strip() == "approve"
++
++    def test_blocker_prints_request_changes(self, tmp_path: Path) -> None:
++        """A blocker finding yields request_changes."""
++        fixture = tmp_path / "findings.json"
++        fixture.write_text(json.dumps([finding_dict(merge_impact="blocker")]))
++
++        runner = CliRunner()
++        result = runner.invoke(main, ["verdict", str(fixture)])
++        assert result.exit_code == 0, result.output
++        assert result.output.strip() == "request_changes"
++
++    def test_dispatch_failed_prints_insufficient_context(self) -> None:
++        """--dispatch-failed forces insufficient_context regardless of findings."""
++        runner = CliRunner()
++        result = runner.invoke(main, ["verdict", "--dispatch-failed"], input="[]")
++        assert result.exit_code == 0, result.output
++        assert result.output.strip() == "insufficient_context"
++
++    def test_invalid_finding_exits_nonzero(self) -> None:
++        """A finding that fails ReviewFinding validation exits non-zero."""
++        runner = CliRunner()
++        result = runner.invoke(main, ["verdict"], input='[{"id": "bad"}]')
++        assert result.exit_code == 1
++        assert "error:" in result.output
++
++    def test_non_array_input_exits_nonzero(self) -> None:
++        """A JSON object (not array) exits non-zero with a clear message."""
++        runner = CliRunner()
++        result = runner.invoke(main, ["verdict"], input='{"findings": []}')
++        assert result.exit_code == 1
++        assert "JSON array" in result.output
++
++
++class TestRunReportJson:
++    def test_report_json_written(self, tmp_path: Path, monkeypatch) -> None:
++        """run --report-json writes a validated ReviewReport with the merge decision."""
++        findings_by_dim = {"correctness": [finding_dict()]}
++
++        async def fake_scan(dimension: str, files, config):
++            return findings_by_dim.get(dimension, [])
++
++        def stub_run_review(config: DriverConfig, scan_fn=None) -> DriverResult:
++            return run_review(config, scan_fn=fake_scan)
++
++        monkeypatch.setattr("review.driver.run_review", stub_run_review)
++
++        report_path = tmp_path / "report.json"
++        runner = CliRunner()
++        result = runner.invoke(
++            main,
++            [
++                "run",
++                "--repo",
++                str(tmp_path),
++                "--no-save",
++                "--files",
++                "review/driver.py",
++                "--report-json",
++                str(report_path),
++            ],
++        )
++        assert result.exit_code == 0, result.output
++        assert report_path.exists()
++
++        report = ReviewReport.model_validate_json(report_path.read_text())
++        assert report.merge_decision.value == "comment"
++        assert len(report.findings) == 1
+diff --git a/tests/review/test_driver.py b/tests/review/test_driver.py
+index 796bb55..5b1fbb9 100644
+--- a/tests/review/test_driver.py
++++ b/tests/review/test_driver.py
+@@ -36,9 +36,11 @@ from review.schemas.models import (
+     EvidenceState,
+     FileLocation,
+     Location,
++    MergeDecision,
+     MergeImpact,
+     Reporter,
+     ReviewFinding,
++    ReviewReport,
+     Severity,
+ )
+
+@@ -553,6 +555,55 @@ class TestRunReview:
+         assert "Open Questions" in result.report_md or len(result.findings) > 0
+
+
++class TestTypedReport:
++    """GUA-96: DriverResult carries a validated ReviewReport + MergeDecision enum."""
++
++    def _run(self, tmp_path: Path, findings_by_dim: dict) -> DriverResult:
++        config = DriverConfig(
++            repo=tmp_path,
++            files=["review/driver.py"],
++            reviews_dir=tmp_path / "reviews",
++            save_sweep=False,
++        )
++        config.agents_dir = tmp_path / "agents"
++        config.agents_dir.mkdir()
++        return run_review(config, scan_fn=make_fake_scan(findings_by_dim))
++
++    def test_result_carries_validated_report(self, tmp_path: Path) -> None:
++        result = self._run(tmp_path, {"correctness": [make_finding_dict("CR-001")]})
++        assert isinstance(result.report, ReviewReport)
++        assert isinstance(result.merge_decision, MergeDecision)
++        assert result.report.merge_decision == result.merge_decision
++        assert len(result.report.findings) == len(result.findings)
++
++    def test_important_finding_yields_comment(self, tmp_path: Path) -> None:
++        result = self._run(
++            tmp_path, {"correctness": [make_finding_dict("CR-001", merge_impact="important")]}
++        )
++        assert result.merge_decision == MergeDecision.COMMENT
++
++    def test_suggestion_only_yields_comment(self, tmp_path: Path) -> None:
++        """Changed behavior (GUA-96): suggestion-only previously auto-approved."""
++        finding = make_finding_dict("CR-001", merge_impact="suggestion")
++        finding["comment_type"] = "suggestion"
++        result = self._run(tmp_path, {"correctness": [finding]})
++        assert result.merge_decision == MergeDecision.COMMENT
++
++    def test_wander_question_only_yields_approve(self, tmp_path: Path) -> None:
++        """Wander is excluded from verdict input — questions never block approve."""
++        wander_finding = make_finding_dict("WD-001", reporter="wander", merge_impact="question")
++        wander_finding["evidence_state"] = "question"
++        wander_finding["comment_type"] = "question"
++        result = self._run(tmp_path, {"wander": [wander_finding], "correctness": []})
++        assert result.merge_decision == MergeDecision.APPROVE
++
++    def test_blocker_yields_request_changes(self, tmp_path: Path) -> None:
++        result = self._run(
++            tmp_path, {"correctness": [make_finding_dict("CR-001", merge_impact="blocker")]}
++        )
++        assert result.merge_decision == MergeDecision.REQUEST_CHANGES
++
++
+ # ---------------------------------------------------------------------------
+ # Step 5: CLI 'run' subcommand tests
+ # ---------------------------------------------------------------------------
+diff --git a/tests/review/test_verdict.py b/tests/review/test_verdict.py
+new file mode 100644
+index 0000000..ff17ba7
+--- /dev/null
++++ b/tests/review/test_verdict.py
+@@ -0,0 +1,57 @@
++"""Rule table for review/verdict.py — the single verdict implementation."""
++
++from __future__ import annotations
++
++import pytest
++
++from review.schemas.models import CommentType, EvidenceState, MergeDecision, MergeImpact
++from review.verdict import derive_merge_decision
++from tests.review.conftest import make_finding
++
++
++def _finding(merge_impact: MergeImpact, id: str = "AK-001"):
++    comment_type = {
++        MergeImpact.BLOCKER: CommentType.REQUEST_CHANGE,
++        MergeImpact.IMPORTANT: CommentType.REQUEST_CHANGE,
++        MergeImpact.QUESTION: CommentType.QUESTION,
++        MergeImpact.SUGGESTION: CommentType.SUGGESTION,
++        MergeImpact.NIT: CommentType.NIT,
++    }[merge_impact]
++    evidence_state = (
++        EvidenceState.QUESTION if merge_impact == MergeImpact.QUESTION else EvidenceState.VERIFIED
++    )
++    return make_finding(
++        id,
++        merge_impact=merge_impact,
++        comment_type=comment_type,
++        evidence_state=evidence_state,
++    )
++
++
++@pytest.mark.parametrize(
++    ("impacts", "expected"),
++    [
++        ([], MergeDecision.APPROVE),
++        ([MergeImpact.NIT], MergeDecision.APPROVE),
++        ([MergeImpact.SUGGESTION], MergeDecision.COMMENT),
++        ([MergeImpact.QUESTION], MergeDecision.COMMENT),
++        ([MergeImpact.IMPORTANT], MergeDecision.COMMENT),
++        ([MergeImpact.BLOCKER], MergeDecision.REQUEST_CHANGES),
++        ([MergeImpact.NIT, MergeImpact.SUGGESTION], MergeDecision.COMMENT),
++        ([MergeImpact.IMPORTANT, MergeImpact.BLOCKER], MergeDecision.REQUEST_CHANGES),
++    ],
++)
++def test_rule_table(impacts, expected):
++    findings = [_finding(impact, id=f"AK-{i + 1:03d}") for i, impact in enumerate(impacts)]
++    assert derive_merge_decision(findings) == expected
++
++
++def test_dispatch_failed_overrides_everything():
++    findings = [_finding(MergeImpact.BLOCKER)]
++    assert (
++        derive_merge_decision(findings, dispatch_failed=True) == MergeDecision.INSUFFICIENT_CONTEXT
++    )
++
++
++def test_dispatch_failed_with_no_findings():
++    assert derive_merge_decision([], dispatch_failed=True) == MergeDecision.INSUFFICIENT_CONTEXT

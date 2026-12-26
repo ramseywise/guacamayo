@@ -64,7 +64,7 @@ content well before its mtime suggests. Safe to delete; nothing should read it.
 
 ## Signal registry — `signals.py`
 
-79 declared signals: **40 registered** with resolvers, **2 needs-collection** (awaiting an
+80 declared signals: **41 registered** with resolvers, **2 needs-collection** (awaiting an
 instrumentation change), **37 unobservable** with current data.
 
 Every registered signal has a `Definition` in `signal_definitions.py`: what it reads, the

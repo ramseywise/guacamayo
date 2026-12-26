@@ -361,7 +361,7 @@ def test_graduate_records_evidence_and_the_page_is_written_from_it(
 ) -> None:
     from datetime import datetime
 
-    from telemetry.factstore import append_verdicts
+    from telemetry.factstore import FACT_COLUMNS, append_verdicts, upsert
 
     today = datetime.now().astimezone().date()
     start = today - timedelta(days=6)
@@ -370,6 +370,15 @@ def test_graduate_records_evidence_and_the_page_is_written_from_it(
         HEADER + f"| {start.isoformat()} | Shell rule | friction | `{METRIC}` | hypothesis |\n"
     )
     store = tmp_path / "facts.db"
+    # Twelve sessions after the streak's first run, for its second window.
+    blank = {name: typ() for name, typ in FACT_COLUMNS.items()}
+    upsert(
+        [
+            blank | _session(today, 12) | {"session_id": str(i), "cost_units": 1.0}
+            for i in range(12)
+        ],
+        store,
+    )
     for back in (4, 2, 0):
         append_verdicts(
             [

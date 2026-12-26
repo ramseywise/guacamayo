@@ -1,0 +1,393 @@
+diff --git a/.mcp.json b/.mcp.json
+index 9b701eb..5f6f42c 100644
+--- a/.mcp.json
++++ b/.mcp.json
+@@ -6,8 +6,8 @@
+         "run",
+         "--directory",
+         "${HOME}/workspace/librarian",
+-        "python",
+-        "app/mcp_server/server.py"
++        "librarian",
++        "mcp"
+       ]
+     }
+   }
+diff --git a/src/telemetry/factstore.py b/src/telemetry/factstore.py
+index 5997128..00187af 100644
+--- a/src/telemetry/factstore.py
++++ b/src/telemetry/factstore.py
+@@ -125,7 +125,7 @@ NULLABLE_COLUMNS: dict[str, type] = {
+     # store with INSERT OR REPLACE, so a copy that lacked them would blank them.
+     "agent_calls": int,
+     "agent_calls_model_set": int,  # of those, calls passing an explicit `model`
+-    "tool_sequence": str,  # JSON list of tool names in call order
++    "tool_sequence": str,  # JSON list of steps in call order; Bash as `Bash:git add`
+ }
+
+ # `attributionAgent` (the subagent-type name) is emitted only by CLI 2.1.201+.
+diff --git a/src/telemetry/sessions.py b/src/telemetry/sessions.py
+index 009a529..d302dfc 100644
+--- a/src/telemetry/sessions.py
++++ b/src/telemetry/sessions.py
+@@ -183,6 +183,92 @@ _LANG_MAP: dict[str, str] = {
+ }
+
+
++# Commands worth naming in tool_sequence. An allowlist, not free text: anything else in a
++# command line (arguments, paths, heredoc bodies) can carry secrets and never reaches the store.
++_SUBCOMMAND_TOOLS = frozenset(
++    {
++        "git",
++        "gh",
++        "uv",
++        "make",
++        "npm",
++        "npx",
++        "pnpm",
++        "yarn",
++        "docker",
++        "kubectl",
++        "terraform",
++        "gcloud",
++        "aws",
++        "brew",
++        "launchctl",
++        "alembic",
++    }
++)
++_PLAIN_TOOLS = frozenset({"pytest", "ruff", "mypy", "pyright", "sqlite3", "curl", "pre-commit"})
++_SHELL_KEYWORDS = frozenset({"do", "then", "else", "if", "while", "until", "time", "!", "{", "("})
++_VALUE_OPTIONS = frozenset({"-C", "-c", "-R", "-f", "--repo", "--directory", "--project", "--with"})
++_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
++_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
++_COMMAND_SPLIT = re.compile(r"&&|\|\||\$\(|[;\n|&`]")
++_ASSIGNMENT = re.compile(r"^\w+=")
++_SUBCOMMAND = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
++
++
++def _first_operand(words: list[str]) -> int | None:
++    """Index of the first word that is neither an option nor an option's value."""
++    i = 0
++    while i < len(words):
++        if words[i] in _VALUE_OPTIONS:
++            i += 2
++        elif words[i].startswith("-"):
++            i += 1
++        else:
++            return i
++    return None
++
++
++def _command_name(words: list[str]) -> str | None:
++    """Name one simple command (`git add`, `gh pr view`, `pytest`), or None if not listed."""
++    while words and (words[0] in _SHELL_KEYWORDS or _ASSIGNMENT.match(words[0])):
++        words = words[1:]
++    if not words:
++        return None
++    tool, rest = words[0].rsplit("/", 1)[-1], words[1:]
++    if tool in ("python", "python3") and rest[:1] == ["-m"]:
++        return _command_name(rest[1:])
++    if tool in _PLAIN_TOOLS:
++        return tool
++    if tool not in _SUBCOMMAND_TOOLS:
++        return None
++    at = _first_operand(rest)
++    if at is None or not _SUBCOMMAND.match(rest[at]):
++        return tool
++    if tool == "uv" and rest[at] == "run":
++        run = rest[at + 1 :]
++        start = _first_operand(run)
++        return (_command_name(run[start:]) if start is not None else None) or "uv run"
++    name = f"{tool} {rest[at]}"
++    # `gh pr` and `npm run` say little without the next word.
++    if (tool == "gh" or rest[at] == "run") and _SUBCOMMAND.match((rest[at + 1 :] or [""])[0]):
++        name += f" {rest[at + 1]}"
++    return name
++
++
++def _sequence_tokens(name: str, tool_input: object) -> list[str]:
++    """Tokens one tool call adds to tool_sequence.
++
++    Bash calls expand to one `Bash:<command>` per recognised command, because the bare name
++    covers everything from git to tests. A call with none stays `Bash`.
++    """
++    command = tool_input.get("command") if isinstance(tool_input, dict) else None
++    if name != "Bash" or not isinstance(command, str):
++        return [name]
++    text = _QUOTED.sub("Q", _HEREDOC.sub("", command))
++    names = (_command_name(part.split()) for part in _COMMAND_SPLIT.split(text))
++    return [f"Bash:{n}" for n in names if n] or ["Bash"]
++
++
+ def parse_session(path: Path) -> dict[str, Any] | None:
+     """Parse a single JSONL session file into a stats dict."""
+     lines = path.read_text(errors="replace").splitlines()
+@@ -243,7 +329,7 @@ def parse_session(path: Path) -> dict[str, Any] | None:
+             if isinstance(block, dict) and block.get("type") == "tool_use":
+                 name = block.get("name", "unknown")
+                 tool_counts[name] += 1
+-                tool_sequence.append(name)
++                tool_sequence.extend(_sequence_tokens(name, block.get("input")))
+
+     # Agent spawn metadata from parent sessions
+     agent_spawns: list[dict[str, str | None]] = []
+diff --git a/src/telemetry/signals.py b/src/telemetry/signals.py
+index ebe7024..62cf7cc 100644
+--- a/src/telemetry/signals.py
++++ b/src/telemetry/signals.py
+@@ -51,7 +51,7 @@ from datetime import datetime as _datetime
+ from pathlib import Path
+ from typing import Any
+
+-from telemetry.skill_candidates import detect_skill_candidates
++from telemetry.skill_candidates import detect_skill_candidates, top_candidates
+
+ # ---------------------------------------------------------------------------
+ # Registry states
+@@ -440,14 +440,14 @@ def _todowrite_in_heavy_sessions(src: SignalSources) -> float | None:
+
+
+ def _skill_candidate_count(src: SignalSources) -> float | None:
+-    """Count of distinct N-gram patterns crossing the detection threshold.
++    """Count of skill candidates reported: ranked, overlaps merged, at most 10.
+
+     Reads ``tool_sequence`` from ``SignalSources.sessions``.  Returns ``None``
+     when every session has a NULL ``tool_sequence`` (pre-migration state) —
+     distinguishes "no data yet" from a genuine zero (no candidates found).
+
+     Detection parameters match the insights-log section: threshold=3 sessions,
+-    N-gram length 3–5 tool names, execution-intent only, zero Skill invocations.
++    N-gram length 3–5 steps, execution-intent only, zero Skill invocations.
+     See ``telemetry/skill_candidates.py`` for the full logic and design notes.
+     """
+     if not src.sessions:
+@@ -459,7 +459,7 @@ def _skill_candidate_count(src: SignalSources) -> float | None:
+     if not has_sequence_data:
+         return None
+     patterns = detect_skill_candidates(src.sessions)
+-    return float(len(patterns))
++    return float(len(top_candidates(patterns)))
+
+
+ _ACTIVE_LEDGER = Path(".sounding/tooling-ledger.md")
+@@ -795,8 +795,8 @@ _ENTRIES: list[Signal] = [
+         REGISTERED,
+         KIND_SESSION,
+         _skill_candidate_count,
+-        "Count of tool-sequence N-gram patterns (length 3–5) crossing the detection "
+-        "threshold (≥3 execution sessions, no skill invocation). "
++        "Count of reported skill candidates, at most 10: step sequences (length 3–5) over the "
++        "detection threshold (≥3 execution sessions, no skill invocation). "
+         "Zero = no candidates; positive = retro finding warranted. "
+         "None = pre-migration (all tool_sequence rows NULL — not a genuine zero). "
+         "Reads the tool_sequence column.",
+diff --git a/src/telemetry/skill_candidates.py b/src/telemetry/skill_candidates.py
+index de1c59e..d3d81e5 100644
+--- a/src/telemetry/skill_candidates.py
++++ b/src/telemetry/skill_candidates.py
+@@ -2,8 +2,12 @@
+
+ Reads ``tool_sequence`` rows from ``sessions.db`` (written by ``--facts`` here and
+ by librarian's cartographer) and counts how often each ordered sub-
+-sequence of tool names appears across execution-intent sessions with no skill
+-invocation.
++sequence of steps appears across execution-intent sessions with no skill
++invocation.  Bash steps carry the command (``Bash:git add``).
++
++Reading, searching and unnamed shell calls are in nearly every session, so they are
++dropped before counting: on 2026-12-17 bare tool names gave 874 patterns, led by
++Bash→Bash→Bash.  ``top_candidates`` keeps the report short enough to act on.
+
+ The column is NULL for sessions parsed before it existed.  All such
+ rows are silently excluded — a resolver that returns ``None`` when the entire
+@@ -23,8 +27,16 @@ from __future__ import annotations
+
+ import json
+ from collections import defaultdict
++from itertools import groupby
+ from typing import Any
+
++# Steps that say nothing about which procedure a session was following.
++GENERIC_STEPS = frozenset(
++    {"Bash", "Read", "Grep", "Glob", "ToolSearch", "TodoWrite", "TaskCreate", "TaskUpdate"}
++)
++MIN_DISTINCT_STEPS = 3
++MAX_CANDIDATES = 10
++
+
+ def detect_skill_candidates(
+     sessions: list[dict[str, Any]],
+@@ -34,6 +46,10 @@ def detect_skill_candidates(
+ ) -> dict[tuple[str, ...], list[str]]:
+     """Return N-gram patterns appearing in at least *threshold* qualifying sessions.
+
++    Generic steps are dropped and immediate repeats collapsed first; a pattern needs
++    ``MIN_DISTINCT_STEPS`` different steps.  This is the full set: report
++    ``top_candidates`` of it.
++
+     Parameters
+     ----------
+     sessions:
+@@ -48,7 +64,7 @@ def detect_skill_candidates(
+
+     Returns
+     -------
+-    dict mapping (tool_name, ...) tuples to sorted lists of session_id strings.
++    dict mapping (step, ...) tuples to sorted lists of session_id strings.
+     Empty dict when no pattern crosses the threshold.  The caller should check
+     whether *all* sessions had ``tool_sequence=NULL`` and return ``None`` from a
+     signal resolver in that case (see ``_skill_candidate_count`` in signals.py).
+@@ -83,12 +99,34 @@ def detect_skill_candidates(
+             continue
+         if not isinstance(seq, list):
+             continue
++        # Rows written before 2026-12-17 may hold bare tool names; little of those survives.
++        seq = [step for step, _ in groupby(t for t in seq if t not in GENERIC_STEPS)]
+         sid = s.get("session_id", "")
+         for n in range(min_n, max_n + 1):
+             for i in range(len(seq) - n + 1):
+                 gram = tuple(seq[i : i + n])
+-                ngram_sessions[gram].add(sid)
++                if len(set(gram)) >= MIN_DISTINCT_STEPS:
++                    ngram_sessions[gram].add(sid)
+
+     # Return only patterns crossing the threshold, with sorted session lists for
+     # deterministic output.
+     return {gram: sorted(sids) for gram, sids in ngram_sessions.items() if len(sids) >= threshold}
++
++
++def top_candidates(
++    patterns: dict[tuple[str, ...], list[str]], limit: int = MAX_CANDIDATES
++) -> list[tuple[tuple[str, ...], list[str]]]:
++    """The *limit* most widespread patterns, one per procedure, most sessions first.
++
++    Overlapping N-grams describe one procedure (add→status→diff, status→diff→add), so a
++    pattern whose steps contain, or are contained in, those of a higher-ranked one is skipped.
++    """
++    ranked = sorted(patterns.items(), key=lambda kv: (-len(kv[1]), -len(kv[0]), kv[0]))
++    chosen: list[tuple[tuple[str, ...], list[str]]] = []
++    for gram, sids in ranked:
++        if len(chosen) >= limit:
++            break
++        steps = set(gram)
++        if not any(steps <= set(g) or steps >= set(g) for g, _ in chosen):
++            chosen.append((gram, sids))
++    return chosen
+diff --git a/tests/telemetry/test_session_steps.py b/tests/telemetry/test_session_steps.py
+new file mode 100644
+index 0000000..56be751
+--- /dev/null
++++ b/tests/telemetry/test_session_steps.py
+@@ -0,0 +1,27 @@
++"""Step names in tool_sequence. guacamayo and librarian keep identical copies."""
++
++from __future__ import annotations
++
++import pytest
++
++from telemetry.sessions import _sequence_tokens
++
++
++@pytest.mark.parametrize(
++    ("command", "expected"),
++    [
++        ("git add a.py && git status --short | cat", ["Bash:git add", "Bash:git status"]),
++        ("git -C ~/x diff --staged", ["Bash:git diff"]),
++        ("gh pr view 12 --json body", ["Bash:gh pr view"]),
++        ("cd x && FOO=1 uv run --directory y pytest -q", ["Bash:pytest"]),
++        ("python -m pytest tests", ["Bash:pytest"]),
++        ("for r in a b; do git fetch; done", ["Bash:git fetch"]),
++        ("ls -la", ["Bash"]),
++        ("git commit -m 'run git push; curl secret'", ["Bash:git commit"]),
++        ("cat > f <<'EOF'\ngit push\nEOF\ngit status", ["Bash:git status"]),
++        ("export TOKEN=abc123; mytool --key abc123", ["Bash"]),
++    ],
++)
++def test_bash_steps_name_the_command_and_nothing_else(command: str, expected: list[str]) -> None:
++    """tool_sequence keeps allowlisted command names; arguments never reach the store."""
++    assert _sequence_tokens("Bash", {"command": command}) == expected
+diff --git a/tests/telemetry/test_skill_candidates.py b/tests/telemetry/test_skill_candidates.py
+index 54f716d..aa2952f 100644
+--- a/tests/telemetry/test_skill_candidates.py
++++ b/tests/telemetry/test_skill_candidates.py
+@@ -27,7 +27,7 @@ from typing import Any
+
+ from telemetry import signals
+ from telemetry.signals import SignalSources
+-from telemetry.skill_candidates import detect_skill_candidates
++from telemetry.skill_candidates import MAX_CANDIDATES, detect_skill_candidates, top_candidates
+
+ # ---------------------------------------------------------------------------
+ # Helpers
+@@ -52,7 +52,7 @@ def _session(
+     }
+
+
+-_BASE_SEQ = ["Read", "Glob", "Bash"]  # a 3-gram used across multiple tests
++_BASE_SEQ = ["Edit", "Bash:pytest", "Bash:git add"]  # a 3-gram used across multiple tests
+
+
+ # ---------------------------------------------------------------------------
+@@ -228,11 +228,7 @@ def test_resolver_returns_none_when_column_absent() -> None:
+     fresh machine (GUA-164 close-out). It must read as pre-migration, not raise.
+     """
+     no_column = [
+-        {
+-            k: v
+-            for k, v in _session(f"old{i}", seq=["Read", "Edit", "Bash"]).items()
+-            if k != "tool_sequence"
+-        }
++        {k: v for k, v in _session(f"old{i}", seq=_BASE_SEQ).items() if k != "tool_sequence"}
+         for i in range(3)
+     ]
+     assert detect_skill_candidates(no_column) == {}
+@@ -306,3 +302,48 @@ def test_skill_candidate_patterns_uses_kind_session() -> None:
+         "adding KIND_SEQUENCE would imply a separate store that does not exist "
+         "(plan refinement note §2)"
+     )
++
++
++# ---------------------------------------------------------------------------
++# Noise control — generic steps, and the cap on what is reported
++# ---------------------------------------------------------------------------
++
++
++def test_generic_steps_never_form_a_pattern() -> None:
++    """Reading and unnamed shell calls are in every session, so they say nothing."""
++    rows = [_session(f"s{i}", seq=["Bash", "Read", "Bash", "Grep", "Bash"]) for i in range(5)]
++    assert detect_skill_candidates(rows) == {}
++
++
++def test_repeats_of_two_steps_are_not_a_procedure() -> None:
++    rows = [_session(f"s{i}", seq=["Edit", "Edit", "Bash:pytest"] * 4) for i in range(5)]
++    assert detect_skill_candidates(rows) == {}
++
++
++def test_pattern_survives_generic_steps_in_between() -> None:
++    noisy = ["Edit", "Read", "Edit", "Bash:pytest", "Bash", "Bash:git add"]
++    rows = [_session("s0", seq=noisy), _session("s1", seq=_BASE_SEQ), _session("s2", seq=_BASE_SEQ)]
++    assert detect_skill_candidates(rows) == {tuple(_BASE_SEQ): ["s0", "s1", "s2"]}
++
++
++def test_top_candidates_ranks_by_sessions_and_caps() -> None:
++    patterns = {
++        (f"a{i}", f"b{i}", f"c{i}"): [f"s{n}" for n in range(3 + i)]
++        for i in range(MAX_CANDIDATES + 5)
++    }
++    top = top_candidates(patterns)
++    assert len(top) == MAX_CANDIDATES
++    assert top[0][0] == ("a14", "b14", "c14")
++
++
++def test_top_candidates_reports_one_procedure_once() -> None:
++    patterns = {
++        ("add", "status", "diff"): ["1", "2", "3", "4"],
++        ("status", "diff", "add"): ["1", "2", "3"],
++        ("add", "status", "diff", "commit"): ["1", "2", "3"],
++        ("edit", "test", "lint"): ["1", "2", "3"],
++    }
++    assert [g for g, _ in top_candidates(patterns)] == [
++        ("add", "status", "diff"),
++        ("edit", "test", "lint"),
++    ]
