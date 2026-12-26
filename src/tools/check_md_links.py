@@ -4,7 +4,7 @@ Checks every tracked `.md` file. A link is broken when its target is not a track
 or folder, so a link to a git-ignored file fails here even though it opens on the
 author's machine: a visitor's clone will not have it.
 
-Not checked: web links, `mailto:`, same-page `#anchors`, links inside code, and targets
+Not checked: Markdown files under the eval fixture folders (`evals/review/cases*/`), web links, `mailto:`, same-page `#anchors`, links inside code, and targets
 that are templates (`<name>`, `{name}`, `$NAME`). Anchors on other files are not
 resolved; only the file part is.
 
@@ -28,6 +28,9 @@ _INLINE_CODE = re.compile(r"`[^`\n]*`")
 _LINK = re.compile(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 _SKIP = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.\-]*:|#|//)")
 _TEMPLATE = re.compile(r"[<>{}$*]|\.\.\.")
+# Eval fixtures are copies of other trees (a past revision, a seeded project): their links
+# point into that tree, not this one.
+_FIXTURES = ("evals/review/cases/", "evals/review/cases-prs/")
 
 
 def tracked_files(root: Path) -> set[str]:
@@ -69,7 +72,7 @@ def _normalise(path: PurePosixPath) -> str | None:
 def broken_links(root: Path, tracked: set[str]) -> list[str]:
     folders = {parent.as_posix() for name in tracked for parent in PurePosixPath(name).parents}
     broken = []
-    for name in sorted(n for n in tracked if n.endswith(".md")):
+    for name in sorted(n for n in tracked if n.endswith(".md") and not n.startswith(_FIXTURES)):
         text = (root / name).read_text(encoding="utf-8", errors="replace")
         for line, target in link_targets(text):
             if _SKIP.match(target) or _TEMPLATE.search(target):

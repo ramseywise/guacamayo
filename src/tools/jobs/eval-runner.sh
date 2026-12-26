@@ -33,6 +33,9 @@
 #     score       number  0.0 or 1.0 (fractional reserved for future partial credit)
 #     notes       string  Human-readable reason — what matched/failed, or skip reason
 #
+# It then runs `telemetry --shapes` (transcript format canary), which appends one more
+# row with skill "transcript-shapes".
+#
 # INVOCATION
 #   ./src/tools/jobs/eval-runner.sh              # run all runnable evals
 #   ./src/tools/jobs/eval-runner.sh --dry-run   # print what would run, no output written
@@ -41,7 +44,7 @@
 #   cp src/tools/jobs/com.wiseer.eval-runner.plist ~/Library/LaunchAgents/
 #   launchctl load ~/Library/LaunchAgents/com.wiseer.eval-runner.plist
 #
-# DEPENDENCIES: bash 3.2+, jq (homebrew), find, date (macOS BSD)
+# DEPENDENCIES: bash 3.2+, jq (homebrew), find, date (macOS BSD), uv
 
 set -euo pipefail
 
@@ -258,6 +261,15 @@ for eval_file in "${EVAL_FILES[@]}"; do
       ;;
   esac
 done
+
+# Transcript shape canary (#212). Its failure is reported and does not fail the evals.
+REPO_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+SHAPES_ARGS=(--results "$RESULTS_FILE")
+if [ "$DRY_RUN" = true ]; then
+  SHAPES_ARGS+=(--dry-run)
+fi
+uv run --directory "$REPO_DIR" telemetry --shapes "${SHAPES_ARGS[@]}" \
+  || echo "eval-runner: transcript shape check failed" >&2
 
 echo ""
 echo "eval-runner: complete"

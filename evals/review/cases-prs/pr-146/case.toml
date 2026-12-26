@@ -1,0 +1,6 @@
+label = "changed"
+pr = 146
+closes = []
+base = "19e7e453b2c68a36b56e5b592993103840ca2593"
+revision = "65cf6c8294f523bde0a17a04600f6b2612f15455"
+evidence = "the author's own follow-up in the same pull request: a07c931b (Update telemetry board data and enhance README with schedule) changed README.md, telemetry/README.md, telemetry/dashboard.py. No review recorded"

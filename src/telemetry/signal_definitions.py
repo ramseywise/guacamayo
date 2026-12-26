@@ -145,19 +145,35 @@ DEFINITIONS: dict[str, Definition] = {
         unit=PERCENT,
     ),
     "fable-tokens-in-non-verdict-skills": Definition(
-        sources=f"{_SESSIONS}; the `models` column (JSON, model name to cost).",
+        sources=(
+            f"{_SESSIONS}; the `model_tokens_buckets` column (JSON, model name to tokens by "
+            "input, output, cache read, 5-minute and 1-hour cache write), priced in USD with "
+            "librarian's price table (`src/librarian/pricing.py`)."
+        ),
         calculation=(
-            "100 × cost on models whose name contains `fable` ÷ cost on all models. The name "
+            "100 × USD on models whose name contains `fable` ÷ USD on all models. The name "
             "is historical: the value is a share of all cost, not of non-verdict skills."
         ),
-        denominator="Total cost across the `models` breakdowns in the window.",
+        denominator="Total USD of the fully priced sessions in the window.",
         missing=(
-            "None when no session has a `models` breakdown, or the total is 0. A session "
-            "with an empty or unreadable breakdown is left out."
+            "None when no session in the window is fully priced, or the total is 0. A session "
+            "without buckets (parsed before 2026-12-26) is left out, and so is a session with "
+            "any model the price table does not list (its `unpriced_models`): it is counted "
+            "as unpriced, never priced at 0."
         ),
         rebuildable=True,
-        version=2,
-        changes=(f"v2 {_NO_AUTOMATED}",),
+        rebuild_note=(
+            "Prices are read when the signal runs, so a rebuild prices past sessions at "
+            "today's table. Buckets exist only for sessions parsed from 2026-12-26."
+        ),
+        version=3,
+        changes=(
+            f"v2 {_NO_AUTOMATED}",
+            (
+                "v3 (2026-12-26): USD from token buckets. Until v2 the `models` column held "
+                "request counts, so the value was Fable's share of requests, not of cost."
+            ),
+        ),
         unit=PERCENT,
     ),
     "file-not-found-errors": Definition(
@@ -428,6 +444,31 @@ DEFINITIONS: dict[str, Definition] = {
         rebuildable=True,
         rebuild_note="From the `issues` table, once the timestamps are filled.",
         unit="hours",
+    ),
+    "sessions-ending-without-passing-check-pct": Definition(
+        sources=(
+            f"{_SESSIONS}; the `check_grade` column, and `pull_requests` rows (`head_ref`, "
+            "`checks`) joined on the session's repo and `branch`."
+        ),
+        calculation=(
+            "100 × sessions graded `claimed` or `none` ÷ sessions graded `externally_verified`, "
+            "`self_checked`, `claimed` or `none`. A session is `externally_verified` when the PR "
+            "its branch belonged to on that day passed CI; else `self_checked` when a test, lint "
+            "or type check command ran and passed after its last edit; else `claimed` when the "
+            "assistant said the work passes; else `none`."
+        ),
+        denominator="Sessions in the window that edited a file and carry a grade.",
+        missing=(
+            "None when no session in the window carries a grade. A session with no edit (`n/a`) "
+            "is left out, and so is one parsed before 2026-12-26 (no grade). A session whose "
+            "branch or PR checks were not captured keeps its own grade."
+        ),
+        rebuildable=False,
+        rebuild_note=(
+            "The grade comes from the transcript, which is kept for about 5 days, and the PR's "
+            "CI result is read as last collected, so a past reading can change."
+        ),
+        unit=PERCENT,
     ),
     "closed-issues-with-follow-up-pr-14d-pct": Definition(
         sources=(

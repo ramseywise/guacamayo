@@ -222,7 +222,7 @@ def render_context_orchestration_card(store: Path) -> str:
     rows = _work_sessions(read_all(store))
 
     ctx_bars, ctx_n = _bucket_bars(rows, "max_context", _CONTEXT_BUCKETS, highlight_last=True)
-    dur_bars, dur_n = _bucket_bars(rows, "duration_min", _DURATION_BUCKETS)
+    dur_bars, dur_n = _bucket_bars(rows, "active_min", _DURATION_BUCKETS)
 
     # Cache efficiency: reads as a share of all input the model saw.
     reads = sum(float(r.get("cache_read_tokens") or 0) for r in rows)
@@ -265,8 +265,8 @@ def render_context_orchestration_card(store: Path) -> str:
         f'<span class="label">share of usage</span></div>'
         f'<div class="stat"><span class="value">{sum(spawns.values()):,}</span>'
         f'<span class="label">agents spawned</span></div></div>\n'
-        f'      <p class="card-note" style="margin-top:14px">Session duration '
-        f"({dur_n:,} sessions timed)</p>\n"
+        f'      <p class="card-note" style="margin-top:14px">Active time per session, '
+        f"gaps over 30 min left out ({dur_n:,} sessions)</p>\n"
         f'      <div class="dist">{dur_bars}</div>\n'
         "    </div>"
     )
@@ -346,9 +346,11 @@ def _insights_secondary(rows: list[dict[str, Any]], sub: _SubagentSummary) -> st
     ba_avg = ba_total / len(ba_rows) if ba_rows else 0.0
     ba_high = ba_avg > 10
 
-    durations = [float(r["duration_min"]) for r in rows if r.get("duration_min") is not None]
+    durations = [float(r["active_min"]) for r in rows if r.get("active_min") is not None]
     med_dur = _percentile(durations, 50) if durations else 0.0
     avg_dur = sum(durations) / len(durations) if durations else 0.0
+    walls = [float(r["duration_min"]) for r in rows if r.get("duration_min") is not None]
+    med_wall = _percentile(walls, 50) if walls else 0.0
 
     return "".join(
         [
@@ -367,9 +369,15 @@ def _insights_secondary(rows: list[dict[str, Any]], sub: _SubagentSummary) -> st
                 "accent-red",
             ),
             _kpi(
-                "Median session",
+                "Median active session",
                 _fmt_duration(med_dur),
-                f"avg {_fmt_duration(avg_dur)}",
+                f"avg {_fmt_duration(avg_dur)} · {len(durations):,} sessions",
+                "accent-blue",
+            ),
+            _kpi(
+                "Median wall clock",
+                _fmt_duration(med_wall),
+                f"first to last record · {len(walls):,} sessions",
                 "accent-blue",
             ),
             _kpi(
@@ -490,11 +498,15 @@ def _output_tokens_card(rows: list[dict[str, Any]]) -> str:
 
 
 def _session_duration_card(rows: list[dict[str, Any]]) -> str:
-    dur_bars, dur_n = _bucket_bars(rows, "duration_min", _RESPONSE_BUCKETS)
+    dur_bars, dur_n = _bucket_bars(rows, "active_min", _RESPONSE_BUCKETS)
+    walls = [float(r["duration_min"]) for r in rows if r.get("duration_min") is not None]
+    med_wall = _percentile(walls, 50) if walls else 0.0
     return (
         '<div class="card">'
         '<div class="card-title">Session duration</div>'
-        f'<p class="card-note">Wall-clock per session, over {dur_n:,} timed sessions. '
+        f'<p class="card-note">Active time per session (gaps between records over 30 min '
+        f"left out), over {dur_n:,} sessions. Wall clock median "
+        f"{_fmt_duration(med_wall)} over {len(walls):,}. "
         f"Per-request response time needs timestamps the fact store does not capture.</p>"
         f'<div class="dist">{dur_bars}</div></div>'
     )

@@ -766,9 +766,14 @@ def _spawns(*models: str | None) -> str:
 
 def test_session_profile_buckets_context_and_flags_a_heavy_tail() -> None:
     rows = [
-        _session("a", "2026-08-01", max_context=10_000, duration_min=0.5),
+        _session("a", "2026-08-01", max_context=10_000, duration_min=0.5, active_min=0.5),
         _session(
-            "b", "2026-08-01", max_context=120_000, duration_min=45.0, agent_spawns=_spawns("haiku")
+            "b",
+            "2026-08-01",
+            max_context=120_000,
+            duration_min=305.0,
+            active_min=35.0,
+            agent_spawns=_spawns("haiku"),
         ),
         _session(
             "c",
@@ -782,7 +787,8 @@ def test_session_profile_buckets_context_and_flags_a_heavy_tail() -> None:
     out = _session_health_viz(rows, len(rows))
     assert "<b>25%</b> of sessions exceed 150k" in out
     assert "Solo 50%" in out and "2\u20133 25%" in out and "4+ 25%" in out
-    assert "2 timed." in out
+    assert "Active time, 2 sessions" in out, "buckets read active time (#212)"
+    assert "Wall clock median" in out and "over 2." in out
     assert "40 turns · 2 models" in out
     assert "opus-5" in out and "haiku-4.5" in out
     assert out.index("opus-5") < out.index("haiku-4.5"), "models rank by turns"

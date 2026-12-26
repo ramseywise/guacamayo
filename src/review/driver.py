@@ -74,13 +74,22 @@ _OWNER_CLAUDE_DIR = Path(__file__).resolve().parents[2] / ".claude"
 
 @dataclass
 class ScanUsage:
-    """What one SDK query cost. `cost_usd` is None when the SDK did not report it."""
+    """What one SDK query cost. `cost_usd` is None when the SDK did not report it.
+
+    `unpriced` marks that case, so a sum over queries cannot read it as free. Token counts
+    are None when the SDK did not report them.
+    """
 
     dimension: str
     cost_usd: float | None
     duration_ms: int | None
     num_turns: int | None
     repair: bool = False
+    unpriced: bool = False
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
 
 
 @dataclass
@@ -317,6 +326,11 @@ def _failure_detail(exc: BaseException, subtype: str) -> str:
     return str(exc) if subtype == "sdk_error" else f"{type(exc).__name__}: {exc}"
 
 
+def _unreported_usage(dimension: str, repair: bool) -> ScanUsage:
+    """A query that was sent and ended without a ResultMessage: it may have cost money."""
+    return ScanUsage(dimension, None, None, None, repair=repair, unpriced=True)
+
+
 async def query_findings(
     dimension: str,
     system_prompt: str,
@@ -379,6 +393,7 @@ async def query_findings(
                     # it is still running, which prints an asyncio error for every query.
                     result_message = message
     except TimeoutError:
+        config.usage.append(_unreported_usage(dimension, repair))
         return ScanError(
             dimension=dimension,
             subtype="timeout",
@@ -393,6 +408,7 @@ async def query_findings(
     failed_as = _failure_subtype(raised, sdk_errors) if raised is not None else None
 
     if result_message is None:
+        config.usage.append(_unreported_usage(dimension, repair))
         if raised is not None and failed_as is not None:
             return ScanError(
                 dimension=dimension, subtype=failed_as, detail=_failure_detail(raised, failed_as)
@@ -404,10 +420,16 @@ async def query_findings(
         )
 
     cost = getattr(result_message, "total_cost_usd", None)
+    tokens = getattr(result_message, "usage", None) or {}
     config.usage.append(
         ScanUsage(
             dimension=dimension,
             cost_usd=cost,
+            unpriced=cost is None,
+            input_tokens=tokens.get("input_tokens"),
+            output_tokens=tokens.get("output_tokens"),
+            cache_read_tokens=tokens.get("cache_read_input_tokens"),
+            cache_write_tokens=tokens.get("cache_creation_input_tokens"),
             duration_ms=getattr(result_message, "duration_ms", None),
             num_turns=getattr(result_message, "num_turns", None),
             repair=repair,

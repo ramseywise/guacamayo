@@ -81,7 +81,7 @@ blank them. Deleting that copy is ramseywise/librarian#229; the columns follow i
 
 ## Signal registry
 
-`src/telemetry/signals.py` declares 79 signals: 40 registered with resolvers, 2
+`src/telemetry/signals.py` declares 80 signals: 41 registered with resolvers, 2
 needs-collection, and 37 unobservable. An unobservable signal is kept on purpose. It
 records why a thing cannot be measured yet, which stops the same metric being proposed
 again at every retro. Each registered signal has a definition and a calculation version

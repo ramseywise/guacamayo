@@ -1,0 +1,6 @@
+label = "changed"
+pr = 153
+closes = []
+base = "27204574d24dff1f0d955c8798e47624cd5c7e9a"
+revision = "a3cf10b758113b531fabe2980b2d77533660b476"
+evidence = "the author's own follow-up in the same pull request: b2653450 (feat: implement dynamic DATA-BLOCK region for dashboard char) changed telemetry/dashboard.py; 5194c7ff (feat: add DATA-BLOCK region to dashboard and update related) changed telemetry/__main__.py, telemetry/dashboard.py, tests/telemetry/test_dashboard.py. No review recorded"

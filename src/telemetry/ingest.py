@@ -27,6 +27,7 @@ from telemetry.factstore import (
     classify_meta,
     regime_for,
 )
+from telemetry.pricing import price_fact_row
 from telemetry.sessions import (
     COST_CACHE_READ,
     COST_CACHE_WRITE,
@@ -110,7 +111,12 @@ def _to_fact_from_jsonl(session: dict[str, Any], source_path: str) -> dict[str, 
         ),
         "skill_runs": json.dumps(session.get("skill_runs", {}), sort_keys=True),
         "branch": session.get("branch"),
+        "active_min": session.get("active_minutes"),
+        "check_grade": session.get("check_grade"),
     }
+    buckets = session.get("model_tokens_buckets")
+    if buckets is not None:
+        row.update(price_fact_row(buckets))
     row["is_meta"] = classify_meta({**row, "edited_paths": session.get("edited_paths", [])})
     return row
 

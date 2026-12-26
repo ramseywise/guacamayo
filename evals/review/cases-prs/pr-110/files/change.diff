@@ -1,0 +1,790 @@
+diff --git a/telemetry/dashboard.py b/telemetry/dashboard.py
+index b86cb3e..c9eeb25 100644
+--- a/telemetry/dashboard.py
++++ b/telemetry/dashboard.py
+@@ -44,6 +44,7 @@ from telemetry.loop import (
+     non_conforming,
+     status_counts,
+ )
++from telemetry.periods import DEFAULT_PERIOD, PERIODS, iso_week, period_key
+ from telemetry.recurrence import compute_recurrence
+ from telemetry.verdicts import parse_metric
+
+@@ -159,31 +160,12 @@ def _work_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+     return [r for r in rows if not r.get("is_meta")]
+
+
+-def _iso_week(day: str) -> str:
+-    year, month, dom = (int(part) for part in day.split("-"))
+-    iso = _date(year, month, dom).isocalendar()
+-    return f"{iso.year}-W{iso.week:02d}"
+-
+-
+-PERIODS = ("day", "week", "month")
+-
+-# Daily is noise at this volume; monthly hides everything actionable.
+-_DEFAULT_PERIOD = "week"
+-
+-
+-def _period_key(day: str, period: str) -> str:
+-    """Bucket key for `day` at `period`. Keys sort lexicographically within a period.
+-
+-    Raises on an unknown period rather than falling back to daily — a silent
+-    fallback makes a caller typo look like working code.
+-    """
+-    if period == "day":
+-        return day
+-    if period == "week":
+-        return _iso_week(day)
+-    if period == "month":
+-        return day[:7]
+-    raise ValueError(f"unknown period {period!r} (expected one of {', '.join(PERIODS)})")
++# Period bucketing lives in `telemetry/periods.py` (GUA-104b) so `recurrence.py`
++# can share it without importing this module. These aliases keep every existing
++# call site here unchanged.
++_iso_week = iso_week
++_period_key = period_key
++_DEFAULT_PERIOD = DEFAULT_PERIOD
+
+
+ def _percentile(values: list[float], pct: float) -> float:
+@@ -1548,6 +1530,54 @@ def parse_findings(path: Path) -> list[dict]:
+     return findings
+
+
++def _rising_badge(rising: bool) -> str:
++    """Inline 'rising' badge for a recurrence row. Empty when not rising."""
++    if not rising:
++        return ""
++    return (
++        ' <span style="font-size:10px;font-weight:600;color:var(--bad);'
++        "border:1px solid var(--bad);border-radius:3px;padding:0 4px;"
++        'vertical-align:middle">rising</span>'
++    )
++
++
++# Sparkline geometry: sized to sit inside a table cell without changing row
++# height. Kept local rather than reusing `_svg_line`, which renders a full
++# `Point` series with axes and is the wrong altitude for a cell.
++_SPARK_BAR_W = 6
++_SPARK_GAP = 2
++_SPARK_H = 18
++_SPARK_MAX_BUCKETS = 12
++
++
++def _period_sparkline(period_counts: dict[str, int]) -> str:
++    """Bar sparkline over the last `_SPARK_MAX_BUCKETS` periods of a signature.
++
++    Bars are scaled to the group's own maximum, so the shape shows this
++    signature's trend rather than its size relative to other signatures --
++    the table's Count column already carries magnitude.
++    """
++    if not period_counts:
++        return '<span style="color:var(--text-3);font-size:11px">—</span>'
++
++    keys = sorted(period_counts)[-_SPARK_MAX_BUCKETS:]
++    values = [period_counts[k] for k in keys]
++    peak = max(values)
++    width = len(keys) * (_SPARK_BAR_W + _SPARK_GAP)
++
++    bars = "".join(
++        f'<rect x="{i * (_SPARK_BAR_W + _SPARK_GAP)}" '
++        f'y="{_SPARK_H - height}" width="{_SPARK_BAR_W}" height="{height}" '
++        f'fill="var(--s1)"><title>{html.escape(key)}: {value}</title></rect>'
++        for i, (key, value) in enumerate(zip(keys, values))
++        for height in (max(1, round(_SPARK_H * value / peak)) if peak else 1,)
++    )
++    return (
++        f'<svg width="{width}" height="{_SPARK_H}" viewBox="0 0 {width} {_SPARK_H}" '
++        f'role="img" aria-label="{len(keys)} periods, peak {peak}">{bars}</svg>'
++    )
++
++
+ def _render_review_findings(findings: list[dict] | None) -> str:
+     """Render the Code Review Findings subtab section.
+
+@@ -1606,19 +1636,30 @@ def _render_review_findings(findings: list[dict] | None) -> str:
+     # Recurring friction (GUA-100) -- named signature groups, not the reporter-
+     # native category tag below. See telemetry/recurrence.py for the grouping
+     # rationale (multi-match "all matches", unmatched -> category/repo fallback).
++    # A group reaches this table if it is promotable (lifetime count) OR rising
++    # (recent surge) -- the `or` lives here at the call site, not inside
++    # RecurrenceGroup, so the two signals stay separately inspectable (GUA-104b
++    # Open Question 3). compute_recurrence already sorts rising groups first.
+     recurrence_html = ""
+-    recurring_groups = [g for g in compute_recurrence(findings) if g.promotable]
++    recurring_groups = [g for g in compute_recurrence(findings) if g.promotable or g.rising]
+     if recurring_groups:
+         recurrence_rows = "".join(
+-            f"<tr><td>{html.escape(g.pattern_key)}</td><td>{g.count}</td>"
++            f"<tr><td>{html.escape(g.pattern_key)}"
++            f"{_rising_badge(g.rising)}</td><td>{g.count}</td>"
++            f"<td>{_period_sparkline(g.period_counts)}</td>"
+             f"<td>{html.escape(', '.join(g.repos))}</td>"
+             f"<td>{html.escape(g.first_seen)} → {html.escape(g.last_seen)}</td></tr>"
+             for g in recurring_groups
+         )
+         recurrence_html = (
+             "<h4>Recurring friction</h4>"
++            '<p class="note">A <span style="color:var(--bad);font-weight:600">rising</span> '
++            "badge means the most recent complete week exceeded 1.5&times; the mean of the "
++            "three weeks before it (partial trailing weeks excluded). Rising groups sort "
++            "first &mdash; a pattern getting worse is more actionable than one that has "
++            "been bad for a long time.</p>"
+             '<div class="table-view"><table>'
+-            "<thead><tr><th>Pattern</th><th>Count</th><th>Repos</th>"
++            "<thead><tr><th>Pattern</th><th>Count</th><th>By week</th><th>Repos</th>"
+             "<th>First → last seen</th></tr></thead>"
+             f"<tbody>{recurrence_rows}</tbody></table></div>"
+         )
+diff --git a/telemetry/periods.py b/telemetry/periods.py
+new file mode 100644
+index 0000000..08ceba8
+--- /dev/null
++++ b/telemetry/periods.py
+@@ -0,0 +1,93 @@
++"""Period bucketing primitives shared by `dashboard` and `recurrence` (GUA-104b).
++
++Extracted from `telemetry/dashboard.py` (GUA-104a) so `recurrence.py` can bucket
++by the same keys without importing `dashboard` — `dashboard` already imports
++`recurrence`, so the reverse edge would be a cycle.
++
++There is exactly one `_period_key` in the codebase and it lives here. A second
++implementation is the failure mode GUA-104a called out explicitly: two bucketing
++functions drifting apart would make the trend on a card contradict the count
++beside it.
++"""
++
++from __future__ import annotations
++
++from datetime import date as _date
++
++PERIODS = ("day", "week", "month")
++
++# Daily is noise at this volume; monthly hides everything actionable.
++DEFAULT_PERIOD = "week"
++
++
++def iso_week(day: str) -> str:
++    """ISO week key for an ISO date, e.g. `2026-08-14` -> `2026-W33`.
++
++    Uses the ISO calendar year, not the calendar year: 2026-12-31 falls in ISO
++    week 1 of 2027, and keying it as `2026-W01` would sort it a year early.
++    """
++    year, month, dom = (int(part) for part in day.split("-"))
++    iso = _date(year, month, dom).isocalendar()
++    return f"{iso.year}-W{iso.week:02d}"
++
++
++def period_key(day: str, period: str) -> str:
++    """Bucket key for `day` at `period`. Keys sort lexicographically within a period.
++
++    Raises on an unknown period rather than falling back to daily — a silent
++    fallback makes a caller typo look like working code.
++    """
++    if period == "day":
++        return day
++    if period == "week":
++        return iso_week(day)
++    if period == "month":
++        return day[:7]
++    raise ValueError(f"unknown period {period!r} (expected one of {', '.join(PERIODS)})")
++
++
++def previous_period_key(key: str, period: str) -> str:
++    """The key one period before `key`, at the same period resolution.
++
++    Needed by the rising calculation, which compares a *contiguous* run of
++    periods. Walking the observed keys instead would silently treat a period
++    with zero findings as absent rather than as a real zero, and a signature
++    that stopped firing would then look flat instead of falling.
++    """
++    if period == "day":
++        year, month, dom = (int(part) for part in key.split("-"))
++        prev = _date(year, month, dom).toordinal() - 1
++        return _date.fromordinal(prev).isoformat()
++    if period == "week":
++        iso_year, week = key.split("-W")
++        # Any weekday works; Thursday is guaranteed to sit in its own ISO week.
++        anchor = _date.fromisocalendar(int(iso_year), int(week), 4)
++        return iso_week(_date.fromordinal(anchor.toordinal() - 7).isoformat())
++    if period == "month":
++        year, month = (int(part) for part in key.split("-"))
++        return f"{year - 1}-12" if month == 1 else f"{year}-{month - 1:02d}"
++    raise ValueError(f"unknown period {period!r} (expected one of {', '.join(PERIODS)})")
++
++
++def period_bounds(key: str, period: str) -> tuple[str, str]:
++    """Inclusive `(first_day, last_day)` ISO dates spanned by a bucket key.
++
++    Used to decide whether a trailing period is *complete* as of a given date.
++    A period whose last day has not yet passed is partial, and a partial period
++    is the single most likely source of a false "rising" (or "falling") flag.
++    """
++    if period == "day":
++        return key, key
++    if period == "week":
++        iso_year, week = key.split("-W")
++        first = _date.fromisocalendar(int(iso_year), int(week), 1)
++        last = _date.fromisocalendar(int(iso_year), int(week), 7)
++        return first.isoformat(), last.isoformat()
++    if period == "month":
++        year, month = (int(part) for part in key.split("-"))
++        first = _date(year, month, 1)
++        last_dom = (
++            _date(year + 1, 1, 1) if month == 12 else _date(year, month + 1, 1)
++        ).toordinal() - 1
++        return first.isoformat(), _date.fromordinal(last_dom).isoformat()
++    raise ValueError(f"unknown period {period!r} (expected one of {', '.join(PERIODS)})")
+diff --git a/telemetry/recurrence.py b/telemetry/recurrence.py
+index 2413b00..d01509f 100644
+--- a/telemetry/recurrence.py
++++ b/telemetry/recurrence.py
+@@ -17,22 +17,43 @@ deliberate divergence from the JSONL's own `category` field, which IS
+ single-valued per finding. Verified against the live 125-row corpus: only 3
+ findings match more than one pattern, so this choice has negligible effect on
+ `RECURRENCE_THRESHOLD`-gated promotion in practice.
++
++Trend (GUA-104b): `count` alone is a lifetime total, so a signature that fired
++5x in April and stopped is indistinguishable from one firing 5x this week --
++which means the friction report ranks by accumulated history, and history is
++dominated by whatever has been measured longest. `compute_period_counts` buckets
++the same groups by period and `rising` marks the recent surges, so a
++newly-rising pattern no longer sorts last.
+ """
+
+ from __future__ import annotations
+
+ import re
+ from dataclasses import dataclass, field
++from datetime import UTC, datetime
+ from typing import Any
+
+ import structlog
+
++from telemetry.periods import DEFAULT_PERIOD, period_bounds, period_key, previous_period_key
++
+ log = structlog.get_logger(__name__)
+
+ # Open Question 6 -- tunable; two independent derivations, no CI. A pattern
+ # firing fewer than 3 times in the corpus is treated as noise, not recurrence.
+ RECURRENCE_THRESHOLD = 3
+
++# Rising rule (GUA-104b, Open Question 2). The most recent COMPLETE period must
++# exceed 1.5x the mean of the three periods before it. The multiplier is a
++# judgement call, not a derived constant -- 1.5 was chosen so a 2->3 step does
++# not qualify but a 2->5 one does.
++RISING_MULTIPLIER = 1.5
++RISING_LOOKBACK = 3
++
++# Weekly is the comparison period: daily is too noisy to act on, monthly too
++# slow. A caller can override, but every default consumer uses this.
++RISING_PERIOD = DEFAULT_PERIOD
++
+ # Named friction signatures, verified during planning (Step 0) against the live
+ # review-findings corpus. Matched case-insensitively against `title` only --
+ # `category` is reporter-native and inconsistent across sources (akira-scan vs
+@@ -75,9 +96,133 @@ class RecurrenceGroup:
+     last_seen: str
+     sample_titles: list[str] = field(default_factory=list)
+     promotable: bool = False
++    # GUA-104b. `period_counts` is keyed by `telemetry.periods.period_key` at
++    # `RISING_PERIOD`; `rising` is the trend signal derived from it.
++    #
++    # `rising` deliberately does NOT fold into `promotable` (Open Question 3):
++    # the two answer different questions -- "has this happened enough to matter"
++    # vs "is this getting worse" -- and a consumer that wants either must say
++    # `promotable or rising` at its own call site, where the choice is visible.
++    period_counts: dict[str, int] = field(default_factory=dict)
++    rising: bool = False
++
++
++def _matched_keys(finding: dict[str, Any]) -> list[str]:
++    """Pattern keys a finding belongs to, applying the all-matches policy.
++
++    The single matcher. `compute_recurrence` and `compute_period_counts` both
++    route through it so the lifetime count and the per-period counts can never
++    disagree about which group a finding belongs to -- two matchers drifting
++    apart would make the trend on a card contradict the count beside it.
++    """
++    title = str(finding.get("title") or "")
++    matched = [key for key, rx in _COMPILED_PATTERNS.items() if rx.search(title)]
++    if matched:
++        return matched
++    category = str(finding.get("category") or "unknown")
++    repo = str(finding.get("repo") or "unknown")
++    return [f"unmatched:{category}:{repo}"]
++
++
++def compute_period_counts(
++    findings: list[dict[str, Any]], period: str = RISING_PERIOD
++) -> dict[str, dict[str, int]]:
++    """Per-signature, per-period finding counts: `{pattern_key: {period_key: n}}`.
++
++    Same grouping as `compute_recurrence` (shared `_matched_keys`, so the same
++    all-matches policy), bucketed by `telemetry.periods.period_key`.
++
++    Findings with no `date` cannot be placed in a period and are excluded.
++    `compute_recurrence` already tolerates them via its `if date:` guard, but
++    silently dropping rows from a trend calculation is exactly the kind of
++    quiet gap that makes a flat line look like real evidence -- so the excluded
++    count is logged.
++    """
++    # Validate the period once, before the loop. Inside the loop a ValueError
++    # from `period_key` is ambiguous between a bad period and a bad date, and
++    # the per-row handler below would swallow a caller typo as 125 unparseable
++    # dates instead of raising.
++    period_key("2000-01-01", period)
++
++    counts: dict[str, dict[str, int]] = {}
++    undated = 0
++    unparseable = 0
++
++    for finding in findings:
++        date = str(finding.get("date") or "")
++        if not date:
++            undated += 1
++            continue
++        try:
++            bucket = period_key(date, period)
++        except (ValueError, IndexError):
++            # A malformed `date` -- the period is already known good. Skip the
++            # row rather than aborting the whole report.
++            unparseable += 1
++            continue
++        for key in _matched_keys(finding):
++            counts.setdefault(key, {})[bucket] = counts.setdefault(key, {}).get(bucket, 0) + 1
++
++    if undated or unparseable:
++        log.info(
++            "recurrence.period_counts_excluded",
++            undated=undated,
++            unparseable=unparseable,
++            findings=len(findings),
++            period=period,
++        )
++    return counts
++
++
++def _is_rising(period_counts: dict[str, int], period: str, today: str) -> bool:
++    """Whether a signature's per-period counts show a recent surge.
++
++    The most recent COMPLETE period must clear both gates:
++
++    - `> RISING_MULTIPLIER x` the mean of the `RISING_LOOKBACK` periods before
++      it, counting a period with no findings as a real zero rather than
++      skipping it (a signature that stopped firing must read as falling, not
++      as flat);
++    - `>= RECURRENCE_THRESHOLD` in absolute terms, which suppresses 0 -> 1 as
++      an infinite rise.
++
++    The trailing period is excluded when incomplete (Open Question 5). A
++    three-day-old week is not a low week, and treating it as one is the single
++    most likely source of a false flag -- in both directions.
+
++    "Most recent" is measured against `today`, NOT against the last period that
++    happens to have data. Reading it off the observed keys would make every
++    signature rising at its own final burst: a pattern that fired 5x in April
++    and stopped would compare that April week against the three empty weeks
++    before it and flag, which is precisely backwards.
++    """
++    if not period_counts:
++        return False
++
++    # The last period that has fully elapsed as of `today`, whether or not this
++    # signature fired in it. An absent key here is a real zero.
++    recent_key = period_key(today, period)
++    if period_bounds(recent_key, period)[1] > today:
++        recent_key = previous_period_key(recent_key, period)
++
++    recent = period_counts.get(recent_key, 0)
++    if recent < RECURRENCE_THRESHOLD:
++        return False
++
++    prior_key = recent_key
++    prior: list[int] = []
++    for _ in range(RISING_LOOKBACK):
++        prior_key = previous_period_key(prior_key, period)
++        prior.append(period_counts.get(prior_key, 0))
+
+-def compute_recurrence(findings: list[dict[str, Any]]) -> list[RecurrenceGroup]:
++    return recent > RISING_MULTIPLIER * (sum(prior) / len(prior))
++
++
++def compute_recurrence(
++    findings: list[dict[str, Any]],
++    period: str = RISING_PERIOD,
++    today: str | None = None,
++) -> list[RecurrenceGroup]:
+     """Group findings by friction signature and return them most-frequent first.
+
+     Every finding whose `title` matches one or more `PATTERNS` regexes is
+@@ -87,8 +232,17 @@ def compute_recurrence(findings: list[dict[str, Any]]) -> list[RecurrenceGroup]:
+     it is still visible in the output rather than silently dropped. Findings
+     missing both `title` and `category` fall back to `"unmatched:unknown:{repo}"`.
+
+-    Groups are sorted by count descending, pattern_key ascending as a tiebreak.
++    Each group also carries `period_counts` at `period` and a `rising` flag
++    derived from them (GUA-104b). `rising` is computed against `today`
++    (defaulting to the real current date) so the incomplete trailing period can
++    be excluded; pass it explicitly to make a trend test deterministic.
++
++    Groups are sorted rising-first, then by count descending, pattern_key
++    ascending as a tiebreak. A signature getting worse is more actionable than
++    one that has been bad for a long time.
+     """
++    today = today or datetime.now(UTC).date().isoformat()
++    period_counts = compute_period_counts(findings, period)
+     buckets: dict[str, dict[str, Any]] = {}
+
+     for finding in findings:
+@@ -97,11 +251,7 @@ def compute_recurrence(findings: list[dict[str, Any]]) -> list[RecurrenceGroup]:
+         repo = str(finding.get("repo") or "unknown")
+         date = str(finding.get("date") or "")
+
+-        matched_keys = [key for key, rx in _COMPILED_PATTERNS.items() if rx.search(title)]
+-        if not matched_keys:
+-            matched_keys = [f"unmatched:{category}:{repo}"]
+-
+-        for key in matched_keys:
++        for key in _matched_keys(finding):
+             bucket = buckets.setdefault(
+                 key,
+                 {
+@@ -130,15 +280,19 @@ def compute_recurrence(findings: list[dict[str, Any]]) -> list[RecurrenceGroup]:
+             last_seen=max(bucket["dates"]) if bucket["dates"] else "",
+             sample_titles=bucket["titles"][:_MAX_SAMPLE_TITLES],
+             promotable=bucket["count"] >= RECURRENCE_THRESHOLD,
++            period_counts=dict(sorted(period_counts.get(key, {}).items())),
++            rising=_is_rising(period_counts.get(key, {}), period, today),
+         )
+         for key, bucket in buckets.items()
+     ]
+-    groups.sort(key=lambda g: (-g.count, g.pattern_key))
++    groups.sort(key=lambda g: (not g.rising, -g.count, g.pattern_key))
+
+     log.info(
+         "recurrence.computed",
+         groups=len(groups),
+         promotable=sum(1 for g in groups if g.promotable),
++        rising=sum(1 for g in groups if g.rising),
+         findings=len(findings),
++        period=period,
+     )
+     return groups
+diff --git a/tests/telemetry/test_dashboard.py b/tests/telemetry/test_dashboard.py
+index c98ab0f..2d043dd 100644
+--- a/tests/telemetry/test_dashboard.py
++++ b/tests/telemetry/test_dashboard.py
+@@ -31,7 +31,10 @@ from telemetry.dashboard import (
+     _metric_value,
+     _panel_body,
+     _period_key,
++    _period_sparkline,
+     _render_annotations,
++    _render_review_findings,
++    _rising_badge,
+     _saturation_warning,
+     _span_days,
+     _svg_line,
+@@ -1375,3 +1378,82 @@ def test_period_and_surface_toggles_do_not_collide(two_regime_store: Path) -> No
+     surf_at = html.index('class="surf-view"')
+     assert period_at < surf_at, "surf-view must nest inside period-view"
+     assert html.count('id="surf-sel"') == 1
++
++
++# --- Recurring friction card: rising badge + sparkline (GUA-104b) ------------
++
++
++def _rf(title: str, date: str, repo: str = "guacamayo") -> dict[str, Any]:
++    return {
++        "title": title,
++        "category": "config",
++        "repo": repo,
++        "date": date,
++        "merge_impact": "important",
++        "source": "sanyi",
++    }
++
++
++def test_rising_badge_renders_only_when_rising() -> None:
++    assert _rising_badge(False) == ""
++    assert "rising" in _rising_badge(True)
++
++
++def test_period_sparkline_empty_counts_render_a_dash() -> None:
++    assert "—" in _period_sparkline({})
++
++
++def test_period_sparkline_scales_bars_to_group_peak() -> None:
++    """Bars are scaled within the group, so the tallest bar always hits the box
++    height regardless of the group's absolute size."""
++    svg = _period_sparkline({"2026-W30": 1, "2026-W31": 2, "2026-W32": 4})
++    assert svg.count("<rect") == 3
++    # Peak bar spans the full height; y=0 is the top of the box.
++    assert 'y="0"' in svg
++    assert "2026-W32: 4" in svg
++
++
++def test_period_sparkline_caps_at_twelve_buckets() -> None:
++    counts = {f"2026-W{i:02d}": 1 for i in range(1, 30)}
++    assert _period_sparkline(counts).count("<rect") == 12
++
++
++def test_recurring_friction_table_shows_badge_and_sparkline() -> None:
++    """A rising group reaches the table and carries both new affordances."""
++    findings = [
++        _rf("resource leak, not closed", "2026-07-15"),
++        _rf("resource leak, not closed", "2026-07-22"),
++    ] + [_rf("resource leak, not closed", "2026-08-05") for _ in range(5)]
++
++    html = _render_review_findings(findings)
++    assert "Recurring friction" in html
++    assert "<th>By week</th>" in html
++    assert ">rising<" in html
++    assert "<svg" in html
++
++
++def test_recurring_friction_includes_rising_group_below_promotable_threshold() -> None:
++    """`promotable or rising` is applied at the call site: a group can reach the
++    table on the trend signal alone, without a high lifetime count."""
++    findings = [_rf("slug mismatch between config and loader", "2026-08-05") for _ in range(3)]
++    html = _render_review_findings(findings)
++    assert "slug-inconsistency" in html
++
++
++def test_recurring_friction_escapes_pattern_and_repo() -> None:
++    """The unmatched fallback key embeds category and repo verbatim, so both are
++    attacker-shaped input as far as this table is concerned."""
++    findings = [
++        {
++            "title": "no known signature here",
++            "category": "<script>x</script>",
++            "repo": "guacamayo",
++            "date": "2026-08-05",
++            "merge_impact": "nit",
++            "source": "sanyi",
++        }
++        for _ in range(3)
++    ]
++    html = _render_review_findings(findings)
++    assert "<script>x</script>" not in html
++    assert "&lt;script&gt;" in html
+diff --git a/tests/telemetry/test_recurrence.py b/tests/telemetry/test_recurrence.py
+index e7ad3c7..af15e15 100644
+--- a/tests/telemetry/test_recurrence.py
++++ b/tests/telemetry/test_recurrence.py
+@@ -6,7 +6,11 @@ from typing import Any
+
+ import pytest
+
+-from telemetry.recurrence import RECURRENCE_THRESHOLD, compute_recurrence
++from telemetry.recurrence import (
++    RECURRENCE_THRESHOLD,
++    compute_period_counts,
++    compute_recurrence,
++)
+
+
+ def _finding(
+@@ -150,11 +154,200 @@ def test_unhandled_none_return_signature() -> None:
+     assert matched.promotable is True
+
+
++# --- Per-period counts + rising flag (GUA-104b) ------------------------------
++
++# All rising tests pin `today` so the "is the trailing period complete" decision
++# is deterministic. Without it these tests would change verdict as real time
++# passes -- the failure mode would be a suite that goes red on a Monday.
++_TODAY = "2026-08-14"  # a Friday, ISO week 2026-W33
++
++
++def test_period_counts_reconcile_with_recurrence_counts() -> None:
++    """The differential test: per-period totals must equal the lifetime count
++    under the same multi-match policy. This is what catches the two matchers
++    diverging -- the failure the shared `_matched_keys` exists to prevent."""
++    findings = [
++        _finding(title="hardcoded value not externalized", date="2026-07-06"),
++        _finding(title="silent swallow with no timeout", date="2026-07-20"),
++        _finding(title="resource leak, not closed", date="2026-08-03"),
++        _finding(title="unrelated prose", category="api-contract", repo="atlas", date="2026-08-10"),
++        _finding(title="hardcoded magic number", date="2026-08-12"),
++    ]
++    groups = compute_recurrence(findings, today=_TODAY)
++    counts = compute_period_counts(findings)
++
++    for group in groups:
++        assert sum(counts[group.pattern_key].values()) == group.count, group.pattern_key
++        assert sum(group.period_counts.values()) == group.count, group.pattern_key
++
++
++def test_undated_findings_excluded_from_period_counts_but_not_from_count() -> None:
++    findings = [
++        _finding(title="resource leak, not closed", date="2026-08-03"),
++        _finding(title="resource leak on close", date=""),
++    ]
++    groups = compute_recurrence(findings, today=_TODAY)
++    matched = next(g for g in groups if g.pattern_key == "resource-leak")
++    assert matched.count == 2
++    assert sum(matched.period_counts.values()) == 1
++
++
++def test_stopped_signature_is_not_rising() -> None:
++    """Fired 5x in April and stopped. Lifetime count is high; trend is dead."""
++    findings = [
++        _finding(title="hardcoded value not externalized", date="2026-04-07") for _ in range(5)
++    ]
++    groups = compute_recurrence(findings, today=_TODAY)
++    matched = next(g for g in groups if g.pattern_key == "hardcoded-not-configurable")
++    assert matched.count == 5
++    assert matched.promotable is True
++    assert matched.rising is False
++
++
++def test_recent_surge_is_rising() -> None:
++    """1x/week for three weeks, then 5x in the most recent complete week."""
++    findings = [
++        _finding(title="resource leak, not closed", date="2026-07-15"),  # W29
++        _finding(title="resource leak, not closed", date="2026-07-22"),  # W30
++        _finding(title="resource leak, not closed", date="2026-07-29"),  # W31
++    ] + [_finding(title="resource leak, not closed", date="2026-08-05") for _ in range(5)]  # W32
++    groups = compute_recurrence(findings, today=_TODAY)
++    matched = next(g for g in groups if g.pattern_key == "resource-leak")
++    assert matched.rising is True
++
++
++def test_partial_trailing_period_produces_no_spurious_rise_or_fall() -> None:
++    """The trailing week (W33) is incomplete on `_TODAY` and must be ignored.
++
++    W32 is the most recent complete week at 5, against 1/week before it -- so
++    the verdict is driven entirely by complete periods and is *rising*. The
++    two findings sitting in the partial W33 must neither create the flag nor
++    (as a low-looking week) suppress it.
++    """
++    complete = [
++        _finding(title="resource leak, not closed", date="2026-07-15"),
++        _finding(title="resource leak, not closed", date="2026-07-22"),
++        _finding(title="resource leak, not closed", date="2026-07-29"),
++    ] + [_finding(title="resource leak, not closed", date="2026-08-05") for _ in range(5)]
++    partial = [_finding(title="resource leak, not closed", date="2026-08-13") for _ in range(2)]
++
++    with_partial = next(
++        g
++        for g in compute_recurrence(complete + partial, today=_TODAY)
++        if g.pattern_key == "resource-leak"
++    )
++    without_partial = next(
++        g for g in compute_recurrence(complete, today=_TODAY) if g.pattern_key == "resource-leak"
++    )
++    assert with_partial.rising == without_partial.rising is True
++    # The partial period is still *reported*, just not used for the verdict.
++    assert "2026-W33" in with_partial.period_counts
++
++
++def test_single_firing_below_threshold_is_not_rising() -> None:
++    """0 -> 1 is an infinite proportional rise and must not flag."""
++    findings = [_finding(title="resource leak, not closed", date="2026-08-05")]
++    groups = compute_recurrence(findings, today=_TODAY)
++    matched = next(g for g in groups if g.pattern_key == "resource-leak")
++    assert matched.rising is False
++
++
++def test_rising_groups_sort_first() -> None:
++    """A rising group outranks a higher-count group that is merely frequent."""
++    stale = [
++        _finding(title="hardcoded value not externalized", date="2026-04-07") for _ in range(9)
++    ]
++    surging = [
++        _finding(title="resource leak, not closed", date="2026-07-15"),
++        _finding(title="resource leak, not closed", date="2026-07-22"),
++    ] + [_finding(title="resource leak, not closed", date="2026-08-05") for _ in range(5)]
++
++    groups = compute_recurrence(stale + surging, today=_TODAY)
++    assert groups[0].pattern_key == "resource-leak"
++    assert groups[0].rising is True
++    assert groups[0].count < next(g for g in groups if g.pattern_key.startswith("hardcoded")).count
++
++
++def test_promotable_semantics_unchanged_by_rising() -> None:
++    """`rising` must not loosen the existing promotion gate (Open Question 3)."""
++    findings = [
++        _finding(title="resource leak, not closed", date="2026-07-15"),
++    ] + [_finding(title="resource leak, not closed", date="2026-08-05") for _ in range(2)]
++    matched = next(
++        g for g in compute_recurrence(findings, today=_TODAY) if g.pattern_key == "resource-leak"
++    )
++    assert matched.count == RECURRENCE_THRESHOLD
++    assert matched.promotable is True
++    # promotable is count-driven only; it never reads `rising`.
++    below = [_finding(title="resource leak, not closed", date="2026-08-05") for _ in range(2)]
++    matched_below = next(
++        g for g in compute_recurrence(below, today=_TODAY) if g.pattern_key == "resource-leak"
++    )
++    assert matched_below.promotable is False
++
++
++def test_period_counts_respect_multi_match_policy() -> None:
++    """A title matching two patterns lands in both signatures' period counts."""
++    findings = [_finding(title="silent swallow with no timeout on retry", date="2026-08-05")]
++    counts = compute_period_counts(findings)
++    assert counts["silent-swallow"]["2026-W32"] == 1
++    assert counts["missing-timeout"]["2026-W32"] == 1
++
++
++@pytest.mark.parametrize(
++    "period,expected", [("day", "2026-08-05"), ("week", "2026-W32"), ("month", "2026-08")]
++)
++def test_period_counts_bucket_at_requested_period(period: str, expected: str) -> None:
++    findings = [_finding(title="resource leak, not closed", date="2026-08-05")]
++    counts = compute_period_counts(findings, period=period)
++    assert counts["resource-leak"] == {expected: 1}
++
++
++def test_unknown_period_raises() -> None:
++    findings = [_finding(title="resource leak, not closed", date="2026-08-05")]
++    with pytest.raises(ValueError, match="unknown period"):
++        compute_period_counts(findings, period="quarter")
++
++
+ # --- Live corpus (Step 4 done-condition) ------------------------------------
+
+ _LIVE_CORPUS = Path("~/workspace/guacamayo/.claude/docs/review-findings.jsonl").expanduser()
+
+
++@pytest.mark.skipif(not _LIVE_CORPUS.exists(), reason="live review-findings.jsonl not present")
++def test_live_corpus_dates_are_run_dates_not_occurrence_dates() -> None:
++    """The `rising` flag cannot discriminate on today's corpus, and this pins why.
++
++    `date` on a finding is the date the *review run* emitted it, not the date
++    the friction occurred. 85 of 125 rows share 2026-08-04 because that is when
++    one large sweep ran. Every signature therefore has its mass in a single
++    week, so every promotable group reads as rising -- a flag that fires on
++    everything carries no information.
++
++    This is a property of the corpus, not of `_is_rising`: the unit tests above
++    show the rule discriminating correctly on per-occurrence dates. Fixing it
++    means emitting an occurrence date per finding (or spreading runs out over
++    time), which is a data-collection change well outside GUA-104b.
++
++    If this test starts failing, the corpus has become time-diverse enough for
++    the flag to mean something on live data -- delete it and assert on the
++    signal instead.
++    """
++    rows: list[dict[str, Any]] = []
++    for line in _LIVE_CORPUS.read_text(encoding="utf-8").splitlines():
++        line = line.strip()
++        if line:
++            rows.append(json.loads(line))
++
++    by_date: dict[str, int] = {}
++    for row in rows:
++        by_date[str(row.get("date", ""))] = by_date.get(str(row.get("date", "")), 0) + 1
++
++    # A single day holding >50% of the corpus is the burstiness that defeats
++    # any week-over-week trend.
++    assert max(by_date.values()) > len(rows) * 0.5
++
++
+ @pytest.mark.skipif(not _LIVE_CORPUS.exists(), reason="live review-findings.jsonl not present")
+ def test_live_corpus_yields_expected_top_pattern() -> None:
+     """Verified during planning (Step 0) against the real 125-row corpus.

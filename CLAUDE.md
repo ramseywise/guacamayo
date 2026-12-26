@@ -82,7 +82,9 @@ This repo — **guacamayo** (renamed from puffin 2026-07-17) — is a live insta
 > evidence support the proposal?), twice with the options reversed, and writes a
 > `judge_retro_proposal` row in `actions.jsonl`: `evidence-ok` at 0.7 or above,
 > `needs-feedback` below it, `person-only` (never asked) for a finding that targets a hook, a
-> settings file or an identity file. The backend is Haiku through the `claude` CLI on the plan;
+> settings file or an identity file. A finding whose Evidence has no `path:line`, or cites a
+> file that does not exist, is labelled `needs-feedback` without asking the judge and is left
+> out of the agreement count (#213). The backend is Haiku through the `claude` CLI on the plan;
 > `TELEMETRY_JUDGE=jev` uses Jev and needs `TYPESAFE_API_KEY`. The labels are advisory.
 > `--judge-proposals --replay` labels findings a person has already decided; `loop-status.json`
 > (`judge`) and the Loop Health tab count how often label and decision match, and say the count
@@ -255,7 +257,11 @@ state, insights, telemetry, and the dashboard.
 **`repos.toml` is the one list of repos guacamayo governs** — role, visibility, path, and
 whether the sweep reviews it. The board (`telemetry --board`), `src/tools/hygiene.sh`
 (via `telemetry --list-repos`) and the sweep all read it; add a repo there and nothing else.
-A missing clone is reported, never skipped.
+A missing clone is reported, never skipped. `uv run telemetry --shapes` (#212, `src/telemetry/shapes.py`, run by the eval job) compares
+the field names in every transcript with `evals/transcript-shapes/known.json` and records a
+`transcript-shapes` row in `.sounding/eval-results.jsonl`: `blocker` when a name the parser
+reads is gone, `digest` for a new one or for a gone name that `rare` lists (a field so few
+transcripts hold that it leaves the disk as they age out); `--update-known` adds names and never removes them.
 
 **Portfolio sweep** (`src/telemetry/sweep.py`, `telemetry --sweep`, weekly via
 `telemetry-cron.sh sweep` + `src/tools/jobs/com.wiseer.guacamayo.sweep.plist`): a read-only state
@@ -276,7 +282,7 @@ that stays on the diff.
 **Review is owned here and runs against any repo**: `DriverConfig` defaults
 `agents_dir`/`skills_dir` to guacamayo's own `.claude/`, not the target repo's.
 
-**Signal registry.** `src/telemetry/signals.py` declares 79 signal names (42 `Signal()` entries + 37 `_UNOBSERVABLE`), 40 registered with resolvers. Four of them (#207) read an issue-to-session join (`src/telemetry/issue_cost.py`, `uv run telemetry --issue-cost`) over `sessions.branch`, `pull_requests.closes` and issue timestamps, which `--facts` fills since 2026-12-26; a session whose transcript was gone by then has no branch. Each registered signal has a `Definition` in `signal_definitions.py` (what it reads, calculation, denominator, missing-data rule, rebuildable or not, calculation `version`); a test fails without one, `docs/signals.md` is rendered from it (`uv run telemetry --signal-docs`), and every verdict row stores the versions that produced it, so a streak or a trajectory breaks where a calculation changed (#195). Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
+**Signal registry.** `src/telemetry/signals.py` declares 80 signal names (43 `Signal()` entries + 37 `_UNOBSERVABLE`), 41 registered with resolvers. Four of them (#207) read an issue-to-session join (`src/telemetry/issue_cost.py`, `uv run telemetry --issue-cost`) over `sessions.branch`, `pull_requests.closes` and issue timestamps, which `--facts` fills since 2026-12-26; a session whose transcript was gone by then has no branch. Each registered signal has a `Definition` in `signal_definitions.py` (what it reads, calculation, denominator, missing-data rule, rebuildable or not, calculation `version`); a test fails without one, `docs/signals.md` is rendered from it (`uv run telemetry --signal-docs`), and every verdict row stores the versions that produced it, so a streak or a trajectory breaks where a calculation changed (#195). A `ratio:` reading carries its sample size (`Reading`, #213): it reads `confirmed` only with n of at least 20 and a 95% Wilson interval clear of the threshold, and a confirmed streak must also read `confirmed` on the sessions after its first run. Session cost is also priced in USD at parse time (#211, `src/telemetry/pricing.py`): per-model token buckets, 1-hour cache writes apart, priced from librarian's table (`src/librarian/pricing.py`, read by path); a session with a model the table does not list is `unpriced`, never 0, and without the librarian clone every model is. Subagent USD is not added to the parent. Each session also stores `active_min` (gaps over 30 minutes left out), which the duration tiles show beside wall clock, and a `check_grade` (#212, `src/telemetry/check_grade.py`, `uv run telemetry --check-grades`); `externally_verified` is read through the PR's CI result (`pull_requests.checks`). Signals feed the dashboard tiles and the insights engine's pattern detection. A signal whose input column is sparsely populated must declare its frame rather than silently computing over sparse rows (`src/telemetry/dashboard/`): `JULY_ONLY_METRICS` for columns null in the note era, `COMPACT_METRICS` for columns null on non-compacted sessions even within the July era. Every tile renders the row count it was computed from.
 
 ---
 
