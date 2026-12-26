@@ -52,6 +52,10 @@ Classify into exactly one state:
 | `REFINED` | Plan doc exists, Status is REFINED or READY | → exit (already done) |
 | `BLOCKED` | Issue has `blocked` label or plan has unresolved blockers | → report and stop |
 
+**`REFINED` and `READY`, defined here only.** `REFINED`: the plan passed the refine
+stage and can be built. `READY`: the same, and the issue is labelled `ready`.
+Build may start on either.
+
 **The skip-research decision is the key routing judgment.** Research is warranted when:
 - The problem space is unfamiliar (new domain, new tool, new pattern)
 - Multiple approaches exist and the issue doesn't specify one
