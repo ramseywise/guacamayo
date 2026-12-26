@@ -24,6 +24,8 @@ from typing import Any
 
 import structlog
 
+from telemetry.automated import automated_kind
+
 log = structlog.get_logger(__name__)
 
 # Cross-era columns: both adapters must fill these, and a row is rejected without
@@ -111,8 +113,8 @@ NULLABLE_COLUMNS: dict[str, type] = {
     "errors_tool": int,
     "errors_unknown": int,
     "bash_antipatterns": int,
-    # Agent fan-out, tool order and skill runs. librarian writes the same four columns to the same
-    # store with INSERT OR REPLACE, so a copy that lacked them would blank them.
+    # Agent fan-out, tool order and skill runs. librarian writes the same four columns to the
+    # same store.
     "agent_calls": int,
     "agent_calls_model_set": int,  # of those, calls passing an explicit `model`
     "tool_sequence": str,  # JSON list of steps in call order; Bash as `Bash:git add`
@@ -120,6 +122,10 @@ NULLABLE_COLUMNS: dict[str, type] = {
     # transcript was read and no skill ran; NULL means it was never read for this.
     # librarian writes the same column; counts are complete from catalogue.SKILL_RUNS_SINCE.
     "skill_runs": str,
+    # The git branch most of the session's assistant turns ran on (2026-12-26, #207). Only
+    # guacamayo writes it. NULL for the note era and for sessions whose transcript was gone
+    # before the column existed; the oldest filled row is from 2026-10-02.
+    "branch": str,
 }
 
 # `attributionAgent` (the subagent-type name) is emitted only by CLI 2.1.201+.
@@ -397,14 +403,19 @@ def upsert(rows: list[dict[str, Any]], store: Path) -> int:
     """Idempotent on session_id. Returns rows written.
 
     Re-running an adapter over the same corpus replaces rows in place rather than
-    appending duplicates, so `--facts` is safe to schedule.
+    appending duplicates, so `--facts` is safe to schedule. Only the columns named here are
+    written: librarian fills the same table, and a column of its own keeps its value.
     """
     validated = [validate_row(r) for r in rows]
     if not validated:
         return 0
     names = list(ALL_COLUMNS)
     placeholders = ", ".join("?" for _ in names)
-    sql = f"INSERT OR REPLACE INTO sessions ({', '.join(names)}) VALUES ({placeholders})"
+    updates = ", ".join(f"{n} = excluded.{n}" for n in names if n != "session_id")
+    sql = (
+        f"INSERT INTO sessions ({', '.join(names)}) VALUES ({placeholders}) "
+        f"ON CONFLICT(session_id) DO UPDATE SET {updates}"
+    )
     conn = _connect(store)
     try:
         conn.executemany(sql, [tuple(r[n] for n in names) for r in validated])
@@ -415,8 +426,13 @@ def upsert(rows: list[dict[str, Any]], store: Path) -> int:
     return len(validated)
 
 
-def read_all(store: Path) -> list[dict[str, Any]]:
-    """Read every fact row back as a list of dicts."""
+def read_all(store: Path, *, include_automated: bool = False) -> list[dict[str, Any]]:
+    """Read the fact rows back as a list of dicts, oldest first.
+
+    Sessions no person ran (review driver, sweep, eval, temp directory) are left out. This
+    is the one place that does it, so every signal and tile agrees. Pass
+    `include_automated` only to count them or to check that capture is running.
+    """
     if not store.exists():
         return []
     conn = _connect(store)
@@ -430,7 +446,8 @@ def read_all(store: Path) -> list[dict[str, Any]]:
         rec = dict(row)
         for col in ("compacted", "is_meta"):
             rec[col] = bool(rec[col])
-        out.append(rec)
+        if include_automated or automated_kind(rec) is None:
+            out.append(rec)
     return out
 
 

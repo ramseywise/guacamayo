@@ -33,7 +33,13 @@ verdicts that spans the change.
 
 **Window.** A ledger row is scored on rows dated after its start date. A signal marked
 *present state* describes the files or branches as they are when it runs, so the start
-date does not apply to it.
+date does not apply to it. When the rows after the start date fall on fewer than 7 distinct
+days, the reading says "N days from" the first of them, not "since" the start date.
+
+**Excluded rows.** Sessions no person ran are left out of every signal: the review driver,
+the portfolio sweep, the review eval, and anything run in a temp directory. So are hook-log
+rows written by hook tests. The scope line on each dashboard tab says how many sessions
+that is. The rule is in `src/telemetry/automated.py`.
 
 **No data.** A signal with no input returns no value, never zero. A row whose signal
 returns no value reads `inconclusive`.
@@ -56,6 +62,7 @@ def _entry(sig: Signal) -> str:
         f"- **Kind:** {sig.kind}; {window}",
         f"- **Reads:** {d.sources}",
         f"- **Calculation:** {d.calculation}",
+        *([f"- **Unit:** {d.unit}"] if d.unit else []),
         f"- **Denominator:** {d.denominator}",
         f"- **Missing data:** {d.missing}",
         f"- **Rebuildable from the store:** {rebuild}",

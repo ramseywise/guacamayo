@@ -41,3 +41,38 @@ body:
       description: Including doing nothing, and why that is not enough.
     validations:
       required: false
+
+  - type: textarea
+    id: files
+    attributes:
+      label: Files
+      description: Paths you expect to change, one per line. A best guess is enough.
+      placeholder: |
+        src/review/cli.py
+        tests/review/test_cli.py
+    validations:
+      required: true
+
+  - type: input
+    id: verify
+    attributes:
+      label: Verify
+      description: >
+        One command that passes when the work is done, and nothing else.
+        `uv run telemetry --issue-ready <n>` rejects a sentence here.
+      placeholder: "uv run pytest tests/review -q"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: >
+        S and M fit in one session. L does not, so split it before anyone starts it.
+      options:
+        - S
+        - M
+        - L
+    validations:
+      required: true

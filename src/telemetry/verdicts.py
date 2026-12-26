@@ -37,11 +37,12 @@ evidence saying so -- never a fabricated confirm/fail.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
 from telemetry import signals
+from telemetry.signal_types import PERCENT, with_unit
 from telemetry.signals import SignalSources
 
 # ---------------------------------------------------------------------------
@@ -254,6 +255,28 @@ def _measure(clause: MetricClause, src: SignalSources) -> tuple[float | None, Ve
     return value, None
 
 
+def _unit(clause: MetricClause) -> str:
+    """The unit to print: the signal's own, or the ledger's `%` when it declares none."""
+    declared = signals.unit_of(_normalize_signal(clause.signal))
+    return declared or (PERCENT if clause.is_percent else "")
+
+
+def relabel_units(text: str) -> str:
+    """Stored evidence with a per-100 rate's `%` replaced by its unit.
+
+    Rows scored before 2026-12-26 hold readings such as `...-per-100-sessions=96.6%`. The
+    stored row is a record and stays as written; pages print it through this.
+    """
+    parts = text.split("; ")
+    for i, part in enumerate(parts):
+        name = _normalize_signal(part.partition("=")[0])
+        unit = signals.unit_of(name)
+        if unit and unit != PERCENT:
+            part = re.sub(r"(\d(?:\.\d+)?)%", rf"\1 {unit}", part)
+            parts[i] = re.sub(r"(\d)pt\b", r"\1", part)
+    return "; ".join(parts)
+
+
 _MEASURE_VERB = {
     "absence": "measure absence",
     "presence": "measure presence",
@@ -283,7 +306,9 @@ def _score_absence(clause: MetricClause, rows: list[dict[str, Any]] | SignalSour
         return blocked
     if value == 0:
         return Verdict(VERDICT_CONFIRMED, f"{clause.signal}=0 across scored sessions")
-    return Verdict(VERDICT_FAILED, f"{clause.signal}={value} (expected 0)")
+    return Verdict(
+        VERDICT_FAILED, f"{clause.signal}={with_unit(value, _unit(clause))} (expected 0)"
+    )
 
 
 def _score_presence(clause: MetricClause, rows: list[dict[str, Any]] | SignalSources) -> Verdict:
@@ -297,7 +322,9 @@ def _score_presence(clause: MetricClause, rows: list[dict[str, Any]] | SignalSou
     if blocked is not None:
         return blocked
     if value > 0:
-        return Verdict(VERDICT_CONFIRMED, f"{clause.signal}={value} observed")
+        return Verdict(
+            VERDICT_CONFIRMED, f"{clause.signal}={with_unit(value, _unit(clause))} observed"
+        )
     return Verdict(VERDICT_FAILED, f"{clause.signal}=0 (expected at least one occurrence)")
 
 
@@ -318,14 +345,14 @@ def _score_count_drop(clause: MetricClause, rows: list[dict[str, Any]] | SignalS
         return blocked
     if clause.threshold is None or clause.comparator is None:
         return Verdict(VERDICT_INCONCLUSIVE, f"{clause.signal}={value}, no parseable threshold")
+    unit = _unit(clause)
+    shown, target = with_unit(value, unit), with_unit(clause.threshold, unit)
     met = value < clause.threshold if clause.comparator == "below" else value > clause.threshold
     if met:
-        return Verdict(
-            VERDICT_CONFIRMED, f"{clause.signal}={value} {clause.comparator} {clause.threshold}"
-        )
+        return Verdict(VERDICT_CONFIRMED, f"{clause.signal}={shown} {clause.comparator} {target}")
     return Verdict(
         VERDICT_TRENDING,
-        f"{clause.signal}={value}, threshold {clause.comparator} {clause.threshold} not yet met",
+        f"{clause.signal}={shown}, threshold {clause.comparator} {target} not yet met",
     )
 
 
@@ -344,22 +371,24 @@ def _score_ratio(clause: MetricClause, rows: list[dict[str, Any]] | SignalSource
         return blocked
     if clause.threshold is None or clause.comparator is None:
         return Verdict(VERDICT_INCONCLUSIVE, f"{clause.signal}={value}, no parseable threshold")
+    # A share with no declared unit and no `%` in its row still reads as a percentage.
+    unit = _unit(clause) or PERCENT
+    shown, target = with_unit(value, unit), with_unit(clause.threshold, unit)
     met = value < clause.threshold if clause.comparator == "below" else value > clause.threshold
     if met:
-        return Verdict(
-            VERDICT_CONFIRMED, f"{clause.signal}={value}% {clause.comparator} {clause.threshold}%"
-        )
+        return Verdict(VERDICT_CONFIRMED, f"{clause.signal}={shown} {clause.comparator} {target}")
     gap = abs(value - clause.threshold)
+    points = "pt" if unit == PERCENT else ""
     _CLOSE_BAND = 10.0
     if gap <= _CLOSE_BAND:
         return Verdict(
             VERDICT_TRENDING,
-            f"{clause.signal}={value}%, within {gap:.1f}pt of {clause.comparator} "
-            f"{clause.threshold}% threshold",
+            f"{clause.signal}={shown}, within {gap:.1f}{points} of {clause.comparator} "
+            f"{target} threshold",
         )
     return Verdict(
         VERDICT_FAILED,
-        f"{clause.signal}={value}%, {gap:.1f}pt from {clause.comparator} {clause.threshold}% threshold",
+        f"{clause.signal}={shown}, {gap:.1f}{points} from {clause.comparator} {target} threshold",
     )
 
 
@@ -373,8 +402,9 @@ _SCORERS = {
 
 def score_clause(clause: MetricClause, rows: list[dict[str, Any]] | SignalSources) -> Verdict:
     """Score one parsed metric clause against factstore rows."""
-    scorer = _SCORERS[clause.metric_type]
-    return scorer(clause, rows)
+    scored = _SCORERS[clause.metric_type](clause, rows)
+    covered = signals.coverage_of(_normalize_signal(clause.signal), _as_sources(rows))
+    return replace(scored, evidence=f"{scored.evidence} [{covered}]") if covered else scored
 
 
 MIN_SESSIONS_SINCE_START = 10
@@ -392,9 +422,12 @@ def _start_blocks_scoring(since: str, sources: SignalSources) -> str | None:
         date.fromisoformat(since)
     except ValueError:
         return f"no usable start date ({since!r}), so later data cannot be told from earlier"
-    n = len(sources.since(since).sessions)
+    window = sources.since(since)
+    n = len(window.sessions)
     if n < MIN_SESSIONS_SINCE_START:
-        return f"only {n} sessions since {since}; {MIN_SESSIONS_SINCE_START} needed to judge"
+        label = window.window_label(since)
+        found = f"{n} sessions ({label})" if n else f"0 sessions {label}"
+        return f"only {found}; {MIN_SESSIONS_SINCE_START} needed to judge"
     return None
 
 
@@ -406,7 +439,10 @@ def _score_since(clause: MetricClause, sources: SignalSources, since: str) -> Ve
         return score_clause(clause, sources)
     if blocked := _start_blocks_scoring(since, sources):
         return Verdict(VERDICT_INCONCLUSIVE, blocked)
-    return score_clause(clause, sources.since(since))
+    window = sources.since(since)
+    scored = score_clause(clause, window)
+    covered = f"({window.window_label(since)}, {len(window.sessions)} sessions)"
+    return Verdict(scored.verdict, f"{scored.evidence} {covered}")
 
 
 def score_metric(

@@ -109,6 +109,7 @@ def _to_fact_from_jsonl(session: dict[str, Any], source_path: str) -> dict[str, 
             else None
         ),
         "skill_runs": json.dumps(session.get("skill_runs", {}), sort_keys=True),
+        "branch": session.get("branch"),
     }
     row["is_meta"] = classify_meta({**row, "edited_paths": session.get("edited_paths", [])})
     return row

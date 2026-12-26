@@ -53,7 +53,7 @@ def test_too_few_sessions_after_the_start_is_inconclusive() -> None:
     )
     verdict = score_metric("absence:bash-antipatterns", sources, since=START)
     assert verdict.verdict == "inconclusive"
-    assert "sessions since" in verdict.evidence
+    assert "only 9 sessions (1 day from 2026-06-20)" in verdict.evidence
 
 
 def test_the_start_day_itself_does_not_count() -> None:

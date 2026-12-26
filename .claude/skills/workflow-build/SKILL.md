@@ -31,8 +31,7 @@ ls .claude/docs/plans/*"$SLUG"* 2>/dev/null
 ```
 
 Verify plan Status:
-- `READY` or `REFINED` → proceed. `/workflow-scope` exits on either as "already done",
-  so refusing `REFINED` here sent the plan back to a skill that would not move it.
+- `READY` or `REFINED` → proceed. Both are defined in `/workflow-scope`, below its state table.
 - `PLANNED` → stop: "Plan is PLANNED — run `/workflow-scope #N` first."
 - `IN_PROGRESS` → resume (a previous build was interrupted)
 - `EXECUTED` → skip to review loop (execute already done)

@@ -59,6 +59,9 @@ PR_COLUMNS: dict[str, type] = {
     "title": str,
     "body": str,
     "head_ref": str,
+    # JSON list of "repo#number", from GitHub's `closingIssuesReferences`. "[]" means the PR
+    # closes no issue; NULL means the row was collected before 2026-12-26 and nobody asked.
+    "closes": str,
 }
 
 # Issues carry the *workflow label*, which is the board's view of where a work item
@@ -71,6 +74,14 @@ ISSUE_COLUMNS: dict[str, type] = {
     "labels": str,
     "created_date": str,
     "closed_date": str,
+    # Full timestamps (UTC): the two dates above read 0 days for an issue closed the day it
+    # opened. NULL in `closed_at` means open, or collected before 2026-12-26.
+    "created_at": str,
+    "closed_at": str,
+    "body": str,
+    # "repo#number" of the issue this is a sub-issue of. "" means it has no parent; NULL means
+    # not captured. The sub-issues of an issue are the rows whose `parent` names it.
+    "parent": str,
 }
 
 # One row per (repo, branch-name). Grain is finer than git_activity (which is per day).
@@ -200,6 +211,27 @@ def collect_commits(repo: Path, since: str) -> list[dict[str, Any]]:
     return list(daily.values())
 
 
+_ISSUE_URL = re.compile(r"/([\w.-]+)/issues/(\d+)$")
+
+
+def issue_ref(issue: dict[str, Any] | None) -> str:
+    """ "repo#number" for an issue as `gh` nests it in another record, "" when there is none.
+
+    Read from the URL, because the issue can be in another repo and only the URL is in both
+    the `parent` and the `closingIssuesReferences` shape.
+    """
+    match = _ISSUE_URL.search(str((issue or {}).get("url") or ""))
+    return f"{match[1]}#{match[2]}" if match else ""
+
+
+def _closes(pr: dict[str, Any]) -> str | None:
+    """The `closes` value of one PR; None when `gh` did not return the field."""
+    refs = pr.get("closingIssuesReferences")
+    if refs is None:
+        return None
+    return json.dumps([ref for r in refs if (ref := issue_ref(r))])
+
+
 def collect_prs(repo_name: str, owner: str | None = None) -> list[dict[str, Any]]:
     """PR facts via `gh`. Returns [] when gh is absent or the repo has no remote."""
     if not shutil.which("gh"):
@@ -217,11 +249,17 @@ def collect_prs(repo_name: str, owner: str | None = None) -> list[dict[str, Any]
             "--limit",
             "300",
             "--json",
-            "number,state,createdAt,closedAt,additions,deletions,author,title,body,headRefName",
+            (
+                "number,state,createdAt,closedAt,additions,deletions,author,title,body,"
+                "headRefName,closingIssuesReferences"
+            ),
         ],
         Path.cwd(),
     )
     if not raw.strip():
+        # A repo with no PRs prints "[]", so nothing at all is a failed call: no remote, no
+        # login, or a `gh` too old to know one of the fields.
+        log.warning("gitstore.pr_list_failed", repo=repo_name)
         return []
     try:
         payload = json.loads(raw)
@@ -254,6 +292,7 @@ def collect_prs(repo_name: str, owner: str | None = None) -> list[dict[str, Any]
                 # positive surfaces, raise to 4000 (see plan risks).
                 "body": (pr.get("body") or "")[:2000],
                 "head_ref": pr.get("headRefName") or "",
+                "closes": _closes(pr),
             }
         )
     return rows
@@ -270,15 +309,19 @@ def _connect(store: Path) -> sqlite3.Connection:
     conn.execute(f"CREATE TABLE IF NOT EXISTS pull_requests ({pcols}, PRIMARY KEY (repo, number))")
     conn.execute(f"CREATE TABLE IF NOT EXISTS issues ({icols}, PRIMARY KEY (repo, number))")
     conn.execute(f"CREATE TABLE IF NOT EXISTS branches ({bcols}, PRIMARY KEY (repo, name))")
-    # Migration guards: new columns added to pull_requests on an existing store.
-    # SQLite has no ALTER TABLE ... ADD COLUMN IF NOT EXISTS; wrap in try/except.
-    for col, sql_type in (("title", "TEXT"), ("body", "TEXT"), ("head_ref", "TEXT")):
-        try:
-            conn.execute(f"ALTER TABLE pull_requests ADD COLUMN {col} {sql_type}")
-        except sqlite3.OperationalError:
-            pass  # column already exists
+    _add_missing_columns(conn, "pull_requests", PR_COLUMNS)
+    _add_missing_columns(conn, "issues", ISSUE_COLUMNS)
     conn.commit()
     return conn
+
+
+def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, type]) -> None:
+    """Widen a table made before *columns* grew. Rows already there read NULL until collected."""
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, typ in columns.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {_SQL_TYPES[typ]}")
+            log.info("gitstore.column_added", table=table, column=name)
 
 
 def upsert_commits(rows: list[dict[str, Any]], store: Path) -> int:

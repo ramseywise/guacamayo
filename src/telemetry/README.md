@@ -64,7 +64,7 @@ content well before its mtime suggests. Safe to delete; nothing should read it.
 
 ## Signal registry — `signals.py`
 
-75 declared signals: **36 registered** with resolvers, **2 needs-collection** (awaiting an
+79 declared signals: **40 registered** with resolvers, **2 needs-collection** (awaiting an
 instrumentation change), **37 unobservable** with current data.
 
 Every registered signal has a `Definition` in `signal_definitions.py`: what it reads, the
@@ -76,6 +76,17 @@ produced it (`experiment_verdicts.versions`, as `name=1,other=2`). A graduation 
 at a run scored with another version, and the verdict trajectory marks the break.
 [docs/signals.md](../../docs/signals.md) is rendered from the registry
 (`uv run telemetry --signal-docs`; `--check` fails when the page is out of date).
+
+Three rules apply to every reading (#206):
+
+- **Sessions no person ran are not counted.** `automated.py` names the four kinds (review
+  driver, sweep, eval, temp directory) and `factstore.read_all` drops them, so no signal or
+  tile sees them. Each tab's scope line says how many were left out. The review driver tags
+  its sessions `sdk-py-review` when it starts them. Hook-log rows written by tests are dropped too.
+- **A short window says so.** A `since` reading over fewer than 7 distinct days is labelled
+  `N days from YYYY-MM-DD` with its session count.
+- **A rate names its unit.** `per 100 sessions` and `per 100 tool calls` come from
+  `Definition.unit`; only a share of a whole is shown as `%`.
 
 An unobservable signal is deliberately kept rather than deleted. It names a thing worth
 measuring and records *why* it cannot be scored yet — which is what stops the same metric
@@ -106,12 +117,13 @@ loop: a figure is a claim until you can see what it was computed over.
 
 | Module | Role |
 |--------|------|
-| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--parity` / `--review-units` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--loop-evidence` / `--signal-docs` / `--judge-proposals` |
+| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--parity` / `--review-units` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--loop-evidence` / `--signal-docs` / `--judge-proposals` / `--issue-ready` / `--issue-cost` |
 | `board_cli.py` | The `--board` and `--consistency` commands and their `gh` collection |
 | `factstore.py` | SQLite read/write for the session fact store (upsert on `session_id`), schema and migrations |
 | `sessions.py` | Transcript parsing → session facts; the `Transcripts` protocol and its one implementation, `ClaudeCodeTranscripts` |
 | `ingest.py` | Adapters from a transcript source and from session notes to store rows (`from_jsonl`, `from_notes`) |
 | `signals.py` | Signal registry: declarations and states. `signal_types.py` holds the types, `signal_resolvers.py` the resolvers, `signal_definitions.py` each signal's definition and calculation version, `signal_docs.py` the renderer of `docs/signals.md` |
+| `automated.py` | Which sessions and hook-log rows no person produced, and of what kind. The one place that decides it |
 | `loop_evidence.py` | For each graduated ledger row: before and after readings, the trend before the change, a comparison reading on repos outside the row's `scope:`, the net change (scoped repos minus other repos), and rechecks at 4 and 8 weeks. Renders `docs/loop-evidence.md` |
 | `judge.py`, `retro_judge.py` | The typed judge and its first caller: labels on retro proposals, replay and agreement with a person's decisions, in all and per decision |
 | `dashboard/` | 7-tab HTML renderer + metric fences. `tabs/*.py` hold one tab each; `series.py` the fences and metric values; `sources.py` the ledger, findings and log parsers; `charts.py` and `style.py` the shared SVG and HTML; `inject.py` the markers and the safe write; `registry.py` the one table of regions. Adding a tile touches one tab file and the registry |
@@ -125,6 +137,8 @@ loop: a figure is a claim until you can see what it was computed over.
 | `consistency.py` | Cross-checks derived values against the store |
 | `periods.py` | Date-window helpers (era boundaries, rolling windows) |
 | `gitstore.py` | Git history facts |
+| `issue_cost.py` | The view that joins sessions to closed issues through branch and closing PR, four signals over it, and review findings per PR. Its docstring lists the store columns it reads |
+| `readiness.py` | `--issue-ready <n>`: is an issue ready to start, read from the form's Files, Verify, Size and done-when fields. No model call. Exit 0 ready, 1 not ready, 2 could not read it |
 | `repos.py` | `repos.toml` loader + `publishable()`, which drops rows about private repos |
 | `datasets.py` | Dataset registry: owner, writer, classification, and what the public page takes from each source (see `docs/architecture/ownership.md`) |
 | `sweep.py` | Weekly portfolio sweep: repo state + review of default-branch changes |

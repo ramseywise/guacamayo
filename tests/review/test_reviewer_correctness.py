@@ -20,6 +20,7 @@ from review.attribution import attribute_findings
 from review.cli import main
 from review.deduplication import find_duplicate_clusters
 from review.driver import (
+    DRIVER_ENTRYPOINT,
     DriverConfig,
     ScanError,
     _detect_scope,
@@ -318,6 +319,21 @@ class TestQueryLimits:
         assert options.setting_sources == []
         assert options.strict_mcp_config is True
         assert options.max_budget_usd > 0
+
+    def test_each_query_tags_its_session_as_the_drivers_own(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Telemetry leaves these sessions out by this tag (#206)."""
+        seen = []
+
+        async def query(prompt, options):
+            seen.append(options)
+            return
+            yield
+
+        _install_fake_sdk(monkeypatch, query)
+        asyncio.run(query_findings("correctness", "system", "prompt", _config(repo)))
+        assert seen[0].env == {"CLAUDE_CODE_ENTRYPOINT": DRIVER_ENTRYPOINT}
 
     def test_hung_query_becomes_a_timeout_error(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch

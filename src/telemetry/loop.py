@@ -28,6 +28,7 @@ from typing import Any
 
 import structlog
 
+from telemetry.gitstore import issue_ref
 from telemetry.repos import load_owner
 
 log = structlog.get_logger(__name__)
@@ -370,7 +371,7 @@ def collect_issues(repo_name: str, owner: str | None = None) -> list[dict[str, A
                 "--limit",
                 "300",
                 "--json",
-                "number,title,state,labels,createdAt,closedAt",
+                "number,title,state,labels,createdAt,closedAt,body,parent",
             ],
             capture_output=True,
             text=True,
@@ -381,6 +382,7 @@ def collect_issues(repo_name: str, owner: str | None = None) -> list[dict[str, A
         log.warning("loop.gh_failed", repo=repo_name, error=str(exc))
         return []
     if out.returncode != 0 or not out.stdout.strip():
+        log.warning("loop.issue_list_failed", repo=repo_name, exit_code=out.returncode)
         return []
     try:
         payload = json.loads(out.stdout)
@@ -400,6 +402,10 @@ def collect_issues(repo_name: str, owner: str | None = None) -> list[dict[str, A
                 "labels": labels,
                 "created_date": (issue.get("createdAt") or "")[:10],
                 "closed_date": (issue.get("closedAt") or "")[:10],
+                "created_at": issue.get("createdAt") or None,
+                "closed_at": issue.get("closedAt") or None,
+                "body": issue.get("body"),
+                "parent": issue_ref(issue["parent"]) if "parent" in issue else None,
             }
         )
     return rows

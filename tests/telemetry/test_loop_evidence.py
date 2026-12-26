@@ -54,7 +54,7 @@ def test_before_and_after_cover_windows_of_the_same_length() -> None:
     assert sig["after"]["sessions"] == 21
     assert sig["before"]["value"] == 35.0
     assert sig["before"]["sessions"] == 20
-    assert (sig["version"], sig["rebuildable"], sig["is_percent"]) == (1, True, False)
+    assert (sig["version"], sig["rebuildable"], sig["is_percent"]) == (2, True, False)
     assert entry["verdict"] == "verified"
     assert entry["graduated_on"] == "2026-12-20"
 
@@ -207,7 +207,7 @@ def test_a_recheck_is_stored_beside_the_original_verdict(tmp_path: Path) -> None
     check = stored["rechecks"]["4"]
     assert check["on"] == day.isoformat()
     assert check["verdict"] in ("confirmed", "trending", "failed", "inconclusive")
-    assert check["versions"] == "bash-antipatterns-mean=1"
+    assert check["versions"] == "bash-antipatterns-mean=2"
     # The reading beside it covers only the time since graduation: the one session at 90.
     (reading,) = check["readings"]
     assert (reading["value"], reading["sessions"]) == (90.0, 1)
@@ -263,16 +263,16 @@ def test_the_table_shows_every_reading_with_its_session_count(tmp_path: Path) ->
     )
     assert line.count("|") == page.splitlines()[page.splitlines().index(line) - 1].count("|")
     assert "35 → 35 → 35 (20, 20, 20 sessions)" in line
-    assert "90 (1 sessions) since graduation" in line
+    assert "90 (1 sessions, 1 day from 2027-01-17) after graduation" in line
     assert "due 2027-02-14" in line  # the 8-week recheck
     assert "1 graduated rows: 1 verified" in page
     assert "Fewer than 5 rows" in page
 
 
 def test_the_net_change_cell_states_why_it_is_empty_and_marks_percentage_points() -> None:
-    assert "recorded before this column existed" in loop_evidence._net_change({}, False)
+    assert "recorded before this column existed" in loop_evidence._net_change({}, "")
     none = {"difference": {"value": None, "reason": loop_evidence.NO_DIFFERENCE_COUNT}}
-    assert loop_evidence._net_change(none, False).startswith("None: the signal is a count")
+    assert loop_evidence._net_change(none, "").startswith("None: the signal is a count")
 
     def reading(value: float, sessions: int) -> dict[str, Any]:
         return {"value": value, "sessions": sessions}
@@ -284,7 +284,7 @@ def test_the_net_change_cell_states_why_it_is_empty_and_marks_percentage_points(
             "others": {"before": reading(20, 40), "after": reading(17.5, 44)},
         }
     }
-    assert loop_evidence._net_change(sig, True) == (
+    assert loop_evidence._net_change(sig, "%") == (
         "**-7.5 points**: scoped repos -10 points (12 then 9 sessions), "
         "other repos -2.5 points (40 then 44 sessions)"
     )

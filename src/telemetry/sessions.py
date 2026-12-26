@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -333,6 +333,17 @@ _SHELL_ANTIPATTERNS = re.compile(
 )
 
 _TAGGED_SPAN = re.compile(r"<[^>]+>.*?</[^>]+>", re.DOTALL)
+
+
+def _main_branch_of_work(asst_msgs: list[dict[str, Any]]) -> str | None:
+    """The git branch most of the session's assistant turns ran on; None when none is recorded.
+
+    One value, because the cost join gives a session's cost to one PR. A session that worked
+    on several branches is therefore counted whole on the largest: 48 of 324 transcripts read
+    on 2026-12-26 used more than one, and in 21 of those none had 80% of the turns.
+    """
+    turns = Counter(str(b) for r in asst_msgs if (b := r.get("gitBranch")))
+    return turns.most_common(1)[0][0] if turns else None
 
 
 def _load_records(path: Path) -> list[dict[str, Any]]:
@@ -781,6 +792,7 @@ def parse_session(path: Path) -> dict[str, Any] | None:
         # _session_repos. JSON {repo: record_count}; {} when the session never
         # left the workspace root.
         "session_repos": _session_repos(records),
+        "branch": _main_branch_of_work(asst_msgs),
         "start_time": start.isoformat(),
         "end_time": end.isoformat(),
         "duration_minutes": round((end - start).total_seconds() / 60, 1),

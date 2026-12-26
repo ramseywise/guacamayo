@@ -15,10 +15,22 @@ a past reading can be computed again from the store alone.
 
 from __future__ import annotations
 
-from telemetry.signal_types import Definition
+from telemetry.signal_types import PER_100_SESSIONS, PER_100_TOOL_CALLS, PERCENT, Definition
 
 _SESSIONS = "`sessions` rows in the window"
+_NO_AUTOMATED = (
+    "(2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are "
+    "left out. They were most of the store's new sessions from 2026-12-17."
+)
+_NO_FIXTURES = "(2026-12-26): rows that hook tests wrote are left out."
 _NO_SESSIONS = "None when the window has no sessions with the column filled."
+_NOT_CAPTURED = (
+    "The columns were added on 2026-12-26. PRs and issues are filled again on each collection "
+    "(the newest 300 per repo); a session only while its transcript is kept, so the oldest branch is from 2026-10-02."
+)
+_ISSUE_WINDOW = (
+    " In a window, an issue or a PR counts by the day it was opened, a session by the day it ran."
+)
 _FILES_TODAY = (
     "Reads files as they are when it runs. A past reading cannot be computed again unless "
     "the repo is checked out at that date."
@@ -57,6 +69,8 @@ def _hook_block(hook: str) -> Definition:
         ),
         rebuildable=False,
         rebuild_note=_HOOK_LOG,
+        version=2,
+        changes=(f"v2 {_NO_FIXTURES}",),
     )
 
 
@@ -82,6 +96,8 @@ DEFINITIONS: dict[str, Definition] = {
         denominator="None: a per-session statistic over sessions with the column filled.",
         missing=f"{_NO_SESSIONS} A session with a NULL count is left out, not counted as 0.",
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
     ),
     "p90-output-tokens": Definition(
         sources=f"{_SESSIONS}; the `output_tokens` column.",
@@ -89,6 +105,8 @@ DEFINITIONS: dict[str, Definition] = {
         denominator="None: a per-session statistic over every session in the window.",
         missing="None when the window has no sessions. A NULL total counts as 0.",
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
     ),
     "execution-sessions-with-skills": Definition(
         sources=(
@@ -103,13 +121,15 @@ DEFINITIONS: dict[str, Definition] = {
             "The list of guardrail skills lives in code, so a rebuild gives the current "
             "version's reading for past sessions."
         ),
-        version=2,
+        version=3,
         changes=(
             (
                 "v2 (2026-12-24): `proto-*` skills and `workflow-build` count as guardrail skills. "
                 "Readings before and after are not comparable."
             ),
+            f"v3 {_NO_AUTOMATED}",
         ),
+        unit=PERCENT,
     ),
     "top-session-cost-concentration": Definition(
         sources=f"{_SESSIONS} with `max_context` filled; the `cost_units` column.",
@@ -120,6 +140,9 @@ DEFINITIONS: dict[str, Definition] = {
             "from before the column existed are left out of both sides."
         ),
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
+        unit=PERCENT,
     ),
     "fable-tokens-in-non-verdict-skills": Definition(
         sources=f"{_SESSIONS}; the `models` column (JSON, model name to cost).",
@@ -133,6 +156,9 @@ DEFINITIONS: dict[str, Definition] = {
             "with an empty or unreadable breakdown is left out."
         ),
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
+        unit=PERCENT,
     ),
     "file-not-found-errors": Definition(
         sources=f"{_SESSIONS}; the `tool_errors` column (JSON, error kind to count).",
@@ -144,6 +170,8 @@ DEFINITIONS: dict[str, Definition] = {
             "session with none recorded adds nothing."
         ),
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
     ),
     "file-not-found-per-100-sessions": Definition(
         sources=f"{_SESSIONS}; the `tool_errors` column.",
@@ -154,6 +182,9 @@ DEFINITIONS: dict[str, Definition] = {
         ),
         missing="None when no session in the window recorded a tool error.",
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
+        unit=PER_100_SESSIONS,
     ),
     "agent-calls-model-set": Definition(
         sources=f"{_SESSIONS}; the `agent_calls` and `agent_calls_model_set` columns.",
@@ -164,6 +195,9 @@ DEFINITIONS: dict[str, Definition] = {
             "columns existed carry NULL and are left out."
         ),
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
+        unit=PERCENT,
     ),
     "unique-hooks-in-pass-log": Definition(
         sources="Rows of `.sounding/telemetry/.hook-pass-log.jsonl`; the `hook` field.",
@@ -173,6 +207,8 @@ DEFINITIONS: dict[str, Definition] = {
         missing="None when the log has no rows in the window. It has had none since 2026-09-01.",
         rebuildable=False,
         rebuild_note="Reads a log outside the store.",
+        version=2,
+        changes=(f"v2 {_NO_FIXTURES}",),
     ),
     "unique-hooks-in-hook-log": Definition(
         sources="Rows of `.sounding/telemetry/.hook-log.jsonl`; the `hook` field.",
@@ -182,6 +218,8 @@ DEFINITIONS: dict[str, Definition] = {
         missing="None when the log has no rows in the window.",
         rebuildable=False,
         rebuild_note=_HOOK_LOG,
+        version=2,
+        changes=(f"v2 {_NO_FIXTURES}",),
     ),
     "co-authored-by-in-drafted-commits": Definition(
         sources="`git_activity` rows in the window; the `commits_claude_trailer` column.",
@@ -209,6 +247,8 @@ DEFINITIONS: dict[str, Definition] = {
         denominator="Sessions with the column filled.",
         missing=f"{_NO_SESSIONS} A session with a NULL count is left out, not counted as 0.",
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
     ),
     "file-not-found-per-100-tool-calls": Definition(
         sources=f"{_SESSIONS}; the `tool_counts` and `tool_errors` columns (JSON).",
@@ -219,6 +259,9 @@ DEFINITIONS: dict[str, Definition] = {
             "and no recorded errors counts as zero errors."
         ),
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
+        unit=PER_100_TOOL_CALLS,
     ),
     "agent-calls-on-session-default": Definition(
         sources=(
@@ -243,6 +286,9 @@ DEFINITIONS: dict[str, Definition] = {
             "The agent files are read as they are today, so a pin added later counts for "
             "earlier calls."
         ),
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
+        unit=PERCENT,
     ),
     "heavy-sessions-without-todowrite": Definition(
         sources=f"{_SESSIONS}; the `tool_counts` column.",
@@ -253,6 +299,9 @@ DEFINITIONS: dict[str, Definition] = {
             "TodoWrite at all: the store cannot tell an unused tool from a missing one."
         ),
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
+        unit=PERCENT,
     ),
     "non-event-action-rows-per-day": Definition(
         sources="Rows of `.sounding/telemetry/actions.jsonl`; the `ts` and `outcome` fields.",
@@ -307,6 +356,8 @@ DEFINITIONS: dict[str, Definition] = {
         count=True,
         missing="None when the window has no heavy session.",
         rebuildable=True,
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
     ),
     "meta-feedback-run-age-days": Definition(
         sources="`guacamayo/.sounding/telemetry/feedback-log.md`: its `# Feedback Run — <date>` headers.",
@@ -330,9 +381,74 @@ DEFINITIONS: dict[str, Definition] = {
         ),
         rebuildable=True,
         rebuild_note="The detection thresholds live in code, so a rebuild uses today's.",
+        version=2,
+        changes=(f"v2 {_NO_AUTOMATED}",),
     ),
     "merged-prs-without-closing-links": _unlinked_prs(""),
     "human-merged-prs-without-closing-links": _unlinked_prs(" and `is_bot` = 0"),
+    "human-merged-prs-with-closing-link-pct": Definition(
+        sources="`pull_requests` rows with `merged` = 1 and `is_bot` = 0; the `closes` column.",
+        calculation="100 × those PRs whose `closes` lists at least one issue ÷ those PRs.",
+        denominator="Human-merged PRs whose closing references were captured.",
+        missing=f"None when no such PR has `closes` filled. {_NOT_CAPTURED}",
+        rebuildable=True,
+        rebuild_note="From `closes` as last collected.",
+        unit=PERCENT,
+    ),
+    "cost-per-closed-issue": Definition(
+        sources=(
+            "`issues` rows with `state` = CLOSED; `pull_requests.closes` and `head_ref`; "
+            "`sessions.branch` and `cost_units`." + _ISSUE_WINDOW
+        ),
+        calculation=(
+            "Sum of `cost_units` of the sessions joined to closed issues ÷ those issues. A "
+            "session joins the PR whose branch it worked on and that was still open that day. "
+            "When the PR closes several issues, the session's cost is split evenly between them."
+        ),
+        denominator="Closed issues with at least one joined session.",
+        missing=(
+            "None when no closed issue has a joined session. An issue with none is left out "
+            f"and counted as not joined, never as zero cost. {_NOT_CAPTURED} Work on `main`, "
+            "and sessions no person ran, are not in the cost."
+        ),
+        rebuildable=True,
+        rebuild_note="From the three tables, once the columns above are filled.",
+        unit="cost units",
+    ),
+    "issue-open-to-close-hours-p50": Definition(
+        sources="`issues` rows with `state` = CLOSED; `created_at` and `closed_at`."
+        + _ISSUE_WINDOW,
+        calculation="Median of `closed_at` − `created_at` in hours.",
+        denominator="Closed issues with both timestamps.",
+        missing=(
+            "None when no closed issue has both timestamps. The day-only `created_date` and "
+            "`closed_date` are not used: an issue closed the day it opened would read 0 hours. "
+            f"{_NOT_CAPTURED}"
+        ),
+        rebuildable=True,
+        rebuild_note="From the `issues` table, once the timestamps are filled.",
+        unit="hours",
+    ),
+    "closed-issues-with-follow-up-pr-14d-pct": Definition(
+        sources=(
+            "`issues` rows with `state` = CLOSED; `pull_requests` rows: `closes`, `title`, "
+            "`body` and the dates." + _ISSUE_WINDOW
+        ),
+        calculation=(
+            "100 × issues with a later human PR ÷ issues judged. A later PR is opened 1 to 14 "
+            "days after the first PR that closed the issue was merged. It closes the issue "
+            "again, or its title or body says follow-up, reopens, reverts or regression just "
+            "before the number of the issue or of that first PR."
+        ),
+        denominator="Closed issues with a merged closing PR at least 14 days before the last row.",
+        missing=(
+            "None when no issue can be judged. A PR opened on the merge day is not counted, "
+            f"because the dates do not say which came first. {_NOT_CAPTURED}"
+        ),
+        rebuildable=True,
+        rebuild_note="From the two tables, once `closes` is filled.",
+        unit=PERCENT,
+    ),
     "cross-repo-prefix-mismatch-branches": Definition(
         sources="`branches` rows (remote branches at the last collection); `name` and `repo`.",
         calculation=(

@@ -43,3 +43,38 @@ body:
       placeholder: "ruff check passes on `telemetry/` with no per-file ignores remaining."
     validations:
       required: true
+
+  - type: textarea
+    id: files
+    attributes:
+      label: Files
+      description: Paths you expect to change, one per line. A best guess is enough.
+      placeholder: |
+        pyproject.toml
+        .github/workflows/ci.yml
+    validations:
+      required: true
+
+  - type: input
+    id: verify
+    attributes:
+      label: Verify
+      description: >
+        One command that passes when the work is done, and nothing else.
+        `uv run telemetry --issue-ready <n>` rejects a sentence here.
+      placeholder: "uv run ruff check"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: >
+        S and M fit in one session. L does not, so split it before anyone starts it.
+      options:
+        - S
+        - M
+        - L
+    validations:
+      required: true

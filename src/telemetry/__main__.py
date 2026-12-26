@@ -91,6 +91,8 @@ def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
         "--sweep": (_run_sweep, True),
         "--parity": (_run_parity, True),
         "--review-units": (_run_review_units, True),
+        "--issue-ready": (_run_issue_ready, True),
+        "--issue-cost": (_run_issue_cost, True),
     }
 
 
@@ -106,7 +108,8 @@ def main() -> None:
     print(
         "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
         " | --repo-owner | --loop-status | --graduate | --recheck | --loop-evidence"
-        " | --signal-docs | --judge-proposals | --parity | --review-units] [options]",
+        " | --signal-docs | --judge-proposals | --parity | --review-units"
+        " | --issue-ready | --issue-cost] [options]",
         file=sys.stderr,
     )
     raise SystemExit(2)
@@ -320,6 +323,35 @@ def _run_signal_docs() -> None:
     raise SystemExit(signal_docs.main(sys.argv[1:]))
 
 
+def _run_issue_cost() -> None:
+    """Print cost, time open and rework per closed issue, and review findings per PR (#207)."""
+    import argparse
+
+    from telemetry import issue_cost
+    from telemetry.repos import repo_labels
+
+    telemetry_dir = Path(__file__).resolve().parents[2] / ".sounding" / "telemetry"
+    p = argparse.ArgumentParser(description="Join sessions, PRs, issues and review findings")
+    p.add_argument(
+        "--store", default=str(Path("~/workspace/librarian/data/sessions.db").expanduser())
+    )
+    args = p.parse_args()
+    sources = _build_signal_sources(
+        Path(args.store).expanduser(),
+        Path("~/workspace").expanduser(),
+        telemetry_dir / ".hook-log.jsonl",
+        telemetry_dir / ".hook-pass-log.jsonl",
+    )
+    print(issue_cost.render(sources, repo_labels(load_repos())))
+
+
+def _run_issue_ready() -> None:
+    """Say whether an issue is ready to start, and why not (#208). No model call."""
+    from telemetry import readiness
+
+    raise SystemExit(readiness.main(sys.argv[1:]))
+
+
 def _run_recheck() -> None:
     """Score the archive's `verified` rows again on today's data and print the result.
 
@@ -449,7 +481,11 @@ def _build_signal_sources(
     Passing only session rows (the pre-2026-08-19 behaviour) would make every
     git-, hooklog-, findings- and repofile-backed signal silently resolve to
     "no data" -- indistinguishable from a genuine empty window.
+
+    Rows no person's work produced are left out here: automated sessions by `read_all`,
+    hook-test rows below (#206).
     """
+    from telemetry.automated import is_fixture_hook_row
     from telemetry.factstore import read_all, read_findings
     from telemetry.gitstore import read_branches, read_git_activity, read_issues, read_prs
     from telemetry.signals import SignalSources
@@ -460,8 +496,8 @@ def _build_signal_sources(
         prs=read_prs(store),
         issues=read_issues(store),
         findings=read_findings(store),
-        hook_log=_read_jsonl(hook_log),
-        hook_pass_log=_read_jsonl(hook_pass_log),
+        hook_log=[r for r in _read_jsonl(hook_log) if not is_fixture_hook_row(r)],
+        hook_pass_log=[r for r in _read_jsonl(hook_pass_log) if not is_fixture_hook_row(r)],
         branches=read_branches(store),
         actions=_read_jsonl(actions_log) if actions_log else [],
         workspace=workspace,
@@ -821,7 +857,8 @@ def _warn_if_stale(store: Path, stale_days: int) -> None:
 
     from telemetry.factstore import read_all
 
-    stored = read_all(store)
+    # Any captured session shows that capture runs, whoever started it.
+    stored = read_all(store, include_automated=True)
     newest = max((r["date"] for r in stored), default="")
     if newest:
         age = (datetime.now(UTC).date() - datetime.fromisoformat(newest).date()).days
