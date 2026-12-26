@@ -101,8 +101,13 @@ fingerprinting, and report rendering:
 uv run --project ~/workspace/guacamayo review-cli run \
   --repo <target-repo> \
   --files <changed-file1> --files <changed-file2> \
-  --reviews-dir <target-repo>/.claude/docs/reviews
+  --reviews-dir <target-repo>/.claude/docs/reviews \
+  ${CLAUDE_CODE_SESSION_ID:+--session-id="$CLAUDE_CODE_SESSION_ID"}
 ```
+
+Keep the last line as written. Claude Code sets the variable, and the id is what joins each
+finding to this session's branch and PR (`telemetry --issue-cost`); without it most
+findings count towards no PR.
 
 The driver spawns all active dimension agents — always-on: correctness, intent,
 architecture, safety, testing, silent-failure, wander; conditional: runtime and
