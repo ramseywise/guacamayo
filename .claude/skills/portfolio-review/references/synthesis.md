@@ -23,7 +23,10 @@ visibility.
    and must mean what the finding says. A candidate that fails goes under Rejected with the
    reason. Do not repair a finding by looking for a different line that would fit.
 3. **Merge** candidates that share a cause into one issue. Five instances of one missing guard
-   are one issue with five locations.
+   are one issue with five locations. **Do not merge across acceptance boundaries**
+   (`issue-shape.md` §2). Findings that need different evidence, or touch different modules
+   for different reasons, stay separate even when they share a theme. Give a technically
+   wrong example that needs a runnable test its own proposal.
 4. **Drop** what an open issue or an open sweep finding already covers; list it under Already
    tracked with the issue number.
 5. **Shape** each survivor by retro practice:
@@ -58,7 +61,11 @@ Proposed: <n>.
 - Label: bug | tech-debt | testing | security | docs | harness
 - Priority: P0 | P1 | P2
 - Problem: <what is wrong, for someone who has not read the review>
-- Evidence: `path:line` `<quoted span>` (verified) <more locations if merged>
+- Evidence: read | reproduced — `path:line` `<quoted span>` (verified) <more locations if merged>; for reproduced, the command and its failing output
+- Maturity: needs-repro (always, for a read finding) | needs-decision | needs-measurement
+- Depends on: <#N or owner/repo#N, or "none">
+- Shared policy: <ramseywise/galactus#81 section (errors, deadlines, tool errors, spend, cancellation, eval failures, approval), ramseywise/galactus#67 (untrusted text), or "none">
+- Done when: <one observable result; for a guard, the test that fails when the guard is removed>
 - Proposed fix: <the change, small enough to plan from>
 - Enforcement: <level, and what the check is>
 - Metric: <typed line>

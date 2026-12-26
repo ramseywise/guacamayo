@@ -83,11 +83,19 @@ not clean.
 
 ## 6. Issues — ask first
 
-Present the proposals and ask which to create. Only then, per accepted proposal:
+Present the proposals and ask which to create. Only then, per accepted proposal, write the
+body in the shape of `issue-shape.md` §4 (shared ref, through `~/.claude/refs/`) and file it
+with its maturity labels:
 
 ```bash
-gh issue create --repo <owner>/<repo> --title "..." --body-file <file>
+gh issue create --repo <owner>/<repo> --title "..." --body-file <file> \
+  --label backlog --label needs-repro   # plus needs-decision / needs-measurement where the proposal says so
 ```
+
+Every walkthrough finding was **read, not run**, even after synthesis has checked the cited
+lines. File it as `needs-repro`, never as a confirmed bug, unless the proposal quotes a command
+that was run along with its failing output. Never set `ready` or a `cycle-*` label here: those
+belong to triage. Create any missing label first with the snippet in `issue-shape.md` §3.
 
 Append one `portfolio_review_proposal` row per decision to
 `.sounding/telemetry/actions.jsonl` (accepted, rejected or deferred).

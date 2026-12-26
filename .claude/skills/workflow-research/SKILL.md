@@ -43,6 +43,20 @@ For `review`/`refine`/`argue`, the active doc is the `.claude/docs/plans/` file 
 
 Write to `.claude/docs/plans/$DATE-$SLUG.md` — `$DATE` is today (`YYYY-MM-DD`); prefix the slug with `lin-<id>-` when a Linear issue exists (e.g. `2026-07-17-lin-12-add-auth.md`). One doc per work item — plan and review phases append to this same file. No SESSION.md, no in-progress/: the dated filename and `Status:` line are the index.
 
+### Issue maturity check: before anything else
+
+When the work item is a GitHub issue, read its labels first (`gh issue view <N> --json labels,body`).
+The labels are defined in `issue-shape.md` §3 (shared ref, through `~/.claude/refs/`).
+
+- **`needs-decision`**: stop. Say which decision is open and who owns it.
+- **`needs-repro`**: the research question becomes "does this reproduce on the default branch?"
+  Run the smallest command or test that would show the failure, and record the command, the
+  output and the commit as `### Reproduction`. If it reproduces, comment the output on the
+  issue, remove `needs-repro`, and continue. If it does not, comment what you ran and stop:
+  closing it as not a defect is the owner's call.
+- **`needs-measurement`**: continue, but the plan sets no threshold and claims no quality gain
+  until the measurement issue closes. Name it under Key Unknowns.
+
 ### Constraints
 
 1. **Synthesize, don't report**: state the conclusion first, then cite evidence (`file:line` or source). Every section answers "what should the planner do with this?"
@@ -147,6 +161,7 @@ When research is reviewed and approved:
    ```bash
    gh issue edit <N> --remove-label "backlog" --add-label "refinement"
    ```
+   Leave `needs-measurement` in place. Only the measurement clears it.
 
 2. **Compact** — call `/compact "phase: research → plan"` to shed research context.
 
