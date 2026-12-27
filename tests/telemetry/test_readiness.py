@@ -126,3 +126,34 @@ def test_an_issue_that_cannot_be_read_is_not_reported_as_not_ready(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "no such issue" in captured.err
+
+
+def test_criteria_lists_each_done_item_the_verify_command_and_unticked_boxes() -> None:
+    body = (
+        "### Acceptance criteria\n\n- [x] the label moves\n- [ ] the board moves\n\n"
+        "### Verify\n\nuv run pytest tests/telemetry\n\n"
+        "### Notes\n\n- [ ] follow up on the cache\n"
+    )
+
+    found = r.criteria(body)
+
+    assert found["done"] == ["the label moves", "the board moves"]
+    assert found["verify"] == "uv run pytest tests/telemetry"
+    assert found["unticked"] == ["the board moves", "follow up on the cache"]
+
+
+def test_criteria_keeps_a_prose_answer_whole_and_names_nothing_for_an_empty_body() -> None:
+    assert r.criteria("### Done when\n\nThe page loads\nin a second.")["done"] == [
+        "The page loads in a second."
+    ]
+    assert r.criteria("just a sentence") == {"done": [], "verify": "", "unticked": []}
+
+
+def test_the_criteria_flag_exits_1_only_when_the_body_names_nothing(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.md"
+    empty.write_text("just a sentence")
+    listed = tmp_path / "listed.md"
+    listed.write_text("- [ ] one thing left")
+
+    assert r.main(["--body-file", str(empty), "--criteria"]) == 1
+    assert r.main(["--body-file", str(listed), "--criteria"]) == 0

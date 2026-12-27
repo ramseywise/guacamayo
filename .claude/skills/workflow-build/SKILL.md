@@ -1,6 +1,6 @@
 ---
 name: workflow-build
-description: "Build orchestrator — takes a READY plan doc through execute → review → fix loop until approved or escalated. Chains build-scout agents for each stage. Triggers on: /workflow-build, 'build this', 'ship #N', 'execute and review'."
+description: "Build orchestrator and the one entry point for implementing an issue, in any governed repo: checks the issue is ready, moves it on the board, then runs execute → review → fix until approved or escalated, and ends with staged changes and a commit message that links the issue. Triggers on: /workflow-build, 'implement #N', 'let's do issue N', 'build this', 'ship #N', 'execute and review'."
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion
 stage: Build
 family: workflow
@@ -8,20 +8,79 @@ family: workflow
 
 # /workflow-build
 
-The build entry point. Takes a READY plan from execute through review to ship-ready.
-Opus orchestrates; sonnet (build-scout) executes each stage.
+The one entry point for "implement this issue", in every governed repo (`repos.toml`). It
+takes an issue from Ready to In Review without a prompt in between: readiness gate, board
+move, execute, review, fix, completion check, staged changes, suggested commit message.
+The session model orchestrates; sonnet (build-scout) executes each stage.
 
 ## Usage
 
 ```
+/workflow-build <issue-number> [repo:<name>]
 /workflow-build <plan-path>
-/workflow-build <issue-number> [--repo <repo>]
 ```
+
+## Target repo
+
+The repo containing the cwd, or `repo:<name>` (a bare name resolves to `~/workspace/<name>`).
+`<repo>` below is that folder's name, which is also its name in guacamayo's `repos.toml` and
+the title of its GitHub project. All telemetry commands run from any repo as
+`uv run --project ~/workspace/guacamayo telemetry …`.
+
+## When to stop and ask
+
+Run every step below without asking. Stop and come back to Ramsey only for one of these, and
+say which one it is:
+
+1. **Blocker finding** from review (`merge_impact: blocker`).
+2. **The issue does not say what to build**: two readings that produce different code, and
+   neither the issue, the plan nor the code settles it. A choice the code already answers
+   (naming, file placement, an existing pattern) is not this: take the existing pattern and
+   record it under Decisions in the exit block.
+3. **Something that cannot be undone or leaves the machine**: a commit, a push, a PR, a
+   migration against a real database, a deleted file that is not in the diff's scope, a paid
+   run, a change to `~/.claude/`, a hook or a settings file.
+4. **Baseline is broken**: tests fail before any change was made.
+5. **Three review rounds** did not reach `approve` or `comment`.
+6. **A criterion cannot be met in this change** (Step 5): do not stop for this, finish with
+   `Part of #N` and list what is left.
+
+Anything else (a failing test you caused, a lint error, a missing import, a flaky command) is
+yours to diagnose and fix. Do not print a command for Ramsey to run when you can run it.
+
+## Step 0 — Readiness gate and board move
+
+```bash
+uv run --project ~/workspace/guacamayo telemetry --issue-ready <N> --repo <repo>
+```
+
+- **Ready** → continue.
+- **Not ready** → run `/workflow-scope <N>` yourself (it routes research → plan → refine and
+  ends at READY or at a named blocker). READY → continue here. Blocked → move the issue and stop:
+  `uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> blocked`.
+
+If the checkout is on the default branch, create the work branch before any edit (local, and
+`make ship` reads the issue number from its name): `git switch -c <PREFIX>-<N>-<slug>`, where
+`<PREFIX>` is the repo's 2–4 letter prefix in upper case (`GUA`, `GAL`, `LIB`, …; see the
+repo's recent branches) and `<slug>` is a few words of the title. On any other branch, stay on it.
+Uncommitted changes that are not yours stay untouched and unstaged; name them in the exit block.
+
+Then move the issue. This sets the label and the project board's Status in one call, and adds
+the issue to the board when it is on none:
+
+```bash
+uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> in-progress
+```
+
+A non-zero exit is reported once in the exit block (the line it printed) and never stops the
+build. Exit 2 with "not in repos.toml" means the repo is not governed: skip every board move.
 
 ## Step 1 — Locate the plan
 
 If issue number given: find matching plan doc in `.claude/docs/plans/` by slug or derive
-slug from issue title via `gh issue view`.
+slug from issue title via `gh issue view`. **No plan doc is fine** when the issue passed the
+readiness gate: the issue body is the plan (its Files, its done section, its Verify command),
+and `Plan:` in the prompts below becomes `Issue: <repo>#<N>`.
 
 ```bash
 # By issue number
@@ -52,7 +111,7 @@ Set mode:
 Log entry decision:
 
 ```bash
-echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"execute","round":1,"verdict":"pending","blocker_count":0,"finding_count":0,"outcome":"started"}' >> .sounding/telemetry/build-decisions.jsonl
+echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"execute","round":1,"verdict":"pending","blocker_count":0,"finding_count":0,"outcome":"started"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
 ## Step 3 — Execute stage
@@ -66,8 +125,12 @@ prompt: |
   Plan: <plan-doc-path>
   Branch: <branch-name>
   Stage: execute
-  Task: Follow /workflow-execute. Implement all plan steps, run tests, pass DoD gate.
-  Constraint: Do NOT auto-dispatch review (Exit step 4). Return after DoD gate passes.
+  Issue: <repo>#<N>
+  Task: Follow /workflow-execute in build mode. Implement all plan steps (or, with no plan
+  doc, the issue body), run tests, pass DoD gate.
+  Constraint: Build mode: do not wait for confirmation between steps, do not move the
+  issue's status (the orchestrator does), do NOT auto-dispatch review. Return after the
+  DoD gate passes, with a list of the files you changed.
   Read files before editing them.
 ```
 
@@ -77,7 +140,7 @@ prompt: |
 - If build-scout reports failure → log `outcome: escalated`, print failure details, stop
 
 ```bash
-echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"execute","round":1,"verdict":"pending","blocker_count":0,"finding_count":0,"outcome":"execute_complete"}' >> .sounding/telemetry/build-decisions.jsonl
+echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"execute","round":1,"verdict":"pending","blocker_count":0,"finding_count":0,"outcome":"execute_complete"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
 ## Step 4 — Review loop (max 3 rounds)
@@ -99,8 +162,10 @@ prompt: |
   Branch: <branch-name>
   Stage: review
   Authorization: auto-post    ← ONLY if pr_mode=true
-  Task: Run /workflow-review against the diff from origin/main.
-  Post the review to the PR if authorized. Emit verdict and findings.
+  Issue: <repo>#<N>
+  Task: Run /workflow-review against the diff from origin/main, including Stage 5b (issue
+  completion). Post the review to the PR if authorized. Emit verdict, findings, and the
+  completion table: one row per criterion with met / unmet / not-checked and the evidence.
   Read files before editing them.
 ```
 
@@ -109,25 +174,30 @@ Parse the build-scout's output for:
 - `findings`: list of findings with `merge_impact` per finding
 - `blocker_count`: count of `merge_impact: blocker` findings
 - `finding_count`: total findings
+- `completion`: the criteria table, and the link line it ends with (`Closes #N` or `Part of #N`)
+
+An **unmet criterion that this change can meet** is treated as a non-blocker finding: it goes
+to the fix stage with the others. One that it cannot meet (needs a deploy, a later issue, a
+decision) stays unmet and makes the link line `Part of #N`.
 
 ### 4b — Route on verdict
 
 **approve or comment** → ship-ready exit (Step 5a)
 
 ```bash
-echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"<verdict>","blocker_count":0,"finding_count":<N>,"outcome":"ship_ready"}' >> .sounding/telemetry/build-decisions.jsonl
+echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"<verdict>","blocker_count":0,"finding_count":<N>,"outcome":"ship_ready"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
 **request_changes with blockers** → blocker escalation exit (Step 5b)
 
 ```bash
-echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"request_changes","blocker_count":<N>,"finding_count":<N>,"outcome":"blocked"}' >> .sounding/telemetry/build-decisions.jsonl
+echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"request_changes","blocker_count":<N>,"finding_count":<N>,"outcome":"blocked"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
 **request_changes, no blockers** → fix and re-review
 
 ```bash
-echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"request_changes","blocker_count":0,"finding_count":<N>,"outcome":"fix_dispatched"}' >> .sounding/telemetry/build-decisions.jsonl
+echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"request_changes","blocker_count":0,"finding_count":<N>,"outcome":"fix_dispatched"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
 Spawn build-scout for fix:
@@ -151,29 +221,59 @@ Increment `round`, loop back to 4a.
 **insufficient_context** → escalation exit (Step 5c)
 
 ```bash
-echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"insufficient_context","blocker_count":0,"finding_count":0,"outcome":"escalated"}' >> .sounding/telemetry/build-decisions.jsonl
+echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"insufficient_context","blocker_count":0,"finding_count":0,"outcome":"escalated"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
 **max rounds exhausted** → max-rounds exit (Step 5d)
 
 ```bash
-echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"<last>","blocker_count":0,"finding_count":<N>,"outcome":"max_rounds"}' >> .sounding/telemetry/build-decisions.jsonl
+echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"<last>","blocker_count":0,"finding_count":<N>,"outcome":"max_rounds"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
 ## Step 5 — Exit blocks
 
 ### 5a — Ship-ready (approve or comment)
 
-Update plan doc: set `Status: EXECUTED`, `Review: passed`.
+Update plan doc (when there is one): set `Status: EXECUTED`, `Review: passed`.
+
+1. **Stage** the files this build changed, by name (`git add <file> …`), never `git add -A`:
+   changes that were in the tree before the build stay unstaged.
+2. **Move the issue**:
+   `uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> in-review`
+3. **Write the link line** from the completion table:
+   - every criterion met, Verify passed → `Closes #<N>`
+   - anything unmet or not-checked → `Part of #<N>`, and comment the remaining items on the
+     issue so they are not lost when the PR merges:
+     `gh issue comment <N> -R ramseywise/<repo> --body "<what this change did, and the unmet criteria as a - [ ] list>"`
+   `make ship` copies these lines from the commit message into the PR body. Only `Closes`
+   closes the issue on merge; `Part of` leaves it open on purpose.
+4. **Print the exit block**, with a commit message ready to paste:
 
 ```
 ──────────────────────────────────────
   Build complete — ship-ready.
-  Plan: <plan-doc-path>
-  Verdict: <approve|comment>
-  Rounds: <N>
+  Issue: <repo>#<N> — <title>          Board: In Review
+  Verdict: <approve|comment>           Rounds: <N>
 
-Ready for: user commit + make ship
+  Completion: <met>/<total> criteria met, Verify: <passed|failed|none>
+    ✓ <criterion> — <evidence, file:line or command output>
+    ✗ <criterion> — <why not, and where it goes>
+
+  Decisions I made: <one line each, or "none">
+  Not staged (already in the tree): <files, or "none">
+  Board: <any --issue-status problem line, or "moved">
+
+Suggested commit message:
+
+  <type>: <summary> (#<N>)
+
+  <body>
+
+  Closes #<N>            ← or: Part of #<N>
+  Co-Authored-By: Claude <model> <noreply@anthropic.com>
+
+Next: commit, then `make ship`. Merging closes #<N> and the board moves it to Done.
+      (Part of: the issue stays open with the remaining items in its last comment.)
 ──────────────────────────────────────
 ```
 
@@ -189,6 +289,10 @@ Ready for: user commit + make ship
 Fix blockers manually, then re-run /workflow-build.
 ──────────────────────────────────────
 ```
+
+The issue stays In Progress. If the blocker is something outside this issue (another issue,
+a decision, access), say so and move it:
+`uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> blocked`
 
 ### 5c — Insufficient context escalation
 
@@ -217,7 +321,10 @@ Fix remaining findings manually, then re-run /workflow-build.
 
 ## Telemetry
 
-Every stage transition logs to `.sounding/telemetry/build-decisions.jsonl`.
+Every stage transition logs to `~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl`
+(one log for every repo, never a `.sounding/` folder in the target repo). The log is git-ignored and local, so a private repo's name may appear in it.
+Add `"user_stops": <count>` to the final row: how many times the build stopped to ask before
+it reached its exit block.
 
 | Field | Type | Values |
 |-------|------|--------|
@@ -239,4 +346,7 @@ Every stage transition logs to `.sounding/telemetry/build-decisions.jsonl`.
 - Never auto-fix blocker findings — escalate to user.
 - Max 3 review rounds — no infinite loops.
 - If no PR exists, review runs in plan-doc mode (no GH review posting).
-- The build orchestrator does NOT create branches or PRs — caller's responsibility.
+- The build creates a local branch when it starts on the default branch. It never pushes it
+  and never opens the PR: `make ship` does, after Ramsey commits.
+- Status moves go through `telemetry --issue-status` only. Never `gh issue edit --add-label`
+  for a workflow label, and never `gh issue close`: the merge closes the issue.

@@ -104,6 +104,37 @@ Process learnings (workflow/tooling rather than identity) graduate out of growth
 
 ---
 
+## Implementing an issue — one entry point, in every governed repo
+
+"Implement #N" means `/workflow-build <N>` (galactus: `/proto-build #N --to done`). The
+workflow skills and their agents are symlinked into `~/.claude/` (2026-12-27), so every repo
+in `repos.toml` runs the same pipeline. It checks the issue is ready
+(`telemetry --issue-ready`), moves it to In Progress, runs execute → review → fix, checks each
+of the issue's done items against the diff (`/workflow-review` Stage 5b), stages the changes
+and moves the issue to In Review. It stops only for a blocker finding, an issue that does not
+say what to build, or something that cannot be undone; the list is in the skill.
+
+- **One command moves an issue**: `uv run --project ~/workspace/guacamayo telemetry
+  --issue-status <repo>#<N> <status>` (`src/telemetry/issue_status.py`) sets the workflow
+  label and the project board's Status together, adds the issue to the board titled as the
+  repo when it is on none, and writes an `issue_status` row to `actions.jsonl`. Statuses:
+  `backlog`, `refinement`, `blocked`, `ready`, `in-progress`, `in-review`, `done` (`done` is
+  refused for an open issue). Every skill that moved a label now calls it; none edits a
+  workflow label or closes an issue itself.
+- **Completion is checked against the issue, not the plan**: `telemetry --issue-ready <N>
+  --repo <repo> --criteria` prints the issue's done items, its Verify command and its unticked
+  boxes. The review marks each met, unmet or not-checked with evidence and ends with one line:
+  `Closes #N` when all are met, `Part of #N` when not.
+- **The link reaches the pull request**: that line ends the suggested commit message;
+  `make ship` (workspace `Makefile`) and `quick-pr` (`~/.claude/Makefile.common`) copy
+  `Closes` and `Part of` lines from commit messages into the PR body, one keyword per issue,
+  and open no PR when there is none. `.github/workflows/pr-issue-link.yml` in each repo fails
+  an owner's PR whose body has neither. The merge closes the issue.
+- **Not automated here**: each project board's built-in workflows (Item closed → Done, PR
+  merged → Done) are switched on in the GitHub UI, per board.
+
+---
+
 ## The Three Layers
 
 Identity, process, and execution are separate concerns with separate write targets. This

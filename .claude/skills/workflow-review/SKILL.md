@@ -149,6 +149,40 @@ If a plan doc exists, also check:
 - Status line present and correct
 - Acceptance criteria from the plan/issue met
 
+## Stage 5b: Issue Completion (when the work has an issue)
+
+A review that passes the code and never opens the issue is how a PR merges with work left
+over. Find the issue number (the prompt's `Issue:` line, the plan doc, the branch name, the
+PR's closing reference); with none, write "no issue" in section 10 and skip this stage.
+
+```bash
+uv run --project ~/workspace/guacamayo telemetry --issue-ready <N> --repo <repo> --criteria
+```
+
+It prints the issue's done items (from its "Acceptance criteria" / "Done when" / "What should
+happen instead" / "How we know nothing broke" section), its Verify command, and every unticked
+checkbox in the body. For each item:
+
+| Status | Rule |
+|--------|------|
+| `met` | You can point at the evidence: a `file:line` in the diff, a test that asserts it, or command output from this run |
+| `unmet` | The diff does not do it |
+| `not-checked` | It can only be seen after merge or deploy, or needs something this session cannot run. Say what would check it |
+
+Run the Verify command and record its exit code and last lines. Do not mark a criterion `met`
+because the code looks as if it would work: `met` needs the evidence.
+
+Exit 1 from the command ("nothing in the body says when this is done") is a finding of its
+own, `merge_impact: important`: the issue cannot be confirmed complete from its text.
+
+Each `unmet` item is a finding (`merge_impact: important`, reporter `plan-fidelity`). The stage
+ends with exactly one link line, which the commit message and PR body carry:
+
+- every item `met` and Verify passed (or none given) → `Closes #<N>`
+- anything `unmet` or `not-checked` → `Part of #<N>`, followed by the remaining items
+
+`Part of` never blocks the merge by itself; it stops the merge from closing an unfinished issue.
+
 ## Stage 6: Judge — Merge Verdict
 
 The verdict is computed, not judged. The driver already derives `merge_decision`
@@ -200,6 +234,11 @@ Produce the unified report:
 
 ## 10. Definition of Done Assessment
 [DoD checklist table: item | status | note]
+
+### Issue completion — #<N>
+[criterion | met / unmet / not-checked | evidence]
+Verify: `<command>` → <exit code, last line> | none given
+Link line: `Closes #<N>` | `Part of #<N>` — remaining: <items>
 
 ## 11. Reporter Dispatch Summary
 | Reporter | Status | Findings |
@@ -265,7 +304,10 @@ token, which is the defect this table exists to remove. Never write a free-text 
 
 When the review verdict is **approve**:
 
-1. **Label sync** — issue stays `in-review` until PR merges. On merge, close the issue.
+1. **Status** — make sure the issue is In Review (a no-op when it already is):
+   `uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> in-review`
+   Do not close the issue. A PR whose body says `Closes #<N>` closes it on merge, and the
+   board's "Item closed" workflow moves it to Done.
 
 2. **Compact** — call `/compact "phase: review → ship"` to shed review context.
 
@@ -277,8 +319,11 @@ When the review verdict is **approve**:
 👉 Next: git commit, then make ship
 🧠 Model: n/a (user action)
 
+Issue #<N>: <met>/<total> criteria met
+Commit message ends with:  Closes #<N>      ← or: Part of #<N> (remaining: <items>)
+  make ship copies that line into the PR body; the merge then closes the issue.
+
 After merge:
-  gh issue close <N> --comment "Shipped via PR #<M>."
   Umbrella: if an open issue's checklist links #<N>, tick that box (see below)
 ──────────────────────────────────────
 ```
@@ -291,7 +336,7 @@ issue is still open. Print each umbrella you changed.
 
 When the verdict is **request_changes**:
 
-1. **Label sync** — keep `in-review` (changes are part of the review cycle).
+1. **Status** — keep In Review (changes are part of the review cycle).
 
 2. **No compact** — stay in the same session to fix findings.
 

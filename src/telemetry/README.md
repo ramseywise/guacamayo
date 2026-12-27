@@ -117,7 +117,7 @@ loop: a figure is a claim until you can see what it was computed over.
 
 | Module | Role |
 |--------|------|
-| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--parity` / `--review-units` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--loop-evidence` / `--signal-docs` / `--judge-proposals` / `--issue-ready` / `--issue-cost` |
+| `__main__.py` | CLI entry: `--facts` / `--sweep` / `--parity` / `--review-units` / `--list-repos` / `--loop-status` / `--graduate` / `--recheck` / `--loop-evidence` / `--signal-docs` / `--judge-proposals` / `--issue-ready` / `--issue-status` / `--issue-cost` |
 | `board_cli.py` | The `--board` and `--consistency` commands and their `gh` collection |
 | `factstore.py` | SQLite read/write for the session fact store (upsert on `session_id`), schema and migrations |
 | `sessions.py` | Transcript parsing → session facts; the `Transcripts` protocol and its one implementation, `ClaudeCodeTranscripts` |
@@ -138,7 +138,8 @@ loop: a figure is a claim until you can see what it was computed over.
 | `periods.py` | Date-window helpers (era boundaries, rolling windows) |
 | `gitstore.py` | Git history facts |
 | `issue_cost.py` | The view that joins sessions to closed issues through branch and closing PR, four signals over it, and review findings per PR. Its docstring lists the store columns it reads |
-| `readiness.py` | `--issue-ready <n>`: is an issue ready to start, read from the form's Files, Verify, Size and done-when fields. No model call. Exit 0 ready, 1 not ready, 2 could not read it |
+| `readiness.py` | `--issue-ready <n>`: is an issue ready to start, read from the form's Files, Verify, Size and done-when fields. No model call. Exit 0 ready, 1 not ready, 2 could not read it. With `--criteria` it prints the issue's done items, Verify command and unticked boxes, for the review's completion check; exit 1 when the body names none |
+| `issue_status.py` | `--issue-status <repo>#<n> <status>`: moves an issue's workflow label and its project board Status together, adding the issue to the board titled as the repo when it is on none. `--dry-run` prints the moves. Exit 0 moved, 1 incomplete (the line says what), 2 bad call or a repo outside `repos.toml`. Writes an `issue_status` row to `actions.jsonl` |
 | `repos.py` | `repos.toml` loader + `publishable()`, which drops rows about private repos |
 | `datasets.py` | Dataset registry: owner, writer, classification, and what the public page takes from each source (see `docs/architecture/ownership.md`) |
 | `sweep.py` | Weekly portfolio sweep: repo state + review of default-branch changes |

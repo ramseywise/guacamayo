@@ -14,7 +14,7 @@ scope — Ramsey reviews and merges.
 
 1. **Check**: `git status` + `git diff main...HEAD --stat` — if clean and no unpushed commits, stop.
    Branch must match `{PREFIX}-{NUM}-{slug}`, `bug/{slug}`, or `spike/{slug}`
-   (see `~/.claude/refs/agile.md`) — never main; offer to create one if needed
+   — never main; offer to create one if needed
 2. **Commit** (if needed): list files, skip secrets/`.env`/large binaries, show list + message,
    confirm before `git commit`
 3. **Push**: `git push -u origin HEAD` — if rejected, `git fetch origin main && git rebase origin/main`,
@@ -29,7 +29,10 @@ scope — Ramsey reviews and merges.
   `bug/`/`spike/` branches: `{type}: {description}` instead
 - Commits: `{type}({scope}): {description} (#{num})` — types: `feat`, `fix`, `refactor`,
   `docs`, `chore`, `test`, `style`
-- Body must include `Closes #N` (skip for `bug/`/`spike/` branches with no issue) and
+- Body must include `Closes #N`, one keyword per issue, or `Part of #N` when the review's
+  completion table left a criterion unmet (the issue then stays open on merge). Skip for
+  `bug/`/`spike/` branches with no issue. The `pr-issue-link` CI check fails a PR with
+  neither. The body
   follows `.github/pull_request_template.md`:
 
 ```markdown
@@ -37,7 +40,7 @@ scope — Ramsey reviews and merges.
 [Derive from diff: what this PR accomplishes and why]
 
 ## Related Issue(s)
-- Closes #[NUM from branch name, or prompt user]
+- Closes #[NUM from branch name, or prompt user]   ← or `Part of #NUM`, never both for one issue
 
 ## Changes Made
 [Summarize from `git diff --stat` and commit messages]

@@ -95,7 +95,7 @@ The `job_type` field shapes the exit artifact hint in the exit block:
 Log the routing decision:
 
 ```bash
-echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":'<N>',"repo":"'<repo>'","state":"'<STATE>'","entry_point":"'<NEXT>'","job_type":"'<TYPE>'"}' >> .sounding/telemetry/scope-decisions.jsonl
+echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":'<N>',"repo":"'<repo>'","state":"'<STATE>'","entry_point":"'<NEXT>'","job_type":"'<TYPE>'"}' >> ~/workspace/guacamayo/.sounding/telemetry/scope-decisions.jsonl
 ```
 
 ## Step 2 — Execute the routing loop
@@ -166,11 +166,12 @@ prompt: |
 After the loop completes (all stages run, or main model resolved gaps):
 
 ```bash
-# Update issue label
-gh issue edit <N> -R ramseywise/<repo> --add-label "ready" --remove-label "backlog"
+# Move the issue to Ready: label and project board in one call
+uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> ready
+# (when the stages end at a blocker instead: … <repo>#<N> blocked)
 
 # Log completion
-echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":'<N>',"repo":"'<repo>'","outcome":"ready","stages_run":['<LIST>'],"retries":'<N>',"job_type":"'<TYPE>'"}' >> .sounding/telemetry/scope-decisions.jsonl
+echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","issue":'<N>',"repo":"'<repo>'","outcome":"ready","stages_run":['<LIST>'],"retries":'<N>',"job_type":"'<TYPE>'"}' >> ~/workspace/guacamayo/.sounding/telemetry/scope-decisions.jsonl
 ```
 
 Print exit block:
@@ -200,7 +201,7 @@ Ready for: /workflow-build
 
 ## Performance tracking
 
-Every routing decision and outcome logs to `.sounding/telemetry/scope-decisions.jsonl`.
+Every routing decision and outcome logs to `~/workspace/guacamayo/.sounding/telemetry/scope-decisions.jsonl`.
 Fields:
 
 | Field | Type | Description |
