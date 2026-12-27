@@ -23,7 +23,7 @@ jobs:
     # unreviewed. To update: gh api repos/ramseywise/galactus/commits/main --jq .sha
     # The date in the trailing comment is read by src/tools/check_ci_pins.py (gate job):
     # it warns once the pin is 90 days old and fails past 180.
-    uses: ramseywise/galactus/.github/workflows/python-ci.yml@fa55d913a6b7b8bc78a54ca6fba81547ebce9243  # main, 2026-11-05
+    uses: ramseywise/galactus/.github/workflows/python-ci.yml@b2e152d0c222a74f9d5551d35d32ad199fc1ed58  # main, 2026-11-05
     with:
       lint-paths: "src tests"
       test-command: "uv run pytest tests/ -q"
