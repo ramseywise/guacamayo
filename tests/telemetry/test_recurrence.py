@@ -459,6 +459,7 @@ def test_live_corpus_is_time_diverse() -> None:
     assert len(weeks) >= 6, f"corpus spans only {len(weeks)} ISO weeks; too bursty to trend"
 
 
+@pytest.mark.live
 @pytest.mark.skipif(not _LIVE_CORPUS.exists(), reason="live review-findings.jsonl not present")
 def test_live_corpus_directions_discriminate() -> None:
     """The signal must vary across groups. One value for everything carries no information.
