@@ -1,0 +1,776 @@
+diff --git a/telemetry/__main__.py b/telemetry/__main__.py
+index a68e1ae..529dec0 100644
+--- a/telemetry/__main__.py
++++ b/telemetry/__main__.py
+@@ -870,7 +870,7 @@ def _build_signal_sources(
+     "no data" -- indistinguishable from a genuine empty window.
+     """
+     from telemetry.factstore import read_all, read_findings
+-    from telemetry.gitstore import read_git_activity, read_issues, read_prs
++    from telemetry.gitstore import read_branches, read_git_activity, read_issues, read_prs
+     from telemetry.signals import SignalSources
+
+     return SignalSources(
+@@ -881,6 +881,7 @@ def _build_signal_sources(
+         findings=read_findings(store),
+         hook_log=_read_jsonl(hook_log),
+         hook_pass_log=_read_jsonl(hook_pass_log),
++        branches=read_branches(store),
+         workspace=workspace,
+     )
+
+diff --git a/telemetry/gitstore.py b/telemetry/gitstore.py
+index 4b9cbcc..9574bf2 100644
+--- a/telemetry/gitstore.py
++++ b/telemetry/gitstore.py
+@@ -54,6 +54,9 @@ PR_COLUMNS: dict[str, type] = {
+     "additions": int,
+     "deletions": int,
+     "is_bot": int,
++    "title": str,
++    "body": str,
++    "head_ref": str,
+ }
+
+ # Issues carry the *workflow label*, which is the board's view of where a work item
+@@ -68,6 +71,17 @@ ISSUE_COLUMNS: dict[str, type] = {
+     "closed_date": str,
+ }
+
++# One row per (repo, branch-name). Grain is finer than git_activity (which is per day).
++# `merged` is derived from pull_requests.head_ref, not from git state — so it reflects
++# PR merge state, not whether the ref has been deleted.
++BRANCH_COLUMNS: dict[str, type] = {
++    "repo": str,
++    "name": str,
++    "merged": int,
++    "pr_number": int,
++    "head_sha": str,
++}
++
+ _SQL_TYPES = {str: "TEXT", int: "INTEGER", float: "REAL", bool: "INTEGER"}
+
+ # Author names matching this are automation, not human work.
+@@ -201,7 +215,7 @@ def collect_prs(repo_name: str, owner: str = "ramseywise") -> list[dict[str, Any
+             "--limit",
+             "300",
+             "--json",
+-            "number,state,createdAt,closedAt,additions,deletions,author",
++            "number,state,createdAt,closedAt,additions,deletions,author,title,body,headRefName",
+         ],
+         Path.cwd(),
+     )
+@@ -232,6 +246,12 @@ def collect_prs(repo_name: str, owner: str = "ramseywise") -> list[dict[str, Any
+                 "additions": pr.get("additions") or 0,
+                 "deletions": pr.get("deletions") or 0,
+                 "is_bot": int(is_bot),
++                "title": pr.get("title") or "",
++                # Truncate at 2000 chars: closing links almost always appear in the
++                # first paragraph or footer, well within this limit. If a false
++                # positive surfaces, raise to 4000 (see plan risks).
++                "body": (pr.get("body") or "")[:2000],
++                "head_ref": pr.get("headRefName") or "",
+             }
+         )
+     return rows
+@@ -243,9 +263,19 @@ def _connect(store: Path) -> sqlite3.Connection:
+     gcols = ", ".join(f"{n} {_SQL_TYPES[t]}" for n, t in GIT_COLUMNS.items())
+     pcols = ", ".join(f"{n} {_SQL_TYPES[t]}" for n, t in PR_COLUMNS.items())
+     icols = ", ".join(f"{n} {_SQL_TYPES[t]}" for n, t in ISSUE_COLUMNS.items())
++    bcols = ", ".join(f"{n} {_SQL_TYPES[t]}" for n, t in BRANCH_COLUMNS.items())
+     conn.execute(f"CREATE TABLE IF NOT EXISTS git_activity ({gcols}, PRIMARY KEY (repo, date))")
+     conn.execute(f"CREATE TABLE IF NOT EXISTS pull_requests ({pcols}, PRIMARY KEY (repo, number))")
+     conn.execute(f"CREATE TABLE IF NOT EXISTS issues ({icols}, PRIMARY KEY (repo, number))")
++    conn.execute(f"CREATE TABLE IF NOT EXISTS branches ({bcols}, PRIMARY KEY (repo, name))")
++    # Migration guards: new columns added to pull_requests on an existing store.
++    # SQLite has no ALTER TABLE ... ADD COLUMN IF NOT EXISTS; wrap in try/except.
++    for col, sql_type in (("title", "TEXT"), ("body", "TEXT"), ("head_ref", "TEXT")):
++        try:
++            conn.execute(f"ALTER TABLE pull_requests ADD COLUMN {col} {sql_type}")
++        except sqlite3.OperationalError:
++            pass  # column already exists
++    conn.commit()
+     return conn
+
+
+@@ -291,6 +321,99 @@ def read_issues(store: Path) -> list[dict[str, Any]]:
+     return _read("issues", store)
+
+
++def read_branches(store: Path, repo: str | None = None) -> list[dict[str, Any]]:
++    """All branch rows, optionally filtered to one repo."""
++    if not store.exists():
++        return []
++    conn = _connect(store)
++    try:
++        conn.row_factory = sqlite3.Row
++        if repo is not None:
++            rows = conn.execute("SELECT * FROM branches WHERE repo = ?", (repo,))
++        else:
++            rows = conn.execute("SELECT * FROM branches")
++        return [dict(r) for r in rows]
++    finally:
++        conn.close()
++
++
++def collect_branches(
++    repo_path: Path, repo_name: str, store: Path | None = None
++) -> list[dict[str, Any]]:
++    """Branch facts for one repo derived from remote refs + stored PR data.
++
++    Runs `git fetch --prune` first because remote refs may be stale (no prior
++    fetch in the collection pipeline — confirmed in plan refinement notes).
++    `store` is used only to load existing PR rows for the head_ref join; pass
++    None when the caller has already loaded them separately.
++    """
++    # Fetch so remote refs are current before reading them.
++    _run(["git", "-C", str(repo_path), "fetch", "--prune", "--quiet"], repo_path)
++
++    raw = _run(
++        [
++            "git",
++            "-C",
++            str(repo_path),
++            "branch",
++            "-r",
++            "--format=%(refname:short)|%(objectname:short)",
++        ],
++        repo_path,
++    )
++    if not raw.strip():
++        return []
++
++    # Build a lookup from head_ref (branch name) → PR row using stored PR data.
++    pr_by_head_ref: dict[str, dict[str, Any]] = {}
++    if store is not None:
++        for pr in read_prs(store):
++            hr = pr.get("head_ref") or ""
++            if hr:
++                pr_by_head_ref[hr] = pr
++
++    rows = []
++    for line in raw.splitlines():
++        line = line.strip()
++        if not line or "|" not in line:
++            continue
++        ref, sha = line.split("|", 1)
++        # ref is like "origin/main" or "origin/HEAD -> origin/main"
++        if "HEAD" in ref:
++            continue
++        # Strip the "origin/" prefix.
++        if ref.startswith("origin/"):
++            name = ref[len("origin/") :]
++        else:
++            name = ref
++        matched_pr = pr_by_head_ref.get(name)
++        rows.append(
++            {
++                "repo": repo_name,
++                "name": name,
++                "merged": int(matched_pr["merged"]) if matched_pr else 0,
++                "pr_number": matched_pr["number"] if matched_pr else None,
++                "head_sha": sha,
++            }
++        )
++    return rows
++
++
++def upsert_branches(conn: sqlite3.Connection, rows: list[dict[str, Any]]) -> int:
++    """INSERT OR REPLACE branch rows using an already-open connection."""
++    if not rows:
++        return 0
++    names = list(BRANCH_COLUMNS)
++    sql = (
++        f"INSERT OR REPLACE INTO branches ({', '.join(names)}) "
++        f"VALUES ({', '.join('?' for _ in names)})"
++    )
++    conn.executemany(sql, [tuple(r.get(n) for n in names) for r in rows])
++    conn.commit()
++    log.info("gitstore.upsert", table="branches", rows=len(rows))
++    return len(rows)
++
++
+ def _read(table: str, store: Path) -> list[dict[str, Any]]:
+     if not store.exists():
+         return []
+@@ -302,19 +425,90 @@ def _read(table: str, store: Path) -> list[dict[str, Any]]:
+         conn.close()
+
+
+-def refresh(workspace: Path, store: Path, since: str = "2026-04-01") -> tuple[int, int, int]:
+-    """Collect commit + PR + issue facts for every repo under `workspace`."""
++def refresh(workspace: Path, store: Path, since: str = "2026-04-01") -> tuple[int, int, int, int]:
++    """Collect commit + PR + issue + branch facts for every repo under `workspace`."""
+     from telemetry.loop import collect_issues
+
+     commit_rows: list[dict[str, Any]] = []
+     pr_rows: list[dict[str, Any]] = []
+     issue_rows: list[dict[str, Any]] = []
++    branch_rows: list[dict[str, Any]] = []
+     for repo in discover_repos(workspace):
+         commit_rows.extend(collect_commits(repo, since))
+-        pr_rows.extend(collect_prs(repo.name))
++        repo_pr_rows = collect_prs(repo.name)
++        pr_rows.extend(repo_pr_rows)
+         issue_rows.extend(collect_issues(repo.name))
+-    return (
+-        upsert_commits(commit_rows, store),
+-        upsert_prs(pr_rows, store),
+-        upsert_issues(issue_rows, store),
++        # collect_branches must run after collect_prs so the head_ref join uses
++        # fresh PR data. We pass the in-memory rows directly rather than re-reading
++        # the store to avoid a round-trip between upsert and the branch join.
++        # Build a temporary head_ref lookup from the just-collected rows.
++        pr_by_head_ref: dict[str, dict[str, Any]] = {
++            pr["head_ref"]: pr for pr in repo_pr_rows if pr.get("head_ref")
++        }
++        branch_rows.extend(_collect_branches_with_prs(repo, repo.name, pr_by_head_ref))
++    conn = _connect(store)
++    try:
++        n_commits = _upsert_into(conn, "git_activity", GIT_COLUMNS, commit_rows)
++        n_prs = _upsert_into(conn, "pull_requests", PR_COLUMNS, pr_rows)
++        n_issues = _upsert_into(conn, "issues", ISSUE_COLUMNS, issue_rows)
++        n_branches = upsert_branches(conn, branch_rows)
++    finally:
++        conn.close()
++    return n_commits, n_prs, n_issues, n_branches
++
++
++def _collect_branches_with_prs(
++    repo_path: Path, repo_name: str, pr_by_head_ref: dict[str, dict[str, Any]]
++) -> list[dict[str, Any]]:
++    """Internal helper: collect_branches without a store round-trip."""
++    _run(["git", "-C", str(repo_path), "fetch", "--prune", "--quiet"], repo_path)
++    raw = _run(
++        [
++            "git",
++            "-C",
++            str(repo_path),
++            "branch",
++            "-r",
++            "--format=%(refname:short)|%(objectname:short)",
++        ],
++        repo_path,
++    )
++    if not raw.strip():
++        return []
++    rows = []
++    for line in raw.splitlines():
++        line = line.strip()
++        if not line or "|" not in line:
++            continue
++        ref, sha = line.split("|", 1)
++        if "HEAD" in ref:
++            continue
++        name = ref.removeprefix("origin/")
++        matched_pr = pr_by_head_ref.get(name)
++        rows.append(
++            {
++                "repo": repo_name,
++                "name": name,
++                "merged": int(matched_pr["merged"]) if matched_pr else 0,
++                "pr_number": matched_pr["number"] if matched_pr else None,
++                "head_sha": sha,
++            }
++        )
++    return rows
++
++
++def _upsert_into(
++    conn: sqlite3.Connection, table: str, columns: dict[str, type], rows: list[dict[str, Any]]
++) -> int:
++    """INSERT OR REPLACE rows into an already-open connection."""
++    if not rows:
++        return 0
++    names = list(columns)
++    sql = (
++        f"INSERT OR REPLACE INTO {table} ({', '.join(names)}) "
++        f"VALUES ({', '.join('?' for _ in names)})"
+     )
++    conn.executemany(sql, [tuple(r.get(n) for n in names) for r in rows])
++    conn.commit()
++    log.info("gitstore.upsert", table=table, rows=len(rows))
++    return len(rows)
+diff --git a/telemetry/signals.py b/telemetry/signals.py
+index cf1baa9..be1c4cc 100644
+--- a/telemetry/signals.py
++++ b/telemetry/signals.py
+@@ -86,6 +86,7 @@ class SignalSources:
+     findings: list[dict[str, Any]] = field(default_factory=list)
+     hook_log: list[dict[str, Any]] = field(default_factory=list)
+     hook_pass_log: list[dict[str, Any]] = field(default_factory=list)
++    branches: list[dict[str, Any]] = field(default_factory=list)
+     workspace: Path | None = None
+
+
+@@ -406,6 +407,84 @@ def _feedback_run_age_days(src: SignalSources) -> float | None:
+     return float((_datetime.now(UTC).date() - newest).days)
+
+
++# ---------------------------------------------------------------------------
++# Git-store resolvers: PR title/body + branch-level signals (GUA-163)
++# ---------------------------------------------------------------------------
++
++_SLUG_DERIVED_TITLE_RE = re.compile(r"^[A-Z]+-\d+ [A-Z]")
++"""A PR title that is a branch slug: prefix-number then a capitalised word.
++
++e.g. "GUA-163 Add branches table" is slug-derived; "Add branches table" is not.
++The pattern requires at least one capital letter after the space so that
++"GUA-163" alone (no description) is not a false positive.
++"""
++
++
++def _slug_derived_pr_titles(src: SignalSources) -> float | None:
++    """Open PRs whose title appears to be derived from the branch slug."""
++    open_prs = [p for p in src.prs if p.get("state") == "OPEN"]
++    if not open_prs:
++        return None
++    return float(sum(1 for p in open_prs if _SLUG_DERIVED_TITLE_RE.match(p.get("title") or "")))
++
++
++_CLOSING_LINK_RE = re.compile(r"(?i)(closes|fixes)\s+#\d+")
++
++
++def _merged_prs_without_closing_links(src: SignalSources) -> float | None:
++    """Merged PRs whose body carries no Closes #N or Fixes #N link."""
++    merged = [p for p in src.prs if p.get("merged") == 1]
++    if not merged:
++        return None
++    return float(sum(1 for p in merged if not _CLOSING_LINK_RE.search(p.get("body") or "")))
++
++
++# Repo-name → expected branch prefix. Defined inline per plan refinement note
++# (no REPO_PREFIX_MAP exists in this module). Add repos as needed.
++_REPO_PREFIX_MAP: dict[str, str] = {
++    "guacamayo": "GUA",
++    "galactus": "GAL",
++    "librarian": "LIB",
++    "atlas": "ATL",
++    "listen-wiseer": "LIS",
++    "ai-project-template": "AIT",
++    "playground": "PLG",
++    "lebanese-blonde": "LEB",
++    "sisyphus": "SIS",
++    "job-system": "JOB",
++    "dssg": "DSG",
++}
++
++_BRANCH_PREFIX_RE = re.compile(r"^([A-Z]+)-\d+")
++
++
++def _cross_repo_prefix_mismatch_branches(src: SignalSources) -> float | None:
++    """Branches whose prefix (e.g. GUA-) does not match their repo."""
++    if not src.branches:
++        return None
++    count = 0
++    for branch in src.branches:
++        name = branch.get("name") or ""
++        repo = branch.get("repo") or ""
++        m = _BRANCH_PREFIX_RE.match(name)
++        if not m:
++            continue  # unformatted branch (main, develop, etc.) — skip
++        prefix = m.group(1)
++        expected = _REPO_PREFIX_MAP.get(repo)
++        if expected is not None and prefix != expected:
++            count += 1
++    return float(count)
++
++
++def _stale_merged_branches(src: SignalSources) -> float | None:
++    """Merged branches that still have a remote ref (not yet deleted)."""
++    if not src.branches:
++        return None
++    # A branch in the table means its remote ref existed at last collection.
++    # merged=1 means a PR for it was merged. Together: stale merged branch.
++    return float(sum(1 for b in src.branches if b.get("merged") == 1))
++
++
+ # ---------------------------------------------------------------------------
+ # The registry
+ # ---------------------------------------------------------------------------
+@@ -558,40 +637,34 @@ _ENTRIES: list[Signal] = [
+         "Days since the last /meta-feedback run (None when never run — the gate is "
+         "manual, so absence means unfired, never fresh).",
+     ),
+-    # --- needs-collection: observable, but the field is not captured ---
++    # --- promoted from needs-collection in GUA-163 ---
+     Signal(
+         "merged-prs-without-closing-links",
+-        NEEDS_COLLECTION,
+-        None,
+-        None,
+-        "Merged PRs whose body carries no Closes #N.",
+-        remedy="gitstore.PR_COLUMNS has no `body` column; capture PR bodies in "
+-        "collect_prs() before this can be scored.",
++        REGISTERED,
++        KIND_GIT,
++        _merged_prs_without_closing_links,
++        "Merged PRs whose body carries no Closes #N or Fixes #N link.",
+     ),
+     Signal(
+         "cross-repo-prefix-mismatch-branches",
+-        NEEDS_COLLECTION,
+-        None,
+-        None,
+-        "Branches whose prefix does not match their repo.",
+-        remedy="git_activity is a per-day aggregate with no branch names; a "
+-        "branch-level table is required.",
++        REGISTERED,
++        KIND_GIT,
++        _cross_repo_prefix_mismatch_branches,
++        "Branches whose prefix (e.g. GUA-) does not match their repo.",
+     ),
+     Signal(
+         "stale-merged-branches",
+-        NEEDS_COLLECTION,
+-        None,
+-        None,
+-        "Merged branches never deleted.",
+-        remedy="No branch table exists; collect branch refs + merge state per repo.",
++        REGISTERED,
++        KIND_GIT,
++        _stale_merged_branches,
++        "Merged branches (PR merged) whose remote ref still exists.",
+     ),
+     Signal(
+         "slug-derived-pr-titles",
+-        NEEDS_COLLECTION,
+-        None,
+-        None,
+-        "PR titles derived from a branch slug rather than the issue.",
+-        remedy="pull_requests carries no `title` column; capture it in collect_prs().",
++        REGISTERED,
++        KIND_GIT,
++        _slug_derived_pr_titles,
++        "Open PRs whose title looks derived from the branch slug (PREFIX-NUM WORD).",
+     ),
+     Signal(
+         "unverified-agent-counts-in-promoted-issue-bodies",
+diff --git a/tests/telemetry/test_gitstore.py b/tests/telemetry/test_gitstore.py
+index 8150353..31ae368 100644
+--- a/tests/telemetry/test_gitstore.py
++++ b/tests/telemetry/test_gitstore.py
+@@ -10,8 +10,10 @@ import pytest
+ from telemetry.gitstore import (
+     _NON_SOURCE,
+     collect_commits,
++    read_branches,
+     read_git_activity,
+     read_prs,
++    upsert_branches,
+     upsert_commits,
+     upsert_prs,
+ )
+@@ -148,3 +150,191 @@ def test_upsert_is_idempotent(tmp_path: Path) -> None:
+
+ def test_missing_store_reads_empty(tmp_path: Path) -> None:
+     assert read_git_activity(tmp_path / "nope.db") == []
++
++
++# ---------------------------------------------------------------------------
++# Step 1: PR title / body / head_ref collection (GUA-163)
++# ---------------------------------------------------------------------------
++
++
++def test_collect_prs_includes_title_body_head_ref(monkeypatch: pytest.MonkeyPatch) -> None:
++    """title, body, and head_ref must land in stored rows from the gh JSON payload."""
++    import shutil
++
++    payload = [
++        {
++            "number": 42,
++            "state": "OPEN",
++            "createdAt": "2026-08-01T10:00:00Z",
++            "closedAt": None,
++            "additions": 5,
++            "deletions": 1,
++            "author": {"login": "ramseywise", "is_bot": False},
++            "title": "GUA-163 Add branches table",
++            "body": "Closes #163",
++            "headRefName": "GUA-163-git-activity-granularity",
++        }
++    ]
++    import json as _json
++
++    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/gh")
++
++    import subprocess as _sp
++
++    def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]
++        class R:
++            returncode = 0
++            stdout = _json.dumps(payload)
++
++        return R()
++
++    monkeypatch.setattr(_sp, "run", fake_run)
++
++    from telemetry.gitstore import collect_prs
++
++    rows = collect_prs("guacamayo")
++    assert len(rows) == 1
++    row = rows[0]
++    assert row["title"] == "GUA-163 Add branches table"
++    assert row["body"] == "Closes #163"
++    assert row["head_ref"] == "GUA-163-git-activity-granularity"
++
++
++def test_collect_prs_body_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
++    """A body longer than 2000 chars must be stored as exactly 2000 chars."""
++    import json as _json
++    import shutil
++    import subprocess as _sp
++
++    long_body = "x" * 3000
++    payload = [
++        {
++            "number": 1,
++            "state": "MERGED",
++            "createdAt": "2026-08-01T00:00:00Z",
++            "closedAt": "2026-08-02T00:00:00Z",
++            "additions": 0,
++            "deletions": 0,
++            "author": {"login": "ramseywise", "is_bot": False},
++            "title": "Some PR",
++            "body": long_body,
++            "headRefName": "some-branch",
++        }
++    ]
++    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/gh")
++
++    def fake_run(args, **kwargs):  # type: ignore[no-untyped-def]
++        class R:
++            returncode = 0
++            stdout = _json.dumps(payload)
++
++        return R()
++
++    monkeypatch.setattr(_sp, "run", fake_run)
++
++    from telemetry.gitstore import collect_prs
++
++    rows = collect_prs("guacamayo")
++    assert len(rows[0]["body"]) == 2000
++
++
++# ---------------------------------------------------------------------------
++# Step 2: branches table (GUA-163)
++# ---------------------------------------------------------------------------
++
++
++@pytest.fixture
++def bare_remote(tmp_path: Path) -> tuple[Path, Path]:
++    """A bare remote + a clone with one branch committed."""
++    remote = tmp_path / "remote.git"
++    remote.mkdir()
++    run = lambda *a, cwd=remote: subprocess.run(a, cwd=cwd, check=True, capture_output=True)
++    run("git", "init", "--bare", "-q")
++    # Clone it so we can push a branch.
++    clone = tmp_path / "clone"
++    subprocess.run(["git", "clone", "-q", str(remote), str(clone)], check=True, capture_output=True)
++    subprocess.run(
++        ["git", "-C", str(clone), "config", "user.email", "t@example.com"],
++        check=True,
++        capture_output=True,
++    )
++    subprocess.run(
++        ["git", "-C", str(clone), "config", "user.name", "Tester"], check=True, capture_output=True
++    )
++    (clone / "a.py").write_text("x=1\n")
++    subprocess.run(["git", "-C", str(clone), "add", "-A"], check=True, capture_output=True)
++    subprocess.run(
++        ["git", "-C", str(clone), "commit", "-q", "-m", "init"], check=True, capture_output=True
++    )
++    subprocess.run(
++        ["git", "-C", str(clone), "push", "-q", "origin", "HEAD:main"],
++        check=True,
++        capture_output=True,
++    )
++    # Add a feature branch.
++    subprocess.run(
++        ["git", "-C", str(clone), "checkout", "-q", "-b", "GUA-163-feature"],
++        check=True,
++        capture_output=True,
++    )
++    subprocess.run(
++        ["git", "-C", str(clone), "push", "-q", "origin", "GUA-163-feature"],
++        check=True,
++        capture_output=True,
++    )
++    subprocess.run(
++        ["git", "-C", str(clone), "checkout", "-q", "main"], check=True, capture_output=True
++    )
++    return clone, remote
++
++
++def test_collect_branches_basic(bare_remote: tuple[Path, Path]) -> None:
++    """collect_branches returns rows for each remote branch; matched PR sets merged/pr_number."""
++    clone, _ = bare_remote
++    # Simulate a merged PR for the feature branch.
++    pr_by_head_ref = {
++        "GUA-163-feature": {"number": 163, "merged": 1},
++    }
++    from telemetry.gitstore import _collect_branches_with_prs
++
++    rows = _collect_branches_with_prs(clone, "guacamayo", pr_by_head_ref)
++    by_name = {r["name"]: r for r in rows}
++    assert "GUA-163-feature" in by_name
++    feat = by_name["GUA-163-feature"]
++    assert feat["merged"] == 1
++    assert feat["pr_number"] == 163
++    # main has no PR — merged=0, pr_number=None
++    assert by_name["main"]["merged"] == 0
++    assert by_name["main"]["pr_number"] is None
++
++
++def test_upsert_branches_upserts(tmp_path: Path) -> None:
++    """Running upsert twice with the same key must not create duplicates."""
++    store = tmp_path / "facts.db"
++    row = {
++        "repo": "guacamayo",
++        "name": "GUA-163-feature",
++        "merged": 1,
++        "pr_number": 163,
++        "head_sha": "abc123",
++    }
++    upsert_prs([], store)  # initialise store / pull_requests table
++    from telemetry.gitstore import _connect
++
++    conn = _connect(store)
++    upsert_branches(conn, [row])
++    upsert_branches(conn, [row])
++    conn.close()
++    result = read_branches(store)
++    assert len(result) == 1
++    assert result[0]["merged"] == 1
++
++
++def test_collect_branches_skips_head(bare_remote: tuple[Path, Path]) -> None:
++    """The HEAD -> origin/main symbolic ref line must not produce a branch row."""
++    clone, _ = bare_remote
++    from telemetry.gitstore import _collect_branches_with_prs
++
++    rows = _collect_branches_with_prs(clone, "guacamayo", {})
++    names = [r["name"] for r in rows]
++    assert not any("HEAD" in n for n in names), f"HEAD leaked into branch rows: {names}"
+diff --git a/tests/telemetry/test_signals.py b/tests/telemetry/test_signals.py
+index 997dcb0..215f4c2 100644
+--- a/tests/telemetry/test_signals.py
++++ b/tests/telemetry/test_signals.py
+@@ -48,9 +48,8 @@ def test_unknown_name_is_unregistered() -> None:
+ def test_needs_collection_entries_name_their_remedy() -> None:
+     """A needs-collection entry is useless without the collection change to make."""
+     for name in (
+-        "merged-prs-without-closing-links",
+-        "cross-repo-prefix-mismatch-branches",
+-        "stale-merged-branches",
++        "unverified-agent-counts-in-promoted-issue-bodies",
++        "flat-sibling-issues-without-parent-link",
+     ):
+         sig = signals.lookup(name)
+         assert sig is not None, name
+@@ -303,3 +302,104 @@ def test_feedback_run_age_accepts_plain_hyphen(tmp_path: Path) -> None:
+     _write_feedback_log(tmp_path, f"# Feedback Run - {today.isoformat()}\n")
+     src = SignalSources(workspace=tmp_path)
+     assert signals.resolve("meta-feedback-run-age-days", src) == 0.0
++
++
++# --- GUA-163: git-store backed signals -------------------------------------
++
++
++def _pr(**overrides: Any) -> dict[str, Any]:
++    row: dict[str, Any] = {
++        "repo": "guacamayo",
++        "number": 1,
++        "state": "OPEN",
++        "created_date": "2026-08-01",
++        "closed_date": "",
++        "merged": 0,
++        "additions": 0,
++        "deletions": 0,
++        "is_bot": 0,
++        "title": "",
++        "body": "",
++        "head_ref": "",
++    }
++    row.update(overrides)
++    return row
++
++
++def _branch(**overrides: Any) -> dict[str, Any]:
++    row: dict[str, Any] = {
++        "repo": "guacamayo",
++        "name": "main",
++        "merged": 0,
++        "pr_number": None,
++        "head_sha": "abc123",
++    }
++    row.update(overrides)
++    return row
++
++
++def test_slug_derived_pr_titles_counts_correctly() -> None:
++    """Open PRs with a slug-derived title are counted; others are not."""
++    src = SignalSources(
++        prs=[
++            _pr(number=1, state="OPEN", title="GUA-163 Add branches table"),  # slug-derived
++            _pr(
++                number=2, state="OPEN", title="Add branches table"
++            ),  # descriptive title — not counted
++            _pr(
++                number=3, state="MERGED", title="GUA-100 Merged slug", merged=1
++            ),  # merged — not counted
++            _pr(number=4, state="OPEN", title="GUA-50 Another slug PR"),  # slug-derived
++        ]
++    )
++    assert signals.resolve("slug-derived-pr-titles", src) == 2.0
++
++
++def test_merged_prs_without_closing_links() -> None:
++    """Merged PRs with no Closes #N or Fixes #N in body are counted."""
++    src = SignalSources(
++        prs=[
++            _pr(
++                number=1, state="MERGED", merged=1, body="Closes #100\n\nSome details."
++            ),  # has link
++            _pr(number=2, state="MERGED", merged=1, body="Fixes #200"),  # has link (Fixes)
++            _pr(
++                number=3, state="MERGED", merged=1, body="This PR does stuff."
++            ),  # no link — counted
++            _pr(number=4, state="MERGED", merged=1, body=""),  # no body — counted
++            _pr(number=5, state="OPEN", merged=0, body=""),  # open — not counted
++        ]
++    )
++    assert signals.resolve("merged-prs-without-closing-links", src) == 2.0
++
++
++def test_cross_repo_prefix_mismatch_branches() -> None:
++    """A branch using a foreign prefix in the wrong repo is counted as a mismatch."""
++    src = SignalSources(
++        branches=[
++            _branch(repo="guacamayo", name="GUA-21-foo"),  # correct prefix
++            _branch(repo="librarian", name="GUA-21-foo"),  # wrong prefix — counted
++            _branch(repo="guacamayo", name="main"),  # unformatted — skipped
++            _branch(repo="galactus", name="GAL-5-bar"),  # correct prefix
++        ]
++    )
++    assert signals.resolve("cross-repo-prefix-mismatch-branches", src) == 1.0
++
++
++def test_stale_merged_branches() -> None:
++    """Branches with merged=1 are stale; merged=0 branches are not."""
++    src_mixed = SignalSources(
++        branches=[
++            _branch(name="GUA-1-done", merged=1),
++            _branch(name="GUA-2-done", merged=1),
++            _branch(name="GUA-3-wip", merged=0),
++        ]
++    )
++    assert signals.resolve("stale-merged-branches", src_mixed) == 2.0
++
++    src_clean = SignalSources(
++        branches=[
++            _branch(name="GUA-4-wip", merged=0),
++        ]
++    )
++    assert signals.resolve("stale-merged-branches", src_clean) == 0.0

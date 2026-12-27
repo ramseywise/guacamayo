@@ -27,7 +27,7 @@ from statistics import median
 from typing import Any
 
 from telemetry.signal_resolvers import _REPO_PREFIX_MAP
-from telemetry.signal_types import SignalSources
+from telemetry.signal_types import Reading, SignalSources
 
 IssueRef = tuple[str, int]
 Row = dict[str, Any]
@@ -196,6 +196,27 @@ def _session_costs(src: SignalSources) -> tuple[dict[IssueRef, list[float]], set
     return shares, branches_seen
 
 
+def joined_pricing(src: SignalSources) -> tuple[Counter[str], float]:
+    """How the sessions joined to a closed issue are priced (#211): a count per
+    `cost_coverage` ("priced", "partial", "none", or "" for a session parsed before
+    2026-12-26), and the USD of the priced ones."""
+    find_pr = _pr_of_branch(src.prs)
+    coverage: Counter[str] = Counter()
+    usd = 0.0
+    for session in src.sessions:
+        branch = session.get("branch")
+        if not branch or session.get("cost_units") is None:
+            continue
+        found = find_pr(_session_repo(session), str(branch), str(session.get("date") or "")[:10])
+        if not (found and closes(found)):
+            continue
+        kind = str(session.get("cost_coverage") or "")
+        coverage[kind] += 1
+        if kind == "priced":
+            usd += float(session.get("cost_usd") or 0)
+    return coverage, usd
+
+
 def build(src: SignalSources) -> list[IssueCost]:
     """One row per closed issue, joined or not, ordered by repo and number."""
     closing, uncaptured = _closing_prs(src.prs)
@@ -247,7 +268,7 @@ def _issue_open_hours_p50(src: SignalSources) -> float | None:
 
 def _follow_up_pr_pct(src: SignalSources) -> float | None:
     known = [i.followed_up for i in build(src) if i.followed_up is not None]
-    return round(100 * sum(known) / len(known), 1) if known else None
+    return Reading(round(100 * sum(known) / len(known), 1), len(known)) if known else None
 
 
 def _human_merged(src: SignalSources) -> list[Row]:
@@ -256,7 +277,9 @@ def _human_merged(src: SignalSources) -> list[Row]:
 
 def _closing_link_pct(src: SignalSources) -> float | None:
     known = [refs for p in _human_merged(src) if (refs := closes(p)) is not None]
-    return round(100 * sum(1 for refs in known if refs) / len(known), 1) if known else None
+    if not known:
+        return None
+    return Reading(round(100 * sum(1 for refs in known if refs) / len(known), 1), len(known))
 
 
 def _covers(covered: int, total: int, why_not: str) -> str:
@@ -356,6 +379,16 @@ def _show(value: float | None) -> str:
     return "no data" if value is None else f"{value:,.1f}"
 
 
+def _pricing_line(src: SignalSources) -> str:
+    coverage, usd = joined_pricing(src)
+    unpriced = coverage["partial"] + coverage["none"]
+    return (
+        f"Of the {coverage.total()} joined sessions, {coverage['priced']} are priced in USD "
+        f"(${usd:,.2f}), {unpriced} unpriced (a model the price table does not list) and "
+        f"{coverage['']} parsed before pricing (units only)."
+    )
+
+
 def render(src: SignalSources, labels: Mapping[str, str]) -> str:
     """Both tables as Markdown. *labels* is `repos.repo_labels`: a private repo is counted
     under its label, and a repo the registry does not list is not named either."""
@@ -373,6 +406,7 @@ def render(src: SignalSources, labels: Mapping[str, str]) -> str:
         "## Closed issues",
         "",
         f"Cost {issue_coverage(src)}. Cost is in input-price-relative units.",
+        _pricing_line(src),
         "",
         "| Repo | Closed | Joined | Cost per joined issue | Median hours open | Not joined |",
         "|---|---|---|---|---|---|",

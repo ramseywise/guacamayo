@@ -2,7 +2,10 @@
 
 An active tooling-ledger row is moved to `tooling-ledger-log.md` as `verified` when
 its typed verdict has read `confirmed` on registered signals for
-`STREAK_SPAN_DAYS`, which is two insights runs in a row. A row that has read `failed`
+`STREAK_SPAN_DAYS`, which is two insights runs in a row, and still reads `confirmed`
+on the sessions after the first of those runs alone (#213): each reading covers
+everything since the row started, so without that the two are mostly the same
+sessions. A row that has read `failed`
 for as long is moved too, once its due date has passed: as `failed`, or as
 `made-worse` when its reading moved away from the target while it was scored (#180).
 Before that rule a failing row stayed in the active ledger until a person closed it,
@@ -13,8 +16,8 @@ auto-applied: a row that trends, names an unregistered signal or whose lever was
 never applied stays where it is, for `/meta-retro` to propose on.
 
 The verdicts come from the `experiment_verdicts` table, which `telemetry --facts`
-appends to on every run. This module scores nothing itself, so it cannot graduate a
-row on a reading the dashboard does not also show.
+appends to on every run. The one thing scored here is that second window, which can
+only hold a row back: no row graduates on a reading the dashboard does not show.
 """
 
 from __future__ import annotations
@@ -178,12 +181,23 @@ def _moved_away(row: LedgerRow, runs: list[dict[str, Any]]) -> str | None:
     return f"{first:g}% on {_run_day(runs[0])} to {last:g}% on {_run_day(runs[-1])}"
 
 
+def _unsized(verdict: dict[str, Any], row: LedgerRow) -> bool:
+    """A `confirmed` ratio reading stored before readings carried a sample size (#213)."""
+    return (
+        verdict.get("verdict") == VERDICT_CONFIRMED
+        and any(c.metric_type == "ratio" for c in parse_metric(row.metric))
+        and ", n=" not in str(verdict.get("evidence", ""))
+    )
+
+
 def _streak(history: list[dict[str, Any]], row: LedgerRow) -> list[dict[str, Any]]:
     """The newest runs that all read the newest verdict on the row's metric, newest first.
 
     It stops at the first run that read something else, or that scored a different
     metric: a rewritten row starts again. It stops too at a run scored with another
     calculation version of a signal (#195): the two readings measured different things.
+    A `confirmed` ratio reading with no sample size ends it as well, unless it is the
+    newest one.
     """
     wanted = history[-1].get("verdict")
     versions = history[-1].get("versions")
@@ -192,6 +206,8 @@ def _streak(history: list[dict[str, Any]], row: LedgerRow) -> list[dict[str, Any
         if verdict.get("verdict") != wanted or verdict.get("metric") != row.metric:
             break
         if not signals.same_calculation(verdict.get("versions"), versions):
+            break
+        if streak and _unsized(verdict, row):
             break
         streak.append(verdict)
     return streak
@@ -209,8 +225,14 @@ def _closing_verdict(
     return ARCHIVE_FAILED, f"; past its due date {due}"
 
 
-def decide(row: LedgerRow, verdicts: list[dict[str, Any]], today: date) -> Decision:
-    """Whether *row* leaves the ledger today. `verdicts` is the whole verdict table."""
+def decide(
+    row: LedgerRow,
+    verdicts: list[dict[str, Any]],
+    today: date,
+    sources: SignalSources,
+) -> Decision:
+    """Whether *row* leaves the ledger today. `verdicts` is the whole verdict table and
+    `sources` is what the second window of a confirmed streak is scored on."""
     if reason := _not_eligible(row):
         return Decision(row, False, reason)
 
@@ -233,11 +255,15 @@ def decide(row: LedgerRow, verdicts: list[dict[str, Any]], today: date) -> Decis
             reason += f"; overdue since {due}, so it needs a decision at the next retro"
         return Decision(row, False, reason)
 
-    return _decide_streak(row, history, word, today)
+    return _decide_streak(row, history, word, today, sources)
 
 
 def _decide_streak(
-    row: LedgerRow, history: list[dict[str, Any]], word: str, today: date
+    row: LedgerRow,
+    history: list[dict[str, Any]],
+    word: str,
+    today: date,
+    sources: SignalSources,
 ) -> Decision:
     """The decision for a row whose newest verdict, *word*, is confirmed or failed."""
     streak = _streak(history, row)
@@ -259,6 +285,17 @@ def _decide_streak(
     )
     evidence = str(streak[0].get("evidence", ""))
     if confirmed:
+        # The first run of the streak read the sessions up to its own day. These are the
+        # ones after it, so the two windows share none.
+        later = score_metric(row.metric, sources, since=first_day.isoformat())
+        if later.verdict != VERDICT_CONFIRMED:
+            reason = (
+                f"{held}, but the sessions after {first_day.isoformat()} alone read "
+                f"{later.verdict}: {later.evidence}"
+            )
+            return Decision(
+                row, False, reason, confirmed_since=since_day, confirmed_runs=since_runs
+            )
         return Decision(
             row,
             True,
@@ -314,6 +351,7 @@ def graduate(
     verdicts: list[dict[str, Any]],
     *,
     today: date,
+    sources: SignalSources,
     dry_run: bool = False,
 ) -> list[Decision]:
     """Decide every active row and move the ones that graduate. Returns every decision.
@@ -324,7 +362,7 @@ def graduate(
     if not ledger_path.exists():
         return []
     ledger_text = ledger_path.read_text(encoding="utf-8")
-    decisions = [decide(row, verdicts, today) for row in active_rows(ledger_text)]
+    decisions = [decide(row, verdicts, today, sources) for row in active_rows(ledger_text)]
     eligible = [d for d in decisions if d.graduate]
     over_cap = {id(d) for d in eligible[MAX_GRADUATIONS_PER_RUN:]}
     decisions = [

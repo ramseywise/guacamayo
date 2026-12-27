@@ -97,6 +97,13 @@ Read what exists; skip gracefully what doesn't. Note which sources you actually 
    - `unknown` → flag as a taxonomy gap (lookup table needs expansion)
    Never attribute an `env` error to a code or spec cause. Do not generate findings
    from `unknown` — surface the gap count instead.
+1a. **Unchecked endings by repo**: run `uv run telemetry --check-grades` (from guacamayo).
+   It lists, per repo with 5 or more sessions that changed files in the last 28 days, how
+   many ended `externally_verified` (the branch's PR passed CI), `self_checked` (a test,
+   lint or type check passed after the last edit), `claimed` (the assistant said it passes,
+   nothing ran) or `none`, worst first. Name the worst repos in the report. A repo with a
+   high `claimed` share is a finding about verification habit there, not about the
+   tests. Private repos appear under their label only.
 2. **Growth-entry graduation**: `guacamayo/.sounding/growth/growth.md` — entries tagged
    `[discovered]` that are *process* learnings (about workflow/tooling, not identity).
    These die in the accumulator unless promoted. Flag each as a graduation candidate with

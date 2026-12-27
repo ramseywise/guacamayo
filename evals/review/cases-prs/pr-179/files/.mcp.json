@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "librarian": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${HOME}/workspace/librarian",
+        "librarian",
+        "mcp"
+      ]
+    }
+  }
+}

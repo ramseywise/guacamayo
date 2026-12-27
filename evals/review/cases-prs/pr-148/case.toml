@@ -1,0 +1,6 @@
+label = "accepted"
+pr = 148
+closes = []
+base = "64d0c3d480b9e071b8b5abb480f22ef321107aee"
+revision = "741bdf90f69d6de9bbfc07a0af1ce213fd36040a"
+evidence = "Merged with 741bdf90 as the pull request's only commit; no follow-up commit was added before the merge. No review was recorded on GitHub."

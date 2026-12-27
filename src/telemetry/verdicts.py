@@ -36,6 +36,7 @@ evidence saying so -- never a fabricated confirm/fail.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, replace
 from datetime import date
@@ -356,15 +357,38 @@ def _score_count_drop(clause: MetricClause, rows: list[dict[str, Any]] | SignalS
     )
 
 
-def _score_ratio(clause: MetricClause, rows: list[dict[str, Any]] | SignalSources) -> Verdict:
-    """ratio:<signal> <above|below> <N%> — a percentage/fraction threshold.
+MIN_RATIO_N = 20
+"""Smallest sample a ratio can be closed on, as `confirmed` or as `failed` (#213)."""
 
-    Same confirmed/trending split as count-drop for a not-yet-met threshold;
-    a ratio further from its threshold than a fixed "close" band (10 points)
-    reads as `failed` rather than `trending` — ratios (unlike raw counts) are
-    bounded 0-100, so "half the distance to target" is a meaningful, comparable
-    notion of "still plausibly moving" across different signals in a way a
-    count-drop's unbounded raw value is not.
+_WILSON_Z = 1.96  # 95%
+_CLOSE_BAND = 10.0
+
+
+def wilson_interval(percent: float, n: int) -> tuple[float, float]:
+    """The 95% Wilson score interval, in percent, for a share of `percent` over `n` > 0."""
+    p = min(max(percent / 100, 0.0), 1.0)
+    z2 = _WILSON_Z**2
+    centre = p + z2 / (2 * n)
+    half = _WILSON_Z * math.sqrt(p * (1 - p) / n + z2 / (4 * n * n))
+    scale = 100 / (1 + z2 / n)
+    return (centre - half) * scale, (centre + half) * scale
+
+
+def _score_ratio(clause: MetricClause, rows: list[dict[str, Any]] | SignalSources) -> Verdict:
+    """ratio:<signal> <above|below> <N%> — a threshold on a share or a rate.
+
+    The point value splits three ways: past the threshold, within 10 points of it, or
+    further off. The sample size then limits what it can say (#213):
+
+    - no sample size (the signal reports none, or 0): `inconclusive`;
+    - past the threshold: `confirmed` only with `MIN_RATIO_N` or more and, for a share,
+      a 95% Wilson interval wholly past the threshold; otherwise `trending`;
+    - within 10 points: `trending`;
+    - further off: `failed`, or `inconclusive` under `MIN_RATIO_N`.
+
+    So a small sample never closes a row either way. A cost-weighted share gets the same
+    interval over its session count, which is an approximation. A per-100 rate is not a
+    proportion, so only the floor applies to it.
     """
     value, blocked = _measure(clause, _as_sources(rows))
     if blocked is not None:
@@ -374,21 +398,39 @@ def _score_ratio(clause: MetricClause, rows: list[dict[str, Any]] | SignalSource
     # A share with no declared unit and no `%` in its row still reads as a percentage.
     unit = _unit(clause) or PERCENT
     shown, target = with_unit(value, unit), with_unit(clause.threshold, unit)
-    met = value < clause.threshold if clause.comparator == "below" else value > clause.threshold
-    if met:
-        return Verdict(VERDICT_CONFIRMED, f"{clause.signal}={shown} {clause.comparator} {target}")
+    n = getattr(value, "n", 0)
+    if not n:
+        return Verdict(VERDICT_INCONCLUSIVE, f"{clause.signal}={shown}, no sample size to judge on")
+    reading = f"{clause.signal}={shown}"
+    bound = f"{clause.comparator} {target}"
+    below = clause.comparator == "below"
     gap = abs(value - clause.threshold)
+
+    if value < clause.threshold if below else value > clause.threshold:
+        if n < MIN_RATIO_N:
+            return Verdict(
+                VERDICT_TRENDING,
+                f"{reading} {bound}, n={n}: under the {MIN_RATIO_N} needed to confirm",
+            )
+        if unit == PERCENT:
+            low, high = wilson_interval(value, n)
+            if high >= clause.threshold if below else low <= clause.threshold:
+                return Verdict(
+                    VERDICT_TRENDING,
+                    f"{reading} {bound}, n={n}: the 95% interval {low:.1f}-{high:.1f} "
+                    "includes the threshold",
+                )
+        return Verdict(VERDICT_CONFIRMED, f"{reading} {bound}, n={n}")
+
     points = "pt" if unit == PERCENT else ""
-    _CLOSE_BAND = 10.0
     if gap <= _CLOSE_BAND:
         return Verdict(
             VERDICT_TRENDING,
-            f"{clause.signal}={shown}, within {gap:.1f}{points} of {clause.comparator} "
-            f"{target} threshold",
+            f"{reading}, within {gap:.1f}{points} of {bound} threshold, n={n}",
         )
     return Verdict(
-        VERDICT_FAILED,
-        f"{clause.signal}={shown}, {gap:.1f}{points} from {clause.comparator} {target} threshold",
+        VERDICT_INCONCLUSIVE if n < MIN_RATIO_N else VERDICT_FAILED,
+        f"{reading}, {gap:.1f}{points} from {bound} threshold, n={n}",
     )
 
 

@@ -27,9 +27,9 @@ that is. The rule is in `src/telemetry/automated.py`.
 **No data.** A signal with no input returns no value, never zero. A row whose signal
 returns no value reads `inconclusive`.
 
-79 signals are declared: 40 computed, 2 waiting on a collection change, 37 that no record could show.
+80 signals are declared: 41 computed, 2 waiting on a collection change, 37 that no record could show.
 
-## Computed signals (40)
+## Computed signals (41)
 
 ### `agent-calls-model-set`
 
@@ -188,17 +188,18 @@ Percent of execution sessions that invoked at least one guardrail skill (workflo
 
 ### `fable-tokens-in-non-verdict-skills`
 
-Fable's share of total cost.
+Fable's share of USD cost, over fully priced sessions (v3, 2026-12-26: was a share of requests).
 
-- **Version:** 2
+- **Version:** 3
 - **Kind:** session; rows after the start date
-- **Reads:** `sessions` rows in the window; the `models` column (JSON, model name to cost).
-- **Calculation:** 100 × cost on models whose name contains `fable` ÷ cost on all models. The name is historical: the value is a share of all cost, not of non-verdict skills.
+- **Reads:** `sessions` rows in the window; the `model_tokens_buckets` column (JSON, model name to tokens by input, output, cache read, 5-minute and 1-hour cache write), priced in USD with librarian's price table (`src/librarian/pricing.py`).
+- **Calculation:** 100 × USD on models whose name contains `fable` ÷ USD on all models. The name is historical: the value is a share of all cost, not of non-verdict skills.
 - **Unit:** %
-- **Denominator:** Total cost across the `models` breakdowns in the window.
-- **Missing data:** None when no session has a `models` breakdown, or the total is 0. A session with an empty or unreadable breakdown is left out.
-- **Rebuildable from the store:** Yes.
+- **Denominator:** Total USD of the fully priced sessions in the window.
+- **Missing data:** None when no session in the window is fully priced, or the total is 0. A session without buckets (parsed before 2026-12-26) is left out, and so is a session with any model the price table does not list (its `unpriced_models`): it is counted as unpriced, never priced at 0.
+- **Rebuildable from the store:** Yes. Prices are read when the signal runs, so a rebuild prices past sessions at today's table. Buckets exist only for sessions parsed from 2026-12-26.
 - **Changed:** v2 (2026-12-26): sessions no person ran (review driver, sweep, eval, temp directory) are left out. They were most of the store's new sessions from 2026-12-17.
+- **Changed:** v3 (2026-12-26): USD from token buckets. Until v2 the `models` column held request counts, so the value was Fable's share of requests, not of cost.
 
 ### `file-not-found-errors`
 
@@ -365,6 +366,19 @@ meta-retro Step 0 carrying the re-derive clause.
 - **Denominator:** None: a count of files.
 - **Missing data:** None when the workspace or the repo folder is absent, or when no file matches the path. A file that cannot be read is skipped.
 - **Rebuildable from the store:** No. Reads files as they are when it runs. A past reading cannot be computed again unless the repo is checked out at that date.
+
+### `sessions-ending-without-passing-check-pct`
+
+Share of sessions that changed files and ended with no passing check: no test, lint or type check passed after the last edit, and the branch's PR did not pass CI.
+
+- **Version:** 1
+- **Kind:** session; rows after the start date
+- **Reads:** `sessions` rows in the window; the `check_grade` column, and `pull_requests` rows (`head_ref`, `checks`) joined on the session's repo and `branch`.
+- **Calculation:** 100 × sessions graded `claimed` or `none` ÷ sessions graded `externally_verified`, `self_checked`, `claimed` or `none`. A session is `externally_verified` when the PR its branch belonged to on that day passed CI; else `self_checked` when a test, lint or type check command ran and passed after its last edit; else `claimed` when the assistant said the work passes; else `none`.
+- **Unit:** %
+- **Denominator:** Sessions in the window that edited a file and carry a grade.
+- **Missing data:** None when no session in the window carries a grade. A session with no edit (`n/a`) is left out, and so is one parsed before 2026-12-26 (no grade). A session whose branch or PR checks were not captured keeps its own grade.
+- **Rebuildable from the store:** No. The grade comes from the transcript, which is kept for about 5 days, and the PR's CI result is read as last collected, so a past reading can change.
 
 ### `shipped-scheduler-dod-in-workflow-execute`
 

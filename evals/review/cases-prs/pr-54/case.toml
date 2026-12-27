@@ -1,0 +1,6 @@
+label = "changed"
+pr = 54
+closes = []
+base = "1ce916fb57305fc373ff8d98acb0778fe1c8330c"
+revision = "0a8e300cbd4ceef92488d3eb20713607126bc420"
+evidence = "Not merged as it stood: the author added 04def78a ('fix failing pytests') to the same pull request before the merge. The fix is in test files this revision did not touch, so a reviewer of this diff alone may not be able to see why."
