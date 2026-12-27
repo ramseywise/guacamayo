@@ -3,6 +3,21 @@ name: github-projects
 description: Use when a skill needs to sync with GitHub Projects V2 — provides GraphQL templates for status updates, iteration assignment, sub-issue management, and issue creation.
 ---
 
+## Status moves: use the command, not these templates
+
+To move an issue between Backlog, In Refinement, Blocked, Ready, In Progress, In Review and
+Done, run one command from any governed repo. It sets the workflow label and the project
+board's Status together, adds the issue to the board when it is on none, and needs no
+CLAUDE.md configuration (it finds the project titled as the repo):
+
+```bash
+uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> <status> [--dry-run]
+# status: backlog | refinement | blocked | ready | in-progress | in-review | done
+```
+
+The templates below remain for what that command does not do: iterations, sub-issues and
+issue creation.
+
 ## Configuration
 
 Read from CLAUDE.md `GitHub Project Integration` section:

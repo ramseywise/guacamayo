@@ -144,9 +144,9 @@ For each approved `ready` item:
    gh issue edit <N> --body "<updated body with DoR fields>"
    ```
 
-2. Move the label from `backlog` to `ready`:
+2. Move the issue to Ready (label and project board in one call):
    ```bash
-   gh issue edit <N> --remove-label "backlog" --add-label "ready"
+   uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> ready
    ```
 
 3. Report the issue URL.
@@ -178,7 +178,7 @@ Pipeline: `/meta-retro` → backlog → **`/workflow-refine`** → ready → `/w
 
 When refinement is complete and ready items are promoted:
 
-1. **Label sync** — already handled in Step 6 (`--remove-label "backlog" --add-label "ready"`).
+1. **Label sync** — already handled in Step 6 (`telemetry --issue-status <repo>#<N> ready`).
 
 2. **Compact** — call `/compact "phase: refine → execute"` to shed triage context.
 

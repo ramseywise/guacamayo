@@ -99,6 +99,7 @@ def _commands() -> dict[str, tuple[Callable[[], None], bool]]:
         "--parity": (_run_parity, True),
         "--review-units": (_run_review_units, True),
         "--issue-ready": (_run_issue_ready, True),
+        "--issue-status": (_run_issue_status, True),
         "--issue-cost": (_run_issue_cost, True),
         "--check-grades": (_run_check_grades, True),
         "--shapes": (_run_shapes, True),
@@ -118,7 +119,7 @@ def main() -> None:
         "usage: telemetry [--facts | --consistency | --board | --sweep | --list-repos"
         " | --repo-owner | --loop-status | --graduate | --recheck | --loop-evidence"
         " | --signal-docs | --judge-proposals | --parity | --review-units"
-        " | --issue-ready | --issue-cost | --check-grades | --shapes] [options]",
+        " | --issue-ready | --issue-status | --issue-cost | --check-grades | --shapes] [options]",
         file=sys.stderr,
     )
     raise SystemExit(2)
@@ -401,6 +402,13 @@ def _run_issue_ready() -> None:
     from telemetry import readiness
 
     raise SystemExit(readiness.main(sys.argv[1:]))
+
+
+def _run_issue_status() -> None:
+    """Move one issue to a workflow status: its label and its board column together."""
+    from telemetry import issue_status
+
+    raise SystemExit(issue_status.main(sys.argv[1:]))
 
 
 def _run_recheck() -> None:

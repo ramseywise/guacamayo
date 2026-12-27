@@ -225,6 +225,52 @@ def stored_body(number: int, repo: str, store: Path) -> str | None:
     return row[0] if row else None
 
 
+_CHECKBOX_RE = re.compile(r"^\s*[-*]\s+\[(?P<mark>[ xX])\]\s+(?P<text>.+)$")
+_ITEM_RE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(?P<text>.+)$")
+
+
+def criteria(body: str) -> dict[str, list[str] | str]:
+    """What a review has to check before the issue may be called complete.
+
+    `done` is the section that says when the work is done, one entry per list item (the
+    whole answer as one entry when it is prose). `verify` is the Verify command. `unticked`
+    is every `- [ ]` line anywhere in the body: a checklist outside the done section is
+    still work somebody wrote down. The check reads the form, as `readiness` does: it lists
+    what to judge and judges nothing.
+    """
+    found = sections(body or "")
+    done: list[str] = []
+    for name in DONE_HEADINGS.values():
+        answer = _answer(found.get(name.lower()))
+        if not answer:
+            continue
+        items = [m["text"].strip() for line in answer.splitlines() if (m := _ITEM_RE.match(line))]
+        done += items or [" ".join(answer.split())]
+    unticked = [
+        m["text"].strip()
+        for line in (body or "").splitlines()
+        if (m := _CHECKBOX_RE.match(line)) and m["mark"] == " "
+    ]
+    return {"done": done, "verify": _answer(found.get("verify")), "unticked": unticked}
+
+
+def _print_criteria(name: str, body: str) -> int:
+    found = criteria(body)
+    print(f"{name}: completion criteria")
+    print("  Done when:")
+    for item in found["done"] or ["(the issue has no such section)"]:
+        print(f"    - {item}")
+    print(f"  Verify: {found['verify'] or '(none given)'}")
+    if found["unticked"]:
+        print("  Unticked boxes in the body:")
+        for item in found["unticked"]:
+            print(f"    - [ ] {item}")
+    if not found["done"] and not found["unticked"]:
+        print("  Nothing in the body says when this is done: ask before calling it complete.")
+        return 1
+    return 0
+
+
 def _read_body(number: int, repo: str, store: Path) -> str:
     """The body from GitHub, else the stored copy, saying so on stderr."""
     try:
@@ -247,6 +293,11 @@ def main(argv: Sequence[str]) -> int:
     source.add_argument("--body-file", type=Path, help="read the body from a file instead")
     p.add_argument("--repo", default="guacamayo", help="repo name, or owner/name")
     p.add_argument("--store", type=Path, default=Path("~/workspace/librarian/data/sessions.db"))
+    p.add_argument(
+        "--criteria",
+        action="store_true",
+        help="List what a review must check before the issue is complete; exit 1 when it names nothing",
+    )
     args = p.parse_args(argv)
 
     repo = args.repo if "/" in args.repo else f"{load_owner()}/{args.repo}"
@@ -261,6 +312,8 @@ def main(argv: Sequence[str]) -> int:
         print(f"{name}: could not be read: {exc}", file=sys.stderr)
         return 2
 
+    if args.criteria:
+        return _print_criteria(name, body)
     reasons = readiness(body)
     print(f"{name}: {'not ready' if reasons else 'ready'}")
     for reason in reasons:

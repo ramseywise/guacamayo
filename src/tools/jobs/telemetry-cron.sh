@@ -108,6 +108,10 @@ case "${MODE}" in
         #
         # run_step board uv run telemetry --board --act || EXIT_CODE=$?
         run_step board uv run telemetry --board || EXIT_CODE=$?
+        # A closed issue's card goes to Done. This is the board's built-in "Item closed"
+        # workflow, which the API cannot switch on. It reads issue state and decides
+        # nothing, so it is not behind --act. A failure is logged and never fails the tick.
+        run_step sync_closed uv run telemetry --issue-status --sync-closed || true
         ;;
     retro) : ;;  # no step of its own: the spawn block below is the whole job
     sweep)

@@ -1,7 +1,6 @@
 ---
 name: workflow-execute
-description: "Phase 3. Implements the active plan doc from .claude/docs/plans/ one step at a time, confirms with user between steps, and updates .claude/docs/CHANGELOG.md when the workflow uses one. Target-repo aware: pass repo:<name> to run against another workspace repo."
-disable-model-invocation: true
+description: "Phase 3. Implements the active plan doc from .claude/docs/plans/ (or a ready issue's body) one step at a time and updates .claude/docs/CHANGELOG.md when the workflow uses one. Run by hand it confirms between steps; under /workflow-build it runs straight through. Target-repo aware: pass repo:<name> to run against another workspace repo. To implement an issue end to end, use /workflow-build."
 allowed-tools: Read Grep Glob Bash Edit Write
 stage: Build
 family: workflow
@@ -25,8 +24,23 @@ pytest ...`). Artifacts always land in the TARGET repo's `.claude/docs/plans/` �
 the session's — so that repo's own sessions and /meta-wake find them (pointers, not copies).
 
 
+## Two modes
+
+- **By hand** (`/workflow-execute`): you confirm with the user between steps and move the
+  issue's status yourself.
+- **Build mode** (the prompt says "build mode", as `/workflow-build` sends it): no
+  confirmation between steps, no status moves, no review dispatch. A hard stop below is
+  returned to the orchestrator as a failure summary, not asked of the user.
+
+**No plan doc.** When the prompt names `Issue: <repo>#<N>` and no plan exists, the issue body
+is the plan: read it with `gh issue view <N> -R ramseywise/<repo> --json title,body`, take
+the Files section as the scope, the done section as the steps' "done when", and the Verify
+command as the last test. Skip the plan-doc bookkeeping (Status line, step marks).
+
 ## Before starting
 
+0. By hand only, when the work has an issue: move it to In Progress (label and board in one call):
+   `uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> in-progress`
 1. Find the active doc: `grep -lE '^Status:[[:space:]]*IN_PROGRESS' .claude/docs/plans/*.md`; if none, take the most recent `Status: PLANNED` file and confirm with the user
 2. Read the active doc fully; set its `Status:` line to `IN_PROGRESS` before starting (one token, no suffix — extra detail goes in `Outstanding:` on the next line)
 3. `git status` + `uv run pytest --tb=no -q` — if baseline tests fail, stop and report
@@ -57,7 +71,7 @@ For each step in the plan:
    - Deviations: none | <description>
    ```
 6. **Mark done**: `Step N ✓ DONE — <date>` in the active doc
-7. **Report**: step completion summary. If context is heavy or mid-plan, suggest `/compact "step N: <title>"` — the PreCompact hook writes a checkpoint and compacts so the next step starts clean. Wait for user confirmation.
+7. **Report**: step completion summary. If context is heavy or mid-plan, suggest `/compact "step N: <title>"` — the PreCompact hook writes a checkpoint and compacts so the next step starts clean. By hand: wait for user confirmation. Build mode: go to the next step.
 
 ## Hard stops — do not proceed if:
 
@@ -74,7 +88,8 @@ without `launchctl bootstrap`/`load` produces no error and zero runs — GUA-118
 substitute: CI tests the *code*, not whether the *process* is scheduled in the target
 environment. DoD = verified-RUNNING, not copied. (R11 F3)
 
-Flag any of these and wait for guidance.
+Flag any of these and wait for guidance (build mode: stop and return the failure summary).
+A test you broke or a lint error is not a hard stop: fix it and carry on.
 
 ## Deviations
 
@@ -89,11 +104,12 @@ review passes.
 
 ## Exit
 
-When all plan steps are done and tests pass:
+When all plan steps are done and tests pass (build mode: do step 3 only, then return the
+list of files you changed):
 
-1. **Label sync** — update the GitHub issue:
+1. **Status** — move the issue to In Review (label and board in one call):
    ```bash
-   gh issue edit <N> --remove-label "in-progress" --add-label "in-review"
+   uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> in-review
    ```
 
 2. **Compact** — `/compact "phase: execute → review"` (already called in phase checkpoint above; if not yet called, call now).
@@ -113,8 +129,10 @@ When all plan steps are done and tests pass:
      Repo: <repo-path>
      Plan: <plan-doc-path>
      Branch: <branch-name>
+     Issue: <repo>#<N>
      Task: Run /workflow-review. Check plan fidelity, run the 12-dimension code review
-     against the diff, assess DoD, and emit a merge verdict.
+     against the diff, assess DoD, check the issue's criteria (Stage 5b), and emit a merge
+     verdict and the `Closes #N` / `Part of #N` line.
      Constraint: Read the plan doc first. Review the diff against origin/main.
      Do not commit or push. Report findings and verdict.
    ```
@@ -122,6 +140,7 @@ When all plan steps are done and tests pass:
    If the review verdict is `approve` or `comment`, print:
    ```
    ✅ Review passed (verdict: <verdict>). Ready for commit.
+   Commit message ends with: <Closes #N | Part of #N, from the review's completion table>
    ```
 
    If the review verdict is `request_changes`, print the findings and:

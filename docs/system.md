@@ -134,7 +134,7 @@ doc, a green suite, a merged PR — not when it feels done.
 | Stage | Skills | Artifact | Gate |
 |-------|--------|----------|------|
 | **Triage** | `/workflow-research` → `/workflow-plan` → `/workflow-refine` | research doc, plan doc (`Status: PLANNED`), issue labeled `ready` | **Definition of Ready** — `/workflow-refine` sets the label |
-| **Build** | branch `{PREFIX}-{NUM}-slug`, `/workflow-execute`, `/code-debug`, `/code-refactor` | code on a branch, tests pass, lint clean | hooks enforce guardrails during the work |
+| **Build** | `/workflow-build <N>` (the one entry point: readiness check, board moves, execute → review → fix), branch `{PREFIX}-{NUM}-slug`, `/workflow-execute` by hand, `/code-debug`, `/code-refactor` | code on a branch, tests pass, lint clean | hooks enforce guardrails during the work |
 | **Review** | `/workflow-review` (dispatches 12 dimension agents), `/code-review` | findings with attribution, merge verdict | **Definition of Done** — measured against the DoR it shipped with |
 
 Then: Ramsey commits (never Claude) → `make ship` → merge → close.
