@@ -182,3 +182,82 @@ def test_every_status_label_is_one_the_board_evaluator_knows() -> None:
     from telemetry.evaluator import _WORKFLOW_LABELS
 
     assert issue_status.WORKFLOW_LABELS <= _WORKFLOW_LABELS
+
+
+class SyncGh:
+    """Answers the project list, then pages of project items; records the writes."""
+
+    def __init__(self, pages: list[list[dict[str, Any]]], fail: str = "") -> None:
+        self.pages = pages
+        self.fail = fail
+        self.writes: list[str] = []
+        self._page = 0
+
+    def __call__(self, cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        text = " ".join(cmd)
+        if self.fail and self.fail in text:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+        if "updateProjectV2ItemFieldValue" in text:
+            self.writes.append(text)
+            out: dict[str, Any] = {"data": {}}
+        elif "items(first" in text:
+            nodes = self.pages[self._page]
+            self._page += 1
+            more = self._page < len(self.pages)
+            out = {
+                "data": {
+                    "node": {
+                        "items": {
+                            "pageInfo": {"hasNextPage": more, "endCursor": "CUR"},
+                            "nodes": nodes,
+                        }
+                    }
+                }
+            }
+        else:
+            other = {"id": "OTHER", "title": "not-governed", "closed": False, "field": STATUS_FIELD}
+            out = {"data": {"repositoryOwner": {"projectsV2": {"nodes": [PROJECT, other]}}}}
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(out), stderr="")
+
+
+def _card(number: int, state: str, status: str | None) -> dict[str, Any]:
+    return {
+        "id": f"ITEM-{number}",
+        "fieldValueByName": {"name": status} if status else None,
+        "content": {"number": number, "state": state, "repository": {"name": "demo"}},
+    }
+
+
+def test_sync_moves_only_closed_issues_that_are_not_done_across_pages() -> None:
+    gh = SyncGh(
+        [
+            [_card(1, "CLOSED", "In Review"), _card(2, "OPEN", "In Review")],
+            [_card(3, "CLOSED", "Done"), _card(4, "CLOSED", None), {"id": "DRAFT", "content": {}}],
+        ]
+    )
+    result = issue_status.sync_closed({"demo"}, owner="someone", run=gh)
+    assert result.moved == ["demo#1", "demo#4"]
+    assert not result.problems
+    assert len(gh.writes) == 2
+    assert all("opt-done" in write for write in gh.writes)
+    assert not any("OTHER" in write for write in gh.writes)
+
+
+def test_sync_dry_run_lists_the_cards_and_writes_nothing() -> None:
+    gh = SyncGh([[_card(1, "CLOSED", "In Progress")]])
+    result = issue_status.sync_closed({"demo"}, owner="someone", run=gh, dry_run=True)
+    assert result.moved == ["demo#1"]
+    assert gh.writes == []
+
+
+def test_sync_reports_a_failed_write_as_a_problem() -> None:
+    gh = SyncGh([[_card(1, "CLOSED", "In Review")]], fail="updateProjectV2ItemFieldValue")
+    result = issue_status.sync_closed({"demo"}, owner="someone", run=gh)
+    assert result.moved == []
+    assert result.problems and "demo" in result.problems[0]
+
+
+def test_the_cli_refuses_sync_with_a_target_and_a_call_with_neither(tmp_path: Path) -> None:
+    log = ["--actions-log", str(tmp_path / "actions.jsonl")]
+    assert issue_status.main(["--sync-closed", "guacamayo#1", "ready", *log]) == 2
+    assert issue_status.main([*log]) == 2

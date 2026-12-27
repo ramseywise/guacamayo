@@ -1,6 +1,6 @@
 ---
 name: workflow-build
-description: "Build orchestrator and the one entry point for implementing an issue, in any governed repo: checks the issue is ready, moves it on the board, then runs execute → review → fix until approved or escalated, and ends with staged changes and a commit message that links the issue. Triggers on: /workflow-build, 'implement #N', 'let's do issue N', 'build this', 'ship #N', 'execute and review'."
+description: "Build orchestrator and the one entry point for implementing an issue, in any governed repo: checks the issue is ready, moves it on the board, then runs execute → review → fix until approved or escalated, and runs the repo's CI checks locally, and ends with staged changes and a commit message that links the issue. Triggers on: /workflow-build, 'implement #N', 'let's do issue N', 'build this', 'ship #N', 'pushed, check CI', 'CI failed', 'execute and review'."
 allowed-tools: Read, Write, Edit, Glob, Grep, Bash, Agent, AskUserQuestion
 stage: Build
 family: workflow
@@ -18,6 +18,7 @@ The session model orchestrates; sonnet (build-scout) executes each stage.
 ```
 /workflow-build <issue-number> [repo:<name>]
 /workflow-build <plan-path>
+/workflow-build <issue-number> ci     # after the push: watch CI, fix what fails (Step 6)
 ```
 
 ## Target repo
@@ -44,6 +45,11 @@ say which one it is:
 5. **Three review rounds** did not reach `approve` or `comment`.
 6. **A criterion cannot be met in this change** (Step 5): do not stop for this, finish with
    `Part of #N` and list what is left.
+7. **A new issue**: never create one (`gh issue create`, a sub-issue, a draft card) without
+   Ramsey's yes. Work that is left stays in the issue it belongs to, as unticked boxes in a
+   comment (Step 5a). Work you found that belongs to no open issue goes in the exit block
+   under "Proposed issues", one line each with a title and why it is separate work; do not
+   stop for it, and create it only when Ramsey answers.
 
 Anything else (a failing test you caused, a lint error, a missing import, a flaky command) is
 yours to diagnose and fix. Do not print a command for Ramsey to run when you can run it.
@@ -182,7 +188,7 @@ decision) stays unmet and makes the link line `Part of #N`.
 
 ### 4b — Route on verdict
 
-**approve or comment** → ship-ready exit (Step 5a)
+**approve or comment** → local CI gate (Step 4c), then ship-ready exit (Step 5a)
 
 ```bash
 echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"<verdict>","blocker_count":0,"finding_count":<N>,"outcome":"ship_ready"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
@@ -230,6 +236,31 @@ echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>
 echo '{"ts":"...","issue":<N>,"repo":"<repo>","plan":"<path>","branch":"<branch>","stage":"review","round":'$round',"verdict":"<last>","blocker_count":0,"finding_count":<N>,"outcome":"max_rounds"}' >> ~/workspace/guacamayo/.sounding/telemetry/build-decisions.jsonl
 ```
 
+## Step 4c — Local CI gate (before staging)
+
+Review passing is not CI passing. Before the ship-ready exit, run what the repo's CI runs,
+on this machine, and fix what fails. Find the command in this order and run the first that
+exists:
+
+1. `make gate` (kiez also has `make gate-db` when the change touches the database)
+2. `make check`
+3. `make lint` and `make test`
+4. the `run:` steps of `.github/workflows/ci.yml` that need no secret and no service
+
+Then read `.github/workflows/*.yml` once for a job the command above does not cover (a type
+check, a link check, a docs check, a pin check) and run those steps too.
+
+- **A failure this change caused** is yours: fix it, run the gate again. Up to 3 gate rounds;
+  a fix that changes behaviour, not only style, goes back through one review round (4a).
+- **A failure that is also on the default branch** (check the last CI run there:
+  `gh run list --branch <default> --limit 1`) is not yours.
+  Do not fix it here; name it in the exit block under "CI: failing before this change".
+- **A step that cannot run here** (needs a secret, a service, another OS): say which, under
+  "CI: not run locally". Never report the gate as passed when part of it did not run.
+
+Stage nothing while the gate fails on something this change caused. If 3 rounds do not
+clear it, exit as 5d with the failing output.
+
 ## Step 5 — Exit blocks
 
 ### 5a — Ship-ready (approve or comment)
@@ -259,7 +290,9 @@ Update plan doc (when there is one): set `Status: EXECUTED`, `Review: passed`.
     ✓ <criterion> — <evidence, file:line or command output>
     ✗ <criterion> — <why not, and where it goes>
 
+  Local CI: <command> <passed | failing before this change: … | not run locally: …>
   Decisions I made: <one line each, or "none">
+  Proposed issues (not created, say yes to create): <title — why separate, or "none">
   Not staged (already in the tree): <files, or "none">
   Board: <any --issue-status problem line, or "moved">
 
@@ -272,10 +305,36 @@ Suggested commit message:
   Closes #<N>            ← or: Part of #<N>
   Co-Authored-By: Claude <model> <noreply@anthropic.com>
 
-Next: commit, then `make ship`. Merging closes #<N> and the board moves it to Done.
+Next: commit, then `make ship`, then tell me "pushed" (or `/workflow-build <N> ci`) and I
+      watch CI and fix what fails. Merging closes #<N>; the board job moves it to Done.
       (Part of: the issue stays open with the remaining items in its last comment.)
 ──────────────────────────────────────
 ```
+
+## Step 6 — CI follow-up, after Ramsey pushes
+
+Triggered by `/workflow-build <N> ci`, or by "pushed", "check CI", "CI failed" after a build.
+The build cannot push, so this is the half of the loop that runs after the push.
+
+1. Find the PR: `gh pr view <branch> -R ramseywise/<repo> --json number,url,statusCheckRollup`.
+   No PR: say so and stop (the push did not open one, or `make ship` skipped it).
+2. Wait for the checks: `gh pr checks <number> -R ramseywise/<repo> --watch --interval 30`
+   (run it in the background when it will take more than two minutes).
+3. **All green**: one line, `CI passed on #<pr>: ready to merge`, and stop.
+4. **A check failed**: read why, do not guess.
+   `gh run view <run-id> -R ramseywise/<repo> --log-failed` for each failed run.
+   - `pr-issue-link` failed: the PR body has no `Closes #N` / `Part of #N` line. Print the
+     `gh pr edit <number> --body …` command with the line added; editing a PR is Ramsey's.
+   - A failure in the change: fix it, run the local gate (Step 4c), stage the fix by name,
+     and print a commit message (`fix: <what CI caught> (#<N>)`, `Part of #<N>` or the same
+     link line as before). Ramsey commits and pushes; then run this step again.
+   - A failure that is not from this change (flaky, infra, failing on the default branch
+     too): say which and why you think so, with the log lines. Rerunning is
+     `gh run rerun <run-id> --failed`; offer it, do not fix unrelated code.
+5. Up to 3 rounds. After that, stop with the failing output and what you tried.
+
+Log each round to `build-decisions.jsonl` with `"stage":"ci"` and
+`"outcome":"ci_green" | "ci_fix_staged" | "ci_unrelated" | "ci_max_rounds"`.
 
 ### 5b — Blocker escalation
 
@@ -348,5 +407,9 @@ it reached its exit block.
 - If no PR exists, review runs in plan-doc mode (no GH review posting).
 - The build creates a local branch when it starts on the default branch. It never pushes it
   and never opens the PR: `make ship` does, after Ramsey commits.
+- Never create an issue without Ramsey's yes. Unfinished work stays on its issue; anything
+  else is a line under "Proposed issues" in the exit block.
+- The local CI gate (Step 4c) runs before anything is staged; the CI follow-up (Step 6) runs
+  after Ramsey pushes. A build is not reported as finished on review alone.
 - Status moves go through `telemetry --issue-status` only. Never `gh issue edit --add-label`
   for a workflow label, and never `gh issue close`: the merge closes the issue.

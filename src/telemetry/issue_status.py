@@ -97,6 +97,44 @@ mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
 }
 """
 
+_PROJECT_ITEMS = """
+query($project: ID!, $cursor: String) {
+  node(id: $project) {
+    ... on ProjectV2 {
+      items(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
+          }
+          content { ... on Issue { number state repository { name } } }
+        }
+      }
+    }
+  }
+}
+"""
+
+_OWNER_PROJECTS = """
+query($owner: String!) {
+  repositoryOwner(login: $owner) {
+    ... on ProjectV2Owner {
+      projectsV2(first: 50) {
+        nodes {
+          id
+          title
+          closed
+          field(name: "Status") {
+            ... on ProjectV2SingleSelectField { id options { id name } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
 Runner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 
@@ -278,6 +316,90 @@ def move(
     return result
 
 
+@dataclass
+class SyncResult:
+    """What `sync_closed` found: cards moved (or that would move) and what went wrong."""
+
+    moved: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
+
+def _closed_not_done(project_id: str, run: Runner) -> list[tuple[str, str]]:
+    """(item id, `repo#number`) for every closed issue on the project whose Status is not Done."""
+    found: list[tuple[str, str]] = []
+    cursor: str | None = None
+    while True:
+        variables: dict[str, str | int] = {"project": project_id}
+        if cursor:
+            variables["cursor"] = cursor
+        items = (_graphql(_PROJECT_ITEMS, variables, run).get("node") or {}).get("items") or {}
+        for node in items.get("nodes") or []:
+            content = node.get("content") or {}
+            status = (node.get("fieldValueByName") or {}).get("name")
+            if content.get("state") == "CLOSED" and status != "Done":
+                found.append((node["id"], f"{content['repository']['name']}#{content['number']}"))
+        page = items.get("pageInfo") or {}
+        if not page.get("hasNextPage"):
+            return found
+        cursor = page["endCursor"]
+
+
+def sync_closed(
+    repos: set[str], *, owner: str, run: Runner = _run, dry_run: bool = False
+) -> SyncResult:
+    """Set Status = Done on every closed issue of the governed repos' boards.
+
+    This is what a board's built-in "Item closed" workflow does. The API cannot switch that
+    workflow on, so the board job runs this instead. It reads issue state and decides nothing:
+    an open issue is never touched, and neither is a project not titled as a governed repo.
+    """
+    result = SyncResult()
+    try:
+        data = _graphql(_OWNER_PROJECTS, {"owner": owner}, run)
+    except GhError as exc:
+        result.problems.append(f"read projects: {exc}")
+        return result
+    projects = ((data.get("repositoryOwner") or {}).get("projectsV2") or {}).get("nodes") or []
+    for project in projects:
+        if not project or project.get("closed") or project["title"] not in repos:
+            continue
+        ids = _option_id(project, "Done")
+        if ids is None:
+            result.problems.append(f"project {project['title']!r} has no Status option 'Done'")
+            continue
+        try:
+            for item_id, target in _closed_not_done(project["id"], run):
+                if not dry_run:
+                    _graphql(
+                        _SET_STATUS,
+                        {
+                            "project": project["id"],
+                            "item": item_id,
+                            "field": ids[0],
+                            "option": ids[1],
+                        },
+                        run,
+                    )
+                result.moved.append(target)
+        except GhError as exc:
+            result.problems.append(f"project {project['title']!r}: {exc}")
+    return result
+
+
+def _record_sync(result: SyncResult, actions_log: Path) -> None:
+    """One `issue_status_sync` row per run that moved a card or failed; a quiet run writes none."""
+    from telemetry.actions import _append_action_log, _log_record
+
+    record = _log_record(
+        "issue_status_sync",
+        {"moved": len(result.moved)},
+        "failed" if result.problems else "applied",
+        "; ".join(result.problems),
+        ", ".join(result.moved[:50]),
+    )
+    _append_action_log(record, actions_log, dry_run=False)
+
+
 def _record(result: Result, actions_log: Path) -> None:
     """One `issue_status` row per move that wrote something, so the loop can count how often
     the pipeline moves the board itself."""
@@ -294,17 +416,46 @@ def _record(result: Result, actions_log: Path) -> None:
     _append_action_log(record, actions_log, dry_run=False)
 
 
+def _main_sync(args: argparse.Namespace, prefix: str) -> int:
+    """`--sync-closed`: 0 clean, 1 a board could not be read or written, 2 bad call."""
+    if args.target or args.status:
+        print("issue-status: --sync-closed takes no issue and no status", file=sys.stderr)
+        return 2
+    synced = sync_closed({r.name for r in load_repos()}, owner=load_owner(), dry_run=args.dry_run)
+    for target in synced.moved:
+        print(f"{prefix}{target} board: Status = Done (issue is closed)")
+    if not synced.moved and not synced.problems:
+        print(f"{prefix}every closed issue on the governed boards is already Done")
+    for line in synced.problems:
+        print(f"issue-status: {line}", file=sys.stderr)
+    if not args.dry_run and (synced.moved or synced.problems):
+        _record_sync(synced, args.actions_log)
+    return 1 if synced.problems else 0
+
+
 def main(argv: Sequence[str]) -> int:
     """`telemetry --issue-status <repo>#<N> <status>`. 0 moved, 1 incomplete, 2 bad call."""
     p = argparse.ArgumentParser(
         prog="telemetry --issue-status",
         description="Move one issue to a workflow status: label and project board together.",
     )
-    p.add_argument("target", help="<repo>#<number>, the repo as named in repos.toml")
-    p.add_argument("status", choices=sorted(STATUSES))
+    p.add_argument("target", nargs="?", help="<repo>#<number>, the repo as named in repos.toml")
+    p.add_argument("status", nargs="?", choices=sorted(STATUSES))
+    p.add_argument(
+        "--sync-closed",
+        action="store_true",
+        help="Instead of moving one issue: set every closed issue on the governed boards to Done",
+    )
     p.add_argument("--dry-run", action="store_true", help="Read the issue, write nothing")
     p.add_argument("--actions-log", type=Path, default=_DEFAULT_ACTIONS_LOG)
     args = p.parse_args(list(argv))
+    prefix = "[dry-run] " if args.dry_run else ""
+
+    if args.sync_closed:
+        return _main_sync(args, prefix)
+    if not args.target or not args.status:
+        print("issue-status: give <repo>#<number> and a status, or --sync-closed", file=sys.stderr)
+        return 2
 
     match = _TARGET_RE.match(args.target)
     if not match:
@@ -320,7 +471,6 @@ def main(argv: Sequence[str]) -> int:
         return 2
 
     result = move(repo, number, args.status, owner=load_owner(), dry_run=args.dry_run)
-    prefix = "[dry-run] " if args.dry_run else ""
     for line in result.done:
         print(f"{prefix}{result.target} {line}")
     if result.ok and not result.done:

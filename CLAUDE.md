@@ -130,8 +130,16 @@ say what to build, or something that cannot be undone; the list is in the skill.
   `Closes` and `Part of` lines from commit messages into the PR body, one keyword per issue,
   and open no PR when there is none. `.github/workflows/pr-issue-link.yml` in each repo fails
   an owner's PR whose body has neither. The merge closes the issue.
-- **Not automated here**: each project board's built-in workflows (Item closed → Done, PR
-  merged → Done) are switched on in the GitHub UI, per board.
+- **Closed means Done, without the board's own workflows**: GitHub's API cannot switch on a
+  board's built-in workflows, so the board job runs `telemetry --issue-status --sync-closed`
+  every 10 minutes: every closed issue on a governed repo's board is set to Done. It writes an
+  `issue_status_sync` row to `actions.jsonl` when it moves a card or fails.
+- **CI is part of the build**: before staging, the build runs the repo's own checks
+  (`make gate`, `make check`, or lint and test, plus what `.github/workflows/` adds) and fixes
+  what it broke (Step 4c). After the push, "pushed" or `/workflow-build <N> ci` watches the
+  PR's checks, reads a failure from the run log, fixes it and stages the fix (Step 6).
+- **No issue is created without a yes**: unfinished work stays on its issue as unticked
+  boxes; anything else is listed under "Proposed issues" in the exit block.
 
 ---
 

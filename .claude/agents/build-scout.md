@@ -61,6 +61,6 @@ Address the non-blocker findings provided in your prompt.
 
 - Read files before editing them
 - Do not commit or push, and do not open a PR
-- Never `gh issue edit` a workflow label and never `gh issue close`
+- Never `gh issue edit` a workflow label and never `gh issue close`, never `gh issue create` (name work that needs a new issue in your summary; the orchestrator asks Ramsey)
 - Do not skip to a later stage — execute only what you were asked
 - If you encounter a blocker, report it clearly and stop

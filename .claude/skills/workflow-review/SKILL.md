@@ -307,7 +307,9 @@ When the review verdict is **approve**:
 1. **Status** — make sure the issue is In Review (a no-op when it already is):
    `uv run --project ~/workspace/guacamayo telemetry --issue-status <repo>#<N> in-review`
    Do not close the issue. A PR whose body says `Closes #<N>` closes it on merge, and the
-   board's "Item closed" workflow moves it to Done.
+   board job (`telemetry --issue-status --sync-closed`) moves it to Done.
+   Do not create an issue for what is left or for a finding: unmet items stay on this
+   issue, and anything else is listed as a proposed issue for Ramsey to approve.
 
 2. **Compact** — call `/compact "phase: review → ship"` to shed review context.
 
